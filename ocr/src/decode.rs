@@ -36,6 +36,12 @@ pub struct PdfImage {
     pub decode_parms: Vec<Option<FlateParms>>,
     pub decode: Option<Vec<f64>>,
     pub image_mask: bool,
+    /// `/DecodeParms` of the final CCITT filter, where this image has one (decision #178). One
+    /// field rather than an array because the filter rule admits CCITT only as the LAST filter, so
+    /// an image has at most one of them. Absent on an image with no CCITT filter; absent WITH one
+    /// is a disagreement between the two ends, refused rather than defaulted.
+    #[serde(default)]
+    pub ccitt: Option<CcittParms>,
 }
 
 /// A colour space, resolved by the engine to the components it holds.
@@ -78,6 +84,30 @@ pub struct FlateParms {
     pub colors: u32,
     pub bits_per_component: u32,
     pub columns: u32,
+}
+
+/// `/DecodeParms` of a CCITT stream (32000-1 Table 11), defaults filled in by the engine.
+///
+/// Four of the filter's seven parameters, and every one of them changes the decode:
+///
+/// - `/Rows` is not carried. It bounds the filter's output, and `/Height` already bounds the
+///   sample array this must fill; a stream holding fewer rows than `/Height` is refused
+///   `stream-short` either way, and one holding more has no room for them.
+/// - `/EndOfLine` is not carried. The decoder reads an end-of-line code wherever one stands,
+///   whether or not the dictionary declares it, so there is nothing the flag could select — and a
+///   field the decoder does not read must not look like one it does.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CcittParms {
+    /// `/K`: negative is Group 4, zero is Group 3 one-dimensional, positive Group 3
+    /// two-dimensional.
+    pub k: i32,
+    /// `/BlackIs1`: whether a fax black run stores sample 1 rather than sample 0.
+    pub black_is_1: bool,
+    /// `/EncodedByteAlign`: whether each row's codes start on a byte boundary.
+    pub encoded_byte_align: bool,
+    /// `/EndOfBlock`: whether an end-of-block code may stand before `/Height` rows are read.
+    pub end_of_block: bool,
 }
 
 /// An image file: PNG or JPEG, told by its first bytes.
@@ -141,6 +171,7 @@ pub fn pdf(spec: &PdfImage, data: &[u8]) -> Result<Bgr, String> {
                 };
             }
             "DCTDecode" | "DCT" if i + 1 == spec.filters.len() => return dct(spec, &bytes),
+            "CCITTFaxDecode" | "CCF" if i + 1 == spec.filters.len() => return ccitt(spec, &bytes),
             other => return Err(format!("filter-not-decoded:{other}")),
         }
     }
@@ -338,6 +369,131 @@ fn unpredict(data: &[u8], p: &FlateParms) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// A CCITT Group 3 or Group 4 stream (32000-1 §7.4.6): its rows packed as the sample array they
+/// are, then read through the colour space and `/Decode` exactly as a one-bit Flate stream is
+/// (decision #178).
+///
+/// The filter's only job is bits. `/BlackIs1` decides which bit a fax black run stores, and
+/// nothing else here touches colour: `samples` applies the colour space, the stencil-mask rule and
+/// `/Decode` afterwards, so a CCITT image mask and a CCITT `/DeviceGray` image take the paths they
+/// already took. Integer throughout — the decoder holds no float — so every CPU agrees.
+///
+/// `/Columns` is not consulted: the engine refuses an image whose `/Columns` is not its `/Width`
+/// (`ccitt-columns-not-width`), because the two disagreeing means the sample array's own width is
+/// in doubt and a guess either way would silently reshape the page.
+fn ccitt(spec: &PdfImage, data: &[u8]) -> Result<Bgr, String> {
+    // The filter's output is bi-level, so a dictionary claiming wider samples disagrees with its
+    // own stream. Refused, not read past, as `dct_samples` refuses the same claim.
+    if spec.bits_per_component != 1 {
+        return Err(format!(
+            "bits-per-component-not-read:{}",
+            spec.bits_per_component
+        ));
+    }
+    let p = spec.ccitt.as_ref().ok_or("ccitt-parameters-not-read")?;
+    // Nothing is sized from the dictionary. `/Width` and `/Height` are bounded only by `u32::MAX`
+    // (`recognize.rs`, `image-size-not-read`), so reserving `stride * height` up front would turn
+    // a few bytes claiming a two-billion-column image into a gigabyte, which no filter here does
+    // today: a Flate stream of the same claim reaches `samples`, whose length check refuses it
+    // `stream-short` before it allocates. Both buffers therefore grow only as decoded rows
+    // arrive, so what this costs is bounded by the stream, as the Flate path's is.
+    let mut rows = Rows {
+        out: Vec::new(),
+        row: Vec::new(),
+        stride: (spec.width as usize).div_ceil(8),
+        bit: 0,
+        overflowed: false,
+    };
+    let mut ctx = hayro_ccitt::DecoderContext::new(hayro_ccitt::DecodeSettings {
+        columns: spec.width,
+        rows: spec.height,
+        end_of_block: p.end_of_block,
+        // Read wherever one stands; see `CcittParms`.
+        end_of_line: false,
+        rows_are_byte_aligned: p.encoded_byte_align,
+        encoding: match p.k {
+            ..=-1 => hayro_ccitt::EncodingMode::Group4,
+            0 => hayro_ccitt::EncodingMode::Group3_1D,
+            k => hayro_ccitt::EncodingMode::Group3_2D { k: k as u32 },
+        },
+        // The decoder reports the colour a run paints; `/BlackIs1` is which bit stores it.
+        invert_black: p.black_is_1,
+    });
+    // A stream that does not decode is refused whole. The decoder may have written some rows
+    // before it failed, and keeping those would pad the rest — a page with a blank band read as
+    // the page, which is the one thing this must never do.
+    hayro_ccitt::decode(data, &mut rows, &mut ctx).map_err(|_| "stream-not-decoded".to_string())?;
+    if rows.overflowed {
+        return Err("stream-not-decoded".into());
+    }
+    // Short of `/Height` rows, `samples` refuses `stream-short`: never padded.
+    samples(spec, &rows.out)
+}
+
+/// The decoded rows, packed into the sample array `samples` reads: `stride` bytes a row, each row
+/// starting on a byte boundary and its samples most significant bit first (32000-1 §8.9.3).
+struct Rows {
+    out: Vec<u8>,
+    /// The row being packed, grown as samples arrive and never past `stride`.
+    row: Vec<u8>,
+    /// Bytes a row of `/Width` samples holds.
+    stride: usize,
+    /// Samples written into `row`.
+    bit: usize,
+    /// Whether a push ran past the row, which means the decoder and this disagree about the row
+    /// width. Refused by the caller rather than trimmed.
+    overflowed: bool,
+}
+
+impl Rows {
+    /// `row` grown to hold a sample at byte `to`, or `None` where that is past the row.
+    fn room(&mut self, to: usize) -> Option<&mut [u8]> {
+        if to > self.stride {
+            self.overflowed = true;
+            return None;
+        }
+        if self.row.len() < to {
+            self.row.resize(to, 0);
+        }
+        Some(&mut self.row)
+    }
+}
+
+impl hayro_ccitt::Decoder for Rows {
+    fn push_pixel(&mut self, white: bool) {
+        let bit = self.bit;
+        let Some(row) = self.room(bit / 8 + 1) else {
+            return;
+        };
+        if white {
+            row[bit / 8] |= 0x80 >> (bit % 8);
+        }
+        self.bit = bit + 1;
+    }
+
+    fn push_pixel_chunk(&mut self, white: bool, chunks: u32) {
+        // Called only where the row is byte-aligned, so a chunk is a whole byte of one colour.
+        let (from, n) = (self.bit / 8, chunks as usize);
+        let Some(row) = self.room(from + n) else {
+            return;
+        };
+        if white {
+            row[from..from + n].fill(0xff);
+        }
+        self.bit = from * 8 + n * 8;
+    }
+
+    /// The row joins the sample array, padded to `stride` with the zeros a byte boundary needs and
+    /// nothing else. The decoder completes a row only when it has read `/Width` samples, so this
+    /// is the one place the dictionary's width turns into bytes, and it takes real input to reach.
+    fn next_line(&mut self) {
+        self.row.resize(self.stride, 0);
+        self.out.extend_from_slice(&self.row);
+        self.row.clear();
+        self.bit = 0;
+    }
+}
+
 /// Unpacked samples to BGR, through the colour space and `/Decode`.
 fn samples(spec: &PdfImage, data: &[u8]) -> Result<Bgr, String> {
     let (w, h, bpc) = (
@@ -461,7 +617,194 @@ mod tests {
             decode_parms: vec![],
             decode: None,
             image_mask: false,
+            ccitt: None,
         }
+    }
+
+    /// 16x4 bi-level, the same picture in each of the three encodings `/K` selects, written by
+    /// `tiffcp -c g4 | g3:1d | g3:2d` from one uncompressed TIFF (the vectors and the script are
+    /// in `target/proto/odlrep/a7/vec/`). Fax white runs decode to sample 1 under the default
+    /// `/BlackIs1 false`, so the picture's rows read 0000…, 11111111 0000…, 1111…, 00000000 1111….
+    const G4: &[u8] = &[
+        0x26, 0xa0, 0xb9, 0x98, 0xa6, 0xa0, 0xdc, 0x9a, 0x8b, 0x00, 0x10, 0x01,
+    ];
+    const G3_1D: &[u8] = &[
+        0x00, 0x13, 0x50, 0x5c, 0x00, 0x66, 0x28, 0x00, 0xd4, 0x00, 0x26, 0xa2, 0xcc,
+    ];
+    const G3_2D: &[u8] = &[
+        0x00, 0x19, 0xa8, 0x2e, 0x00, 0x23, 0x31, 0x40, 0x07, 0x50, 0x00, 0x89, 0xa8, 0xb0,
+    ];
+
+    fn ccitt_spec(k: i32) -> PdfImage {
+        let mut s = spec(16, 4, 1, Some(Colour::Gray));
+        s.filters = vec!["CCITTFaxDecode".into()];
+        s.ccitt = Some(CcittParms {
+            k,
+            black_is_1: false,
+            encoded_byte_align: false,
+            end_of_block: true,
+        });
+        s
+    }
+
+    /// The grey of each sample, row by row.
+    fn greys(img: &Bgr) -> Vec<Vec<u8>> {
+        img.px
+            .chunks(3 * img.w)
+            .map(|row| row.chunks(3).map(|p| p[0]).collect())
+            .collect()
+    }
+
+    /// **Every `/K` the filter defines decodes, and the picture is the same one.** Decision #178:
+    /// `/K` negative is Group 4, zero is Group 3 one-dimensional — which is what the 207-page
+    /// scan in the private corpus holds, so it is not an edge case — and positive is Group 3
+    /// two-dimensional.
+    #[test]
+    fn every_ccitt_encoding_k_selects_decodes_to_the_same_picture() {
+        let black = vec![0u8; 16];
+        let white = vec![255u8; 16];
+        let mut left_white = vec![255u8; 8];
+        left_white.extend_from_slice(&[0; 8]);
+        let mut left_black = vec![0u8; 8];
+        left_black.extend_from_slice(&[255; 8]);
+        let want = vec![black, left_white, white, left_black];
+        for (k, data) in [(-1, G4), (0, G3_1D), (1, G3_2D)] {
+            let img = pdf(&ccitt_spec(k), data).expect("decodes");
+            assert_eq!((img.w, img.h), (16, 4), "K={k}");
+            assert_eq!(greys(&img), want, "K={k}");
+        }
+    }
+
+    /// **`/BlackIs1` is the filter's, and `/Decode` is applied after it.** The two compose: the
+    /// filter decides which bit a fax black run stores, the colour space and `/Decode` decide what
+    /// that bit paints, so setting both returns the first picture.
+    #[test]
+    fn black_is_1_inverts_the_samples_and_decode_is_applied_after() {
+        let plain = greys(&pdf(&ccitt_spec(-1), G4).expect("decodes"));
+
+        let mut s = ccitt_spec(-1);
+        s.ccitt.as_mut().expect("set").black_is_1 = true;
+        let flipped = greys(&pdf(&s, G4).expect("decodes"));
+        assert_eq!(flipped[0], vec![255u8; 16]);
+        assert_eq!(flipped[2], vec![0u8; 16]);
+
+        s.decode = Some(vec![1.0, 0.0]);
+        assert_eq!(greys(&pdf(&s, G4).expect("decodes")), plain);
+    }
+
+    /// **A stencil mask's CCITT stream paints through the mask rule, not a colour space.** Seven of
+    /// the twenty-five CCITT images in the public corpora are `/ImageMask true` (the census in
+    /// `target/proto/odlrep/a7/ccitt-dicts2.txt`), so this is the common shape, not a corner.
+    #[test]
+    fn a_ccitt_image_mask_paints_its_zero_samples() {
+        let mut s = ccitt_spec(-1);
+        s.colour = None;
+        s.image_mask = true;
+        // Sample 0 paints under the default `/Decode [0 1]`: row 0 is all zeros, so all painted.
+        let img = pdf(&s, G4).expect("decodes");
+        assert_eq!(greys(&img)[0], vec![0u8; 16]);
+        assert_eq!(greys(&img)[2], vec![255u8; 16]);
+    }
+
+    /// **A CCITT stream of anything but one bit a sample is refused, not read past.** The filter's
+    /// output is bi-level (32000-1 §7.4.6), so a dictionary saying otherwise disagrees with its own
+    /// stream; `dct_samples` refuses the same way.
+    #[test]
+    fn a_ccitt_stream_of_more_than_one_bit_per_sample_is_refused() {
+        let mut s = ccitt_spec(-1);
+        s.bits_per_component = 8;
+        assert_eq!(
+            pdf(&s, G4).unwrap_err(),
+            "bits-per-component-not-read:8".to_string()
+        );
+    }
+
+    /// **A CCITT filter with no `/DecodeParms` this protocol carries is refused, never defaulted.**
+    /// The engine fills every default in (`recognize.rs`), so an absent one means the two ends
+    /// disagree — and guessing `/K 0` would silently read a Group 4 stream as Group 3.
+    #[test]
+    fn a_ccitt_filter_without_its_parameters_is_refused() {
+        let mut s = ccitt_spec(-1);
+        s.ccitt = None;
+        assert_eq!(
+            pdf(&s, G4).unwrap_err(),
+            "ccitt-parameters-not-read".to_string()
+        );
+    }
+
+    /// **A stream that does not decode, or decodes to fewer rows than the image claims, is refused
+    /// by name.** Never padded: a short raster would read as a page with a blank band.
+    ///
+    /// A truncated stream fails mid-code; an empty one decodes to no rows at all and is caught by
+    /// the sample array's own length. A CCITT bitstream carries no check bits, so bytes that
+    /// happen to spell valid codes decode to a picture — `[0xff; 4]` is four repeats of the
+    /// vertical-mode code and reads as four white rows. That is the filter's nature, not something
+    /// this can detect, and it is why the engine refuses a `/Columns` that is not `/Width` rather
+    /// than reshaping a stream that would still "decode".
+    #[test]
+    fn a_ccitt_stream_that_does_not_fill_the_image_is_refused() {
+        assert_eq!(
+            pdf(&ccitt_spec(-1), &G4[..4]).unwrap_err(),
+            "stream-not-decoded".to_string()
+        );
+        assert_eq!(pdf(&ccitt_spec(-1), &[]).unwrap_err(), "stream-short");
+        let mut s = ccitt_spec(-1);
+        s.height = 5;
+        assert_eq!(pdf(&s, G4).unwrap_err(), "stream-short".to_string());
+    }
+
+    /// **A dictionary claiming a huge image costs only what its stream can fill.** `/Width` and
+    /// `/Height` are bounded only by `u32::MAX`, so nothing may be sized from them before the
+    /// stream has shown it can fill them: a Flate stream of this claim reaches `samples`, whose
+    /// length check refuses it `stream-short` without allocating, and this must be no worse.
+    /// Two billion columns of one row would be 250 MB reserved for a twelve-byte stream.
+    #[test]
+    fn a_huge_claimed_image_costs_only_what_its_stream_fills() {
+        let mut s = ccitt_spec(-1);
+        s.width = 2_000_000_000;
+        s.height = 2_000_000_000;
+        assert_eq!(pdf(&s, G4).unwrap_err(), "stream-short".to_string());
+        // The same claim through the filter this one must not be worse than.
+        let mut flate = spec(2_000_000_000, 2_000_000_000, 1, Some(Colour::Gray));
+        flate.filters = vec!["FlateDecode".into()];
+        let mut zipped = Vec::new();
+        {
+            use std::io::Write;
+            let mut e = flate2::write::ZlibEncoder::new(&mut zipped, flate2::Compression::fast());
+            e.write_all(G4).expect("deflates");
+            e.finish().expect("finishes");
+        }
+        assert_eq!(
+            pdf(&flate, &zipped).unwrap_err(),
+            "stream-short".to_string()
+        );
+    }
+
+    /// **CCITT is decoded only as the final filter, and after Flate.** The rule is the engine's
+    /// (`the_filter_rule_is_the_recognizers`); this is the recognizer's half of it.
+    #[test]
+    fn ccitt_is_decoded_last_and_a_flate_wrapper_is_undone_first() {
+        let mut s = ccitt_spec(-1);
+        s.filters = vec!["CCITTFaxDecode".into(), "FlateDecode".into()];
+        assert_eq!(
+            pdf(&s, G4).unwrap_err(),
+            "filter-not-decoded:CCITTFaxDecode".to_string()
+        );
+
+        let mut zipped = Vec::new();
+        {
+            use std::io::Write;
+            let mut e = flate2::write::ZlibEncoder::new(&mut zipped, flate2::Compression::fast());
+            e.write_all(G4).expect("deflates");
+            e.finish().expect("finishes");
+        }
+        let mut s = ccitt_spec(-1);
+        s.filters = vec!["FlateDecode".into(), "CCITTFaxDecode".into()];
+        s.decode_parms = vec![None, None];
+        assert_eq!(
+            greys(&pdf(&s, &zipped).expect("decodes")),
+            greys(&pdf(&ccitt_spec(-1), G4).expect("decodes"))
+        );
     }
 
     #[test]

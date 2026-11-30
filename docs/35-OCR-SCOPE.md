@@ -233,6 +233,10 @@ drawn invoice's do.
 - Toolchain: "Install it".
 - Releases, 2026-11-14: every release archive carries `ethos-parser-ocr` beside `ethos-parser`,
   built on its own toolchain and fingerprinted with one `--ocr` read (`docs/RELEASING.md` §8).
+- CCITT, 2026-11-30: build CCITT alone (decision #178); JBIG2 and LZW refused on their counts,
+  JPEG 2000 deferred to its own decision on the FMA finding. The default lane's
+  `representation_sha256` moving on the documents that hold such a page was shown and accepted
+  before the build.
 - Orientation, 2026-11-16, "as per your recommendation": a small dedicated page-orientation model,
   its Apache-2.0 licence checked, pinned and built into the recognizer, not the recognizer's
   scores (North Star row 11 stands); 2026-11-17, its download approved (§13).
@@ -394,10 +398,12 @@ single scanned image is not read, and the image's own `/OC` is not applied — a
 switches off is read as if shown — since sending such a page through the composition would refuse
 scans read today (a stroked border); that is a decision for the owner. Since PR 58's review (decision #161, §15), a rectangular clip around the image, and a
 layer switched off around it, bound what is read. JBIG2, CCITT and JPEG
-2000 masks, common in scanners' mixed raster output, are refused by name. A composed raster carries
+2000 masks, common in scanners' mixed raster output, are refused by name; a CCITT mask is read since
+decision #178. A composed raster carries
 no orientation from a placement, so the orientation model reads it as it stands; on a made-up
 cropped page turned 270° it read the raster wrongly. Samples are nearest, so a mask finer than
-300 dpi is sampled down. The rule id stays `ppocrv5-mobile-v1`, which no release carries; a
+300 dpi is sampled down. The rule id stayed `ppocrv5-mobile-v1`, which no release carried at the time; 0.66.0 published it on
+2026-11-26, so decision #178 moved it to `-v2`; a
 recognizer from before this decision has the same identity and fails the read on the new request
 kind, `composite`, rather than one page (both binaries ship together, §9).
 
@@ -495,3 +501,32 @@ shape other than a rectangle does not narrow an image's share. A turned line spl
 text is read in the page's order, so one read upward comes out last part first. JPEG 2000,
 CCITT, JBIG2 and the colour spaces the recognizer does not read are refused by name, as on any
 scan.
+
+## 16. A scan stored as a CCITT fax image (2026-11-30, decision #178)
+
+**The rule.** Under `--ocr`, a page whose image is a CCITT Group 3 or Group 4 stream is decoded
+and read. The filter is admitted only as the **last** filter, as a final `DCTDecode` already was.
+`hayro-ccitt` 0.3.0 decodes it: Apache-2.0 OR MIT, no dependencies, no float, `unsafe` forbidden
+by crate attribute, and already shipped in `ethos-parser-assist` through hayro. Its output is
+packed into the sample array the image already declares, and the colour space, the stencil-mask
+rule and `/Decode` are applied afterwards exactly as for a one-bit Flate stream.
+
+**The parameters.** `/K`, `/BlackIs1`, `/EncodedByteAlign` and `/EndOfBlock` travel on the
+request, defaulted by the engine. `/Rows` does not: `/Height` bounds the sample array, and a
+short stream is refused `stream-short`. `/EndOfLine` does not: the decoder reads one wherever it
+stands. `/Columns` does not, because an image whose `/Columns` is not its `/Width` is refused
+`ccitt-columns-not-width:<columns>` where the dictionary is read — `/Columns` is 1728 when
+`/DecodeParms` is absent (32000-1 Table 11), and a CCITT bitstream carries no check bits, so a
+wrong row width decodes to a plausible wrong picture instead of failing.
+
+**The rule id moves to `ppocrv5-mobile-v2`**, the first time it has had to, and §10.1's
+same-bytes bar is unaffected because the decoder is integer throughout. A new engine paired with
+the 0.66.0 recognizer now fails `unsupported recognizer` naming the rule id.
+
+**Known limits.** JBIG2 (2 pages across 5,525 public files) and JPEG 2000 (73 pages, 72 of them
+one private document) stay refused; LZW was refused by the same rule and appears on none of
+7,702 files. JPEG 2000 waits on its own decision because `hayro-jpeg2000` carries both wavelet
+modes in `f32` and takes the fused `f32::mul_add` only where `target_feature = "fma"` is set at
+compile time, which this workspace does not set; the two spellings differ on 200,999 of 800,000
+samples over the 9/7 lifting constants, so adopting it needs the same-bytes bar re-measured on
+Linux x86-64 first.

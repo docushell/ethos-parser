@@ -48,9 +48,16 @@ use serde::{Deserialize, Serialize};
 use pipeline::{Bgr, Line, Quad, Recognizer};
 
 /// The pipeline's rule id: moves whenever any step around the models changes what is written.
-/// No release carries it yet, so a change before the first is taken in rather than moving it:
-/// the latest, decision #172, decodes a JPEG of four inks or of a palette's indices, refused before.
-pub const RULE: &str = "ppocrv5-mobile-v1";
+///
+/// **Moved to `-v2` by decision #178**, which decodes CCITT Group 3 and Group 4 images the
+/// recognizer refused. Every change up to decision #172 was taken into `-v1` instead of moving it,
+/// on the grounds that no release carried it — and that is no longer true: 0.66.0 was published on
+/// 2026-11-26 and every release archive carries this binary (`docs/35-OCR-SCOPE.md` §9, the
+/// owner's 2026-11-14 decision), so `v0.66.0` ships `-v1`. Leaving it would let a `--ocr` artifact
+/// of a CCITT page made by 0.66.0, which holds a refusal, and one made after this, which holds the
+/// page's words, carry the SAME `profile_sha256` from the same bytes. The field exists to stop
+/// exactly that.
+pub const RULE: &str = "ppocrv5-mobile-v2";
 pub const DET_SHA256: &str = "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae";
 pub const REC_SHA256: &str = "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8";
 pub const DICT_SHA256: &str = "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6";

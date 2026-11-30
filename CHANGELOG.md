@@ -38,6 +38,92 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### `--ocr` reads a scan stored as a CCITT Group 3 or Group 4 fax image (decision #178)
+
+**The recognizer's rule id moves to `ppocrv5-mobile-v2`, and with it the `--ocr`
+`profile_sha256`.** Every change since this recognizer shipped took the id as it stood, on the
+grounds that no release carried it; 0.66.0 was published on 2026-11-26 and every release archive
+carries this binary (`docs/35-OCR-SCOPE.md` §9), so `v0.66.0` ships `ppocrv5-mobile-v1`. Leaving
+the id would let a `--ocr` artifact of a CCITT page made by 0.66.0, which holds a refusal, and one
+made by this build, which holds the page's words, carry the **same** `profile_sha256` from the same
+bytes. Artifacts from the two are now correctly non-comparable instead. The default profile does
+not move: it pins no recognizer.
+
+- **A page whose image is a CCITT Group 3 or Group 4 fax stream is decoded and read**, where the
+  recognizer refused it `filter-not-decoded:CCITTFaxDecode` and the page gave no text. The filter
+  is admitted only as the **last** filter, as a final `DCTDecode` already was, so a Flate wrapper
+  before it is undone first and the same name before a Flate is still refused. `/K` selects the
+  encoding — negative Group 4, zero Group 3 one-dimensional, positive Group 3 two-dimensional —
+  and all three decode. The decoder's output is bits and nothing more: the rows are packed into
+  the sample array they already are, and the colour space, the stencil-mask rule and `/Decode` are
+  then applied exactly as they are to a one-bit Flate stream, so a CCITT `/ImageMask` and a CCITT
+  `/DeviceGray` image take paths that already existed. `/BlackIs1` decides which bit a fax black
+  run stores; it and `/Decode` compose.
+- **`hayro-ccitt` 0.3.0 is the decoder**, Apache-2.0 OR MIT, with **no dependencies of its own**,
+  no float anywhere in it, no features to turn off, and `unsafe` forbidden by a crate attribute.
+  `ocr/`'s dependency graph grows by that one crate and nothing else; `cargo deny` needs no new
+  allowlist entry. The assist binary already carries it through hayro. Decoding is integer
+  throughout, so the same-bytes claim of `docs/35-OCR-SCOPE.md` §10.1 is untouched.
+- **Four of the filter's seven parameters travel, and the other three are refusals or absences
+  with reasons.** `/K`, `/BlackIs1`, `/EncodedByteAlign` and `/EndOfBlock` are carried, each
+  defaulted by the engine. `/Rows` is not: `/Height` bounds the sample array the filter must fill,
+  and a stream holding fewer rows is refused `stream-short`. `/EndOfLine` is not: the decoder reads
+  an end-of-line code wherever one stands, so the flag selects nothing, and a field the decoder
+  does not read must not look like one it does. **An image whose `/Columns` is not its `/Width` is
+  refused `ccitt-columns-not-width:<columns>`** — `/Columns` is 1728 when `/DecodeParms` is absent
+  (32000-1 Table 11), a CCITT bitstream carries no check bits, and a wrong row width still
+  "decodes" to a plausible picture, so neither width may be guessed. A CCITT filter arriving with
+  no parameters at all is refused `ccitt-parameters-not-read`, never defaulted: the engine fills
+  every default in, so an absent one means the two ends disagree. A stream that does not decode is
+  refused `stream-not-decoded` whole, with no row kept, because keeping the rows it managed would
+  pad the rest and read a page with a blank band as the page.
+- **JBIG2, JPEG 2000 and LZW stay refused by name**, each on a count rather than an omission. A
+  census of every corpus, from `extract`'s own stderr reason line, found **CCITT on 217 pages**
+  (10 across the public corpora, 207 in one private document), **JPEG 2000 on 73** (72 of them one
+  private document), **JBIG2 on 2** across 5,525 public files, and **LZW on none of 7,702 files**.
+  JPEG 2000 waits on its own decision because `hayro-jpeg2000` is not CPU-neutral as this
+  workspace is built: it carries both wavelet modes in `f32` and takes the fused `f32::mul_add`
+  only where `target_feature = "fma"` is set at compile time, which `ocr/` does not set, and the
+  fused and unfused spellings differ on 200,999 of 800,000 samples over the 9/7 lifting constants.
+- **Without `--ocr`, a CCITT page is now counted `ocr-not-requested`** instead of by a filter the
+  recognizer no longer refuses, so its `scanned-page-not-recognized` detail changes and
+  `representation_sha256` moves on the documents holding such a page. This is deliberate and was
+  approved before the build: the page reads nothing either way in that lane, and the hint on
+  stderr now offers `--ocr` for it, which is the true answer.
+- **Measured** (`--ocr` unless said; network denied; ParseBench scorer 2.1.0, the baseline's own
+  adapter byte for byte): comparing the `markdown` field of every document between this build and
+  `adba2ac`, **the default lane moves on 0 of 7,832 sources** — ParseBench v1 2,037, ParseBench-2
+  4,296, the private bug-finder corpus 992, opendataloader-bench 200, the DocuShell resume and
+  fixture sets 141, office-resumes and financial-en 36, the private real-document set 130. Under
+  `--ocr` it moves on 15 document-instances, 10 distinct documents, **every one a CCITT document
+  the census had already named and no other**; `text_ocr__ger.pdf`, the one Group 3
+  one-dimensional file in the public corpora, goes from no text to 3,746 characters.
+  ParseBench v1's five dimensions, `--ocr`: tables 65.02 → 65.26, charts 17.30 → 17.30,
+  content 79.38 → 79.73, formatting 53.84 → 54.19, layout 63.57 → 63.64. **Eight examples move
+  and every one rises; none falls.** The largest are an insurance filing's table 0.0000 → 1.0000
+  and a multi-column scan's content 0.0000 → 0.6192.
+- **The three pages a decoder could reach that read text today** — decision #161's stray-text
+  branch takes a page showing a few words over a scan, so such a page can be refused by filter and
+  still read — all rise: the court letter's content 0.4053 → 0.7205 and formatting 0.0000 → 0.6071,
+  and the fourteen-strip chart page's layout 0.3333 → 0.6667. On all three the default-lane
+  Markdown is **byte-identical** and under `--ocr` the drawn text is still present **verbatim**
+  with the scan's words beside it.
+- **The default lane's digest moves if and only if the document holds a CCITT page.** Of 613
+  documents that declared any unread-scan reason, exactly **15** moved, every one with such a
+  page; the other 598 (JBIG2, JPEG 2000, soft-mask, colour-space, `ocr-not-requested`) did not,
+  and nor did 400 sampled from the 6,912 documents that declared no reason at all. On the
+  207-page scan in the private corpus the whole default-lane change is **3,312 bytes = 207 × 16
+  characters**, the reason string shortening, and nothing else.
+- **What it costs.** Decoding a 2550 × 3300 page at 300 dpi takes 7.7 ms and 1.8 MiB over the
+  output raster, against 2.10 s and 161 MB for the recognizer's own read of the same page. The
+  one place that adds up: the private corpus's 207-page fax-image scan, whose `--ocr` Markdown was
+  previously the empty string, now reads 43.9 MB of text in **631 s** where it used to refuse in
+  0.5 s. That is the recognizer's ordinary 3.0 s a page over 207 more pages, not a new cost class,
+  and `--max-pages` remains the only bound a caller has on it; a harness with a 300 s limit will
+  report such a document as a timeout.
+- All eight lines of `ocr/tests/data/expected.jsonl` were re-blessed and the only difference on
+  every one is the rule id, checked line by line. Four mutations, each caught.
+
 ### A Markdown or HTML projection names the profile that read the document (decision #179)
 
 `docs/01-CONTRACT.md` §2 calls `profile_sha256` *"the identity that matters"* and makes it the

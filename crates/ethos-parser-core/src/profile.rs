@@ -3254,12 +3254,13 @@ pub struct RecognizerIdentity {
 
 impl RecognizerIdentity {
     /// `ethos-parser-ocr` 0.1.0: PP-OCRv5 mobile on rten 0.26 with fixed-order sums (`ocr/`). The
-    /// strings are `ocr/src/main.rs`'s, and a test holds the two together.
+    /// strings are `ocr/src/main.rs`'s, and a test holds the two together; that file says why the
+    /// rule id is `-v2` since decision #178 and why it could stay `-v1` until then.
     pub fn ethos_parser_ocr() -> Self {
         Self {
             recognizer: "ethos-parser-ocr".into(),
             version: "0.1.0".into(),
-            rule: "ppocrv5-mobile-v1".into(),
+            rule: "ppocrv5-mobile-v2".into(),
             det_sha256: "4d97c44a20d30a81aad087d6a396b08f786c4635742afc391f6621f5c6ae78ae".into(),
             rec_sha256: "c3461add59bb4323ecba96a492ab75e06dda42467c9e3d0c18db5d1d21924be8".into(),
             dict_sha256: "e025a66d31f327ba0c232e03f407ae8d105e1e709e7ccb3f408aa778c24e70d6".into(),

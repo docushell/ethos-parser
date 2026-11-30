@@ -631,6 +631,7 @@ const PDF: &[&str] = &[
     "PdfImageSpec",
     "Colour",
     "Base",
+    "CcittParms",
     "FlateParms",
     "limitations",
     "to_representation",

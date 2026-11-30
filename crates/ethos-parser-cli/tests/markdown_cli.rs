@@ -2703,12 +2703,15 @@ fn a_scan_ocr_does_not_read_names_its_reason_on_stderr() {
 #[test]
 fn the_hint_names_what_ocr_would_and_where_to_ask() {
     let dir = scratch("hint-names");
-    let ccitt = two_page_scan(&dir, Some("CCITTFaxDecode"));
-    let out = engine(&["markdown", "--source", ccitt.to_str().unwrap()]);
+    // Decision #178 reads CCITT, so the filter this names must be one the recognizer still
+    // refuses before asking — JBIG2 — or the page would be counted `ocr-not-requested` and the
+    // flag WOULD be offered, which is the opposite of what this pins.
+    let jbig2 = two_page_scan(&dir, Some("JBIG2Decode"));
+    let out = engine(&["markdown", "--source", jbig2.to_str().unwrap()]);
     assert_eq!(out.status.code(), Some(0));
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("filter-not-decoded:CCITTFaxDecode (2)") && !stderr.contains("--ocr"),
+        stderr.contains("filter-not-decoded:JBIG2Decode (2)") && !stderr.contains("--ocr"),
         "{stderr}"
     );
 

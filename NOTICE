@@ -149,6 +149,14 @@ ocr/vendor/rten-vecmath is rten-vecmath 0.26.0 (MIT OR Apache-2.0, used here
 under Apache-2.0), with the changes recorded in
 ocr/vendor/rten-vecmath/ETHOS-PATCH.md.
 
+hayro-ccitt 0.3.0, which decodes the Group 3 and Group 4 fax images --ocr reads
+since decision #178, is Apache-2.0 OR MIT (used here under Apache-2.0,
+Copyright (c) The Hayro Authors) and is built into ethos-parser-ocr. Its
+repository carries no NOTICE file (checked 2026-11-30), it vendors no data of
+its own, and it has no dependencies, so there is no further notice to reproduce.
+The same crate also reaches ethos-parser-assist through hayro, and is listed
+with that binary's crates below.
+
 --------------------------------------------------------------------------------
 ethos-parser-assist: hayro's data and the crates it is built from
 --------------------------------------------------------------------------------

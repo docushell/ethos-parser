@@ -134,7 +134,7 @@ pub use nodes::{
 pub use overlay::{build_overlay, OVERLAY_ARTIFACT_TYPE};
 pub use reasons::{LayoutComplexityReason, OcrNeedReason};
 pub use recognize::{
-    image_media_type, Base, Colour, FlateParms, ImageSpec, PdfImageSpec, Recognition,
+    image_media_type, Base, CcittParms, Colour, FlateParms, ImageSpec, PdfImageSpec, Recognition,
     RecognitionRequest, Recognize, RecognizedLine, RecognizedWord,
 };
 pub use represent::{into_representation, to_representation, PROCESSOR_NAME};

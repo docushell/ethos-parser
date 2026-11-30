@@ -152,6 +152,11 @@ pub struct PdfImageSpec {
     pub decode: Option<Vec<f64>>,
     /// `/ImageMask`.
     pub image_mask: bool,
+    /// The final CCITT filter's `/DecodeParms`, where this image has one (decision #178). Left out
+    /// of the request where it has none, so an image of any other filter asks exactly what it
+    /// asked before.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ccitt: Option<CcittParms>,
 }
 
 /// A colour space, resolved to the components it holds.
@@ -198,6 +203,26 @@ pub struct FlateParms {
     pub bits_per_component: u32,
     /// `/Columns`, 1 when absent.
     pub columns: u32,
+}
+
+/// A CCITT stream's `/DecodeParms` (32000-1 Table 11), defaults filled in (decision #178).
+///
+/// `/Rows` and `/EndOfLine` are not carried, and `ocr/src/decode.rs`'s `CcittParms` says why:
+/// `/Height` already bounds the sample array the filter must fill, and the decoder reads an
+/// end-of-line code wherever one stands. `/Columns` is not carried either — an image whose
+/// `/Columns` is not its `/Width` is refused `ccitt-columns-not-width` where the dictionary is
+/// read, so the recognizer decodes at `/Width` and nothing is left to disagree about.
+#[derive(Clone, Copy, Debug, Serialize)]
+pub struct CcittParms {
+    /// `/K`, 0 when absent: negative is Group 4, zero Group 3 one-dimensional, positive Group 3
+    /// two-dimensional.
+    pub k: i32,
+    /// `/BlackIs1`, false when absent.
+    pub black_is_1: bool,
+    /// `/EncodedByteAlign`, false when absent.
+    pub encoded_byte_align: bool,
+    /// `/EndOfBlock`, true when absent.
+    pub end_of_block: bool,
 }
 
 /// The recognizer's answer.
@@ -710,12 +735,13 @@ fn image_spec(
     // Decision #132: a JPEG 2000 stream may leave its colour space to its own header, so a filter
     // the recognizer does not decode is named before the colour space is asked for, by the
     // recognizer's own rule and name (`ocr/src/decode.rs`, `pdf`, which decodes in order): the
-    // first that is neither Flate nor a final DCT. `the_filter_rule_is_the_recognizers` holds the
-    // two together.
+    // first that is neither Flate nor a final DCT nor, since decision #178, a final CCITT.
+    // `the_filter_rule_is_the_recognizers` holds the two together.
     let last = filters.len().saturating_sub(1);
     if let Some((_, f)) = filters.iter().enumerate().find(|&(i, f)| match f.as_str() {
         "FlateDecode" | "Fl" => false,
         "DCTDecode" | "DCT" => i != last,
+        "CCITTFaxDecode" | "CCF" => i != last,
         _ => true,
     }) {
         return Err(format!("filter-not-decoded:{f}"));
@@ -756,6 +782,44 @@ fn image_spec(
             },
         )
         .collect();
+    // Decision #178. The filter rule above admits CCITT only as the LAST filter, so an image has
+    // at most one of them and its parameters are one value, not an array. Every default is filled
+    // in here, so the recognizer never guesses one: it refuses an image whose CCITT filter arrives
+    // without them (`ccitt-parameters-not-read`).
+    let ccitt = match filters.last().map(String::as_str) {
+        Some("CCITTFaxDecode" | "CCF") => {
+            let d = match parms.get(last).cloned().flatten() {
+                Some(lopdf::Object::Dictionary(d)) => d,
+                _ => lopdf::Dictionary::new(),
+            };
+            let int = |key: &[u8], default: i64| {
+                resolve_object(doc, d.get(key).ok())
+                    .and_then(|o| o.as_i64().ok())
+                    .unwrap_or(default)
+            };
+            let flag = |key: &[u8], default: bool| {
+                resolve_object(doc, d.get(key).ok())
+                    .and_then(|o| o.as_bool().ok())
+                    .unwrap_or(default)
+            };
+            // `/Columns` is the row width the filter decodes at and `/Width` is the sample array's;
+            // the two disagreeing leaves the page's own shape in doubt, and a CCITT bitstream
+            // carries no check bits, so either guess would decode to a plausible wrong picture
+            // rather than fail. Named instead (32000-1 Table 11: `/Columns` is 1728 when absent,
+            // which is exactly the disagreement a producer leaves behind).
+            let columns = int(b"Columns", 1728);
+            if columns != i64::from(width) {
+                return Err(format!("ccitt-columns-not-width:{columns}"));
+            }
+            Some(CcittParms {
+                k: int(b"K", 0).clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32,
+                black_is_1: flag(b"BlackIs1", false),
+                encoded_byte_align: flag(b"EncodedByteAlign", false),
+                end_of_block: flag(b"EndOfBlock", true),
+            })
+        }
+        _ => None,
+    };
     let decode = resolve_array(doc, dict.get(b"Decode").ok()).map(|a| {
         a.iter()
             .filter_map(|o| match o {
@@ -774,6 +838,7 @@ fn image_spec(
         decode_parms,
         decode,
         image_mask,
+        ccitt,
     };
     Ok((spec, stream.content.clone(), soft_mask))
 }
@@ -2335,8 +2400,11 @@ mod tests {
         let profile = Profile::ocr_v0();
         for (filters, colour, refused) in [
             (&["FlateDecode", "JPXDecode"][..], false, Some("JPXDecode")),
+            // Decision #178: CCITT is decoded as the FINAL filter, so a Flate wrapper before it is
+            // admitted and the same name before a Flate is still refused.
+            (&["FlateDecode", "CCITTFaxDecode"], true, None),
             (
-                &["FlateDecode", "CCITTFaxDecode"],
+                &["CCITTFaxDecode", "FlateDecode"],
                 true,
                 Some("CCITTFaxDecode"),
             ),
@@ -2351,6 +2419,25 @@ mod tests {
         ] {
             let bytes = scanned_with(|d| {
                 d.set("Filter", filter(filters));
+                // Decision #178: a CCITT filter's `/Columns` must be the image's `/Width`, which
+                // is 20 here, or the row width is in doubt and the image is refused for that
+                // instead. One entry a filter, as `/DecodeParms` is when `/Filter` is an array.
+                d.set(
+                    "DecodeParms",
+                    lopdf::Object::Array(
+                        filters
+                            .iter()
+                            .map(|f| match *f {
+                                "CCITTFaxDecode" | "CCF" => {
+                                    let mut p = lopdf::Dictionary::new();
+                                    p.set("Columns", 20);
+                                    lopdf::Object::Dictionary(p)
+                                }
+                                _ => lopdf::Object::Null,
+                            })
+                            .collect(),
+                    ),
+                );
                 if !colour {
                     d.remove(b"ColorSpace");
                 }
@@ -2380,6 +2467,7 @@ mod tests {
         for arm in [
             r#""FlateDecode" | "Fl" => {"#,
             r#""DCTDecode" | "DCT" if i + 1 == spec.filters.len() => return dct(spec, &bytes),"#,
+            r#""CCITTFaxDecode" | "CCF" if i + 1 == spec.filters.len() => return ccitt(spec, &bytes),"#,
             r#"other => return Err(format!("filter-not-decoded:{other}")),"#,
         ] {
             assert!(
@@ -2464,12 +2552,34 @@ mod tests {
         assert_eq!(reason(&scan).as_deref(), Some("ocr-not-requested"));
         for (bytes, why) in [
             (
-                scanned_with(|d| d.set("Filter", filter(&["CCITTFaxDecode"]))),
-                "filter-not-decoded:CCITTFaxDecode",
+                scanned_with(|d| d.set("Filter", filter(&["JBIG2Decode"]))),
+                "filter-not-decoded:JBIG2Decode",
             ),
             (
                 scanned_with(|d| d.set("SMask", lopdf::Object::Reference((1, 0)))),
                 "soft-mask-not-read",
+            ),
+            // Decision #178: a CCITT image is one the recognizer would read, so without `--ocr` it
+            // is counted as not requested, not by a filter it no longer refuses.
+            (
+                scanned_with(|d| {
+                    d.set("Filter", filter(&["CCITTFaxDecode"]));
+                    d.set("BitsPerComponent", 1);
+                    let mut p = lopdf::Dictionary::new();
+                    p.set("Columns", 20);
+                    d.set("DecodeParms", p);
+                }),
+                "ocr-not-requested",
+            ),
+            // `/Columns` is 1728 when `/DecodeParms` is absent (32000-1 Table 11), and 1728 is not
+            // this image's 20 `/Width`: named rather than decoded at a width nothing states,
+            // because a CCITT bitstream carries no check bits and the wrong width still "decodes".
+            (
+                scanned_with(|d| {
+                    d.set("Filter", filter(&["CCITTFaxDecode"]));
+                    d.set("BitsPerComponent", 1);
+                }),
+                "ccitt-columns-not-width:1728",
             ),
         ] {
             assert_eq!(reason(&extract(&bytes)).as_deref(), Some(why));
