@@ -1392,6 +1392,30 @@ fn representation_to_project(
     Ok(repr)
 }
 
+/// The `profile_sha256` a projection of `repr` carries: **the record's own** (decision #179).
+///
+/// `01-CONTRACT.md` §2 calls this field *"the identity that matters"* and makes it the whole
+/// comparability test — two artifacts are comparable if and only if it matches. The profile that
+/// read the document is what decides whether two projections are comparable, and `markdown` and
+/// `html` built this from [`Profile::default`] instead: the **PDF** profile, whose reader rules
+/// never ran on an office document. A DOCX projection and a PDF projection therefore carried one
+/// hash and claimed a comparability neither has, and a consumer reading an office artifact's
+/// identity was told the PDF default had produced it (`OPEN-WORK.md` §6, recorded against
+/// `409102d`).
+///
+/// [`ethos_parser_core::to_elements`] and `ground` have always carried the record's own —
+/// `elements.rs`'s rustdoc says so in as many words — so this is the pair catching up, not a new
+/// rule. Infallible where the old route was not: the record states the hash, so there is no
+/// profile left to hash and no error arm to take.
+///
+/// The projection **rule** still comes from the running profile and is named on the artifact's own
+/// `markdown_rule` / `html_rule`, as does `parser_version` — the build that projected this.
+fn projected_under(
+    repr: &ethos_parser_core::DocumentRepresentation,
+) -> ethos_parser_core::Sha256Hex {
+    repr.payload().identity.profile_sha256.clone()
+}
+
 fn run_markdown(args: MarkdownArgs) -> ExitCode {
     let repr =
         match representation_to_project(args.path.as_deref(), args.source.as_deref(), args.ocr) {
@@ -1408,15 +1432,7 @@ fn run_markdown(args: MarkdownArgs) -> ExitCode {
     );
 
     let profile = Profile::default();
-    let profile_sha256 = match profile.profile_sha256() {
-        Ok(h) => h,
-        Err(e) => {
-            return fail(&EngineError::Malformed {
-                what: "profile".into(),
-                detail: e.to_string(),
-            })
-        }
-    };
+    let profile_sha256 = projected_under(&repr);
 
     let artifact = match ethos_parser_core::to_markdown_with(
         &repr,
@@ -1564,15 +1580,7 @@ fn run_html(args: HtmlArgs) -> ExitCode {
     hint_ocr(&repr, OCR_ON_RECORD);
 
     let profile = Profile::default();
-    let profile_sha256 = match profile.profile_sha256() {
-        Ok(h) => h,
-        Err(e) => {
-            return fail(&EngineError::Malformed {
-                what: "profile".into(),
-                detail: e.to_string(),
-            })
-        }
-    };
+    let profile_sha256 = projected_under(&repr);
 
     let artifact = match ethos_parser_core::to_html_with(
         &repr,

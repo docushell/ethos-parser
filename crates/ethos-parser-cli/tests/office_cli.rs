@@ -200,6 +200,79 @@ fn ground_projects_a_page_less_representation_by_name() {
 }
 
 // -------------------------------------------------------------------------------------------
+// The identity a projection of an office record carries
+// -------------------------------------------------------------------------------------------
+
+/// **A DOCX projection stamps the profile that read the DOCX, not the PDF default** (decision
+/// #179, `OPEN-WORK.md` §6).
+///
+/// `profile_sha256` is the field `01-CONTRACT.md` §2 calls *"the identity that matters"*, and §2
+/// makes it the whole comparability test: two artifacts are comparable if and only if it matches.
+/// `markdown` and `html` built it from `Profile::default()` — the **PDF** profile, which did not
+/// read this document and whose reader rules never ran on it — so a DOCX projection and a PDF
+/// projection carried the same hash and claimed a comparability neither has. [`to_elements`] and
+/// `ethos-parser ground` already carry the record's own; these two are the pair that did not.
+///
+/// Both routes are asserted, because they build the record in two different places: `markdown
+/// <representation>` reads it from disk, `markdown --source <document.docx>` reads the document in
+/// this process.
+///
+/// The PDF's hash is read off a run rather than written down, so this test does not need
+/// re-blessing every release — `parser_version` is a profile field, so every release moves both.
+#[test]
+fn a_docx_projection_stamps_the_profile_that_read_it_not_the_pdf_default() {
+    let directory = tempdir();
+    let record = directory.join("representation.json");
+    let (_, stdout, _) = extract(&fixture());
+    std::fs::write(&record, &stdout).expect("write");
+    let representation: Value = serde_json::from_slice(&stdout).expect("canonical JSON");
+    let read_under = representation["representation"]["identity"]["profile_sha256"]
+        .as_str()
+        .expect("the record names the profile it was read under")
+        .to_string();
+
+    let project = |args: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_ethos-parser"))
+            .args(args)
+            .output()
+            .expect("the engine binary runs");
+        assert_eq!(
+            out.status.code(),
+            Some(0),
+            "{args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice(&out.stdout).expect("an artifact is printed")
+    };
+
+    let record = record.to_str().expect("utf-8 path");
+    let source = fixture();
+    let source = source.to_str().expect("utf-8 path");
+    for artifact in [
+        project(&["markdown", record]),
+        project(&["html", record]),
+        project(&["markdown", "--source", source]),
+    ] {
+        assert_eq!(
+            artifact["profile_sha256"].as_str(),
+            Some(read_under.as_str()),
+            "a projection of a DOCX names the profile that read it: {}",
+            artifact["artifact_type"]
+        );
+    }
+
+    // And the claim that makes it matter: a DOCX projection is **not** comparable with a PDF one.
+    let pdf = repo_root().join("fixtures/engine/measured-ink-box/document.pdf");
+    let pdf = project(&["markdown", "--source", pdf.to_str().expect("utf-8 path")]);
+    assert_ne!(
+        pdf["profile_sha256"].as_str(),
+        Some(read_under.as_str()),
+        "two readers over two formats are two profiles, and the hash has to say so"
+    );
+    std::fs::remove_dir_all(&directory).ok();
+}
+
+// -------------------------------------------------------------------------------------------
 // The handle law, over MCP, on an artifact MCP was never taught about
 // -------------------------------------------------------------------------------------------
 

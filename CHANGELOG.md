@@ -38,6 +38,57 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A Markdown or HTML projection names the profile that read the document (decision #179)
+
+`docs/01-CONTRACT.md` §2 calls `profile_sha256` *"the identity that matters"* and makes it the
+whole comparability test: **two artifacts are comparable if and only if it matches.** `markdown`
+and `html` built it from `Profile::default()` — the **PDF** profile — whichever reader had produced
+the record they were projecting. A DOCX projection and a PDF projection therefore carried one hash
+and claimed a comparability neither has, and a consumer reading an office artifact's identity was
+told the PDF default had produced it.
+
+Both now carry **the record's own**, which is the rule `elements` and `ground` have always
+followed. `elements.rs` says it in as many words — *"`profile_sha256` — the record's own, the
+profile it was read under"* — so this is the last pair catching up, not a new rule. The record
+states the hash, so there is nothing left to compute: the new route is infallible where the old one
+had an error arm for a profile that would not hash.
+
+**Two kinds of artifact change, both in one field.** An office document's Markdown and HTML now
+name their own format's profile — eight formats, eight hashes, `379792194ca4…` for DOCX where the
+PDF default's `aae976458cdc…` used to stand. And a PDF read with `--ocr` names `Profile::ocr_v0`'s:
+measured, `markdown --source <pdf> --ocr` stamped `aae976458cdc…` over a record sealed under
+`80ebd64f939e…`, which is the exact case §4 line 247 names — *"An OCR run has a different
+`profile_sha256`, so its [artifacts are non-comparable]"* — contradicted by the artifact that run
+emitted.
+
+**What does not change.** The Markdown and the HTML themselves, the anchor map, the coverage
+census, `representation_sha256`, `markdown_rule`, `html_rule` and `parser_version`: the projection
+rule still comes from the running profile and is still named on the artifact, and
+`parser_version` still names the build that projected. No representation, classification, extract,
+grounding, elements or locations artifact moves a byte. The `markdown` MCP tool hands back the
+Markdown text and no identity at all, so no byte of its reply moves either; it was changed because
+it is the same constructor with the same wrong argument.
+
+**Measured.** `ci/artifact-bytes.py` over every fixture in the tree, before and after: 32 of 336
+digests move and they are exactly the 16 office documents' `markdown` and `html` rows. Every
+`extract` row, every `ground` row and all 44 engine PDFs are byte-identical, and the same run with
+`--identity-blind` is identical on all 336 — so the bytes that moved all lie inside the hash. Field
+by field on all 32: one differing key, the same artifact length, 61 differing bytes inside the 64
+hex characters, and the new value is the record's own every time. On the two office corpora,
+scored per document against the `odlrep-b0` baseline, nothing moves: office-resumes 20/20 on all
+23 checks, financial-en unmoved on all 24, every per-document `markdown_sha256` and every exit code
+identical. That is the expected answer and it was checked rather than assumed — a scorer reads the
+artifact's `markdown` string, and no scorer reads a profile hash.
+
+**Still open, and named rather than quietly widened.** `locate` stamps `Profile::default()`'s over
+the same records; `docs/26-LOCATE-SCOPE.md` §8 chose that by analogy with `MarkdownArtifact`'s, so
+that analogy no longer holds and the row moves to `OPEN-WORK.md` §6. And the eight office profiles
+still declare `markdown: false`, `html: false` and `markdown_rule: "not-run"` while the CLI projects
+their records every day, so an office Markdown artifact now names a profile that says this
+projection is not emitted. That contradiction is **older than this change and was hidden by it** —
+stamping the PDF profile is what made the pair read as consistent — and resolving it would move
+every office representation's bytes, so it is a decision rather than a defect fix.
+
 ### Bytes appended past `%%EOF` no longer hide a document from the reader (decision #177)
 
 PDF 32000-1 §7.5.5 makes `%%EOF` the last line of a file, so bytes after it are not part of the

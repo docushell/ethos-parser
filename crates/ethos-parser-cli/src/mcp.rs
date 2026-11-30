@@ -978,9 +978,11 @@ fn tool_markdown(
     };
 
     let profile = ethos_parser_core::Profile::default();
-    let profile_sha256 = profile
-        .profile_sha256()
-        .map_err(|e| Failure::new(INVALID_PARAMS, format!("profile will not hash: {e}")))?;
+    // The record's own, as `markdown` on the command line carries since decision #179. This tool
+    // hands back the Markdown text and no identity at all (decision #36), so no byte of its reply
+    // moves — it is the same constructor with the same argument, and one of the two would have
+    // been wrong.
+    let profile_sha256 = repr.payload().identity.profile_sha256.clone();
     let artifact = ethos_parser_core::to_markdown(
         &repr,
         &profile.parser_version,
