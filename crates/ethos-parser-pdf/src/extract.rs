@@ -4352,16 +4352,22 @@ fn run_findings(
 /// word, or panic on it.
 ///
 /// Three leniencies the reader must not inherit silently (`docs/OPEN-WORK.md` §6, 2026-09-17): a
-/// `FlateDecode` stream truncated or corrupt part way decodes to what came before the damage, as
-/// a success; the decoder stops at the first operation its grammar cannot parse and drops the
+/// stream truncated or corrupt part way decodes to what came before the damage, as a success —
+/// under **every one of the three filters `lopdf` implements**, which is the whole of decision
+/// #180; the decoder stops at the first operation its grammar cannot parse and drops the
 /// rest of the page; and an inline image with neither a colour space nor `/IM true` makes its
 /// parser panic, which the release profile turns into an abort. The tag writer's tokeniser
 /// mirrors that grammar rule for rule, places every byte or refuses, and must agree with the
 /// decode operator for operator, which together prove the page was read to its end. The operations
 /// returned are `lopdf`'s own, so an operation index means what it meant before these checks.
 ///
-/// A `FlateDecode` filter is checked wherever it sits in the chain; a `LZWDecode` or
-/// `ASCII85Decode` stream that is corrupt part way is not caught here.
+/// Each of [`CHECKED_FILTERS`] is checked wherever it sits in the chain — a later filter's input
+/// is what the filters before it decode it to. Each check mirrors where `lopdf` stops rather than
+/// what the standard permits, because one stricter than the decoder would refuse pages that read:
+/// `tagging::deflate_reaches_its_end`, `tagging::lzw_reaches_its_end` and
+/// `tagging::ascii85_reaches_its_end` each say what they accept and why. The leniency none of them
+/// closes is a `FlateDecode` stream cut short by a **failed Adler-32 check** rather than by
+/// truncation, which is `OPEN-WORK.md` §6's own row since #180.
 ///
 /// **Measured on a corpus, 2026-09-18.** Over a private corpus's 981 born-digital pages this
 /// refuses one document, whose page content `lopdf` stops
@@ -4373,7 +4379,9 @@ fn run_findings(
 /// # Errors
 ///
 /// - [`EngineError::Malformed`] with `what` = `content stream`, naming the page and the stream:
-///   a `FlateDecode` stream whose deflate data does not reach its end.
+///   a `FlateDecode` stream whose deflate data does not reach its end, a `LZWDecode` stream whose
+///   codes do not reach their end-of-data code, or an `ASCII85Decode` stream holding a byte its
+///   decoder stops at with data after it (decision #180).
 /// - [`EngineError::Unsupported`] with `what` = `content stream tokeniser`, naming the page and
 ///   the byte: an operation `lopdf`'s grammar cannot parse with bytes after it, a shape its
 ///   decoder fails the whole page on, or one it panics on.
@@ -4412,6 +4420,31 @@ pub(crate) fn page_operations(
 /// # Errors
 ///
 /// As [`page_operations`].
+/// The filters whose partial decode [`content_operations`] checks for: **all three `lopdf`
+/// implements** (decision #180).
+///
+/// Every other filter name fails its `decode` with `Error::Unimplemented`, which fails the whole
+/// chain and is already refused by name, so this list is the whole set a page can be read in part
+/// under rather than the set somebody got to first.
+const CHECKED_FILTERS: [&[u8]; 3] = [b"FlateDecode", b"LZWDecode", b"ASCII85Decode"];
+
+/// `/DecodeParms` `/EarlyChange`, as `lopdf` reads it for `LZWDecode` (decision #180).
+///
+/// Read here the way `object.rs::decode_filters` reads it and not the way PDF 32000-1 §7.4.4.1
+/// describes it: one dictionary for the whole chain, absent when `/DecodeParms` is an array or a
+/// reference, default 1. The checker has to switch code widths where the decoder switches them or
+/// its answer is about a decode nobody performed.
+fn early_change(stream: &lopdf::Stream) -> bool {
+    stream
+        .dict
+        .get(b"DecodeParms")
+        .and_then(lopdf::Object::as_dict)
+        .ok()
+        .and_then(|parms| parms.get(b"EarlyChange").ok())
+        .and_then(|value| lopdf::Object::as_i64(value).ok())
+        != Some(0)
+}
+
 pub(crate) fn content_operations(
     doc: &lopdf::Document,
     label: &str,
@@ -4462,10 +4495,13 @@ pub(crate) fn content_operations(
         // A lone `FlateDecode` read to its end in one inflate settles both reads below
         // (`tagging::inflated_once`); every other stream is read both ways.
         let whole = crate::tagging::inflated_once(stream, &filters, remaining);
-        // `lopdf` returns a truncated inflate's partial output as a success wherever `FlateDecode`
-        // sits in the chain, so each one's input is checked: the stream's bytes for the first
-        // filter, and for a later one what the filters before it decode them to.
-        for at in (0..filters.len()).filter(|&at| whole.is_none() && filters[at] == b"FlateDecode")
+        // `lopdf` returns a partial decode as a success for **each** of the three filters it
+        // implements, wherever one sits in the chain, so each one's input is checked: the stream's
+        // bytes for the first filter, and for a later one what the filters before it decode them
+        // to. Decision #180 added the second and the third — the hole was never about deflate in
+        // particular, only about which filter had been written down.
+        for at in (0..filters.len())
+            .filter(|&at| whole.is_none() && CHECKED_FILTERS.contains(&filters[at]))
         {
             let decoded_before;
             let input: &[u8] = if at == 0 {
@@ -4484,13 +4520,18 @@ pub(crate) fn content_operations(
                 };
                 &decoded_before
             };
-            let reach =
-                crate::tagging::deflate_reaches_its_end(input, remaining).map_err(|detail| {
-                    EngineError::Malformed {
-                        what: "content stream".into(),
-                        detail: format!("{label}, stream {} {}: {detail}", id.0, id.1),
-                    }
-                })?;
+            let reached = if filters[at] == b"FlateDecode" {
+                crate::tagging::deflate_reaches_its_end(input, remaining)
+            } else if filters[at] == b"LZWDecode" {
+                crate::tagging::lzw_reaches_its_end(input, remaining, early_change(stream))
+            } else {
+                // `CHECKED_FILTERS` holds the third arm, and only the third.
+                crate::tagging::ascii85_reaches_its_end(input).map(|()| Inflation::Ends)
+            };
+            let reach = reached.map_err(|detail| EngineError::Malformed {
+                what: "content stream".into(),
+                detail: format!("{label}, stream {} {}: {detail}", id.0, id.1),
+            })?;
             if reach == Inflation::PastLimit {
                 return Err(past_ceiling());
             }

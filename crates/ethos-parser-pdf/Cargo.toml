@@ -19,6 +19,15 @@ ethos-parser-core.workspace = true
 # primitive that actually matters (a strict inflate with its stream-end status) costs nothing new.
 flate2 = "1"
 lopdf = { version = "0.44.0", default-features = false }
+# Decision #180, and `flate2`'s argument one filter further along. `lopdf` decodes `/LZWDecode`
+# with `weezl` and, on a bad status, logs a warning and returns the partial output as a success —
+# so the reader needs the one thing the bytes cannot tell it, whether the data reached its
+# end-of-data code, and that answer is `weezl`'s own `LzwStatus::Done`. Already in this graph as
+# `lopdf`'s only LZW decoder, so the primitive costs nothing new; `Cargo.lock` resolves exactly
+# one `weezl`, which `extraction.rs::the_lock_file_resolves_one_weezl_for_the_checker_and_the_
+# decoder` pins, because a checker decoding by different rules than the decoder would refuse
+# documents that read. MIT OR Apache-2.0, both licence files vendored in the crate.
+weezl = "0.2.1"
 serde.workspace = true
 serde_json.workspace = true
 # `skrifa` 0.39, the version this workspace has measured. This comment used to call it the newest

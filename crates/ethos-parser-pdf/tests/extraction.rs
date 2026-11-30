@@ -9126,6 +9126,148 @@ fn a_flate_stream_after_another_filter_that_does_not_reach_its_end_is_refused() 
     );
 }
 
+// -------------------------------------------------------------------------------------------
+// The other two filters that decode in part (decision #180)
+// -------------------------------------------------------------------------------------------
+
+/// Numbered lines, so a decode cut short is visibly short rather than empty or whole.
+fn numbered_lines(n: usize) -> Vec<u8> {
+    (0..n)
+        .map(|i| format!("BT /F1 12 Tf 72 {} Td (Line {i:02}) Tj ET\n", 130 - 6 * i))
+        .collect::<String>()
+        .into_bytes()
+}
+
+/// LZW as PDF 32000-1 §7.4.4 and `lopdf` read it: MSB-first, 9-bit start, early change.
+///
+/// `weezl`'s own encoder rather than one written here, so the bytes are produced by the library
+/// that decodes them and a round trip proves nothing about this test's arithmetic.
+fn lzw(bytes: &[u8]) -> Vec<u8> {
+    weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+        .encode(bytes)
+        .expect("in memory")
+}
+
+/// **An `/ASCII85Decode` content stream corrupt part way is refused, not read in part** (decision
+/// #180). One byte outside the 85 characters ends `lopdf`'s `decode_ascii85` loop
+/// (`object.rs:1085`) and everything after it is dropped, returned as a success — so a twenty-line
+/// page read as four lines, `complete`, with no limitation. The same chain whole still reads, and
+/// so does a stream whose end-of-data marker is followed by whitespace, where `lopdf` stops at the
+/// marker and loses nothing.
+#[test]
+fn an_ascii85_stream_corrupt_part_way_is_refused() {
+    let body = numbered_lines(20);
+    let whole = ascii85(&body);
+
+    let a = extracted(&under("ASCII85Decode", &whole)).expect("the control reads");
+    assert_eq!(runs(&a).len(), 20, "the control, undamaged");
+
+    let mut damaged = whole.clone();
+    let at = whole.len() / 5;
+    damaged[at] = 0;
+    // The control for the control: `lopdf` reads this as a short page rather than refusing it,
+    // which is the defect this refusal closes.
+    let lenient = lopdf::Document::load_mem(&under("ASCII85Decode", &damaged)).expect("loads");
+    // `get_page_content` returns the joined bytes and no status: a partial decode and a whole
+    // one are the same type, which is the shape of the defect.
+    let partial = lenient.get_page_content(lenient.get_pages()[&1]);
+    assert!(
+        partial.len() < body.len(),
+        "lopdf kept {} of {} bytes",
+        partial.len(),
+        body.len()
+    );
+
+    let e = extracted(&under("ASCII85Decode", &damaged)).expect_err("refused, not read in part");
+    assert_eq!(e.code(), "malformed", "{e}");
+    assert!(e.to_string().contains("without reaching its end"), "{e}");
+
+    // **Not refused:** a trailing newline after `~>`. `lopdf` strips the marker only when it is
+    // the last two bytes, so here it stops at the `~` instead — after every data byte, so the page
+    // is whole and refusing it would take a readable document down.
+    let mut trailing = whole.clone();
+    trailing.push(b'\n');
+    let a = extracted(&under("ASCII85Decode", &trailing)).expect("reads, nothing lost");
+    assert_eq!(
+        runs(&a).len(),
+        20,
+        "a marker followed by whitespace loses nothing"
+    );
+}
+
+/// **An `/LZWDecode` content stream that does not reach its end-of-data code is refused**
+/// (decision #180). `lopdf`'s `decompress_lzw_loop` (`object.rs:1013`) logs `weezl`'s error and
+/// returns the partial output as a success. The tokeniser refuses the cut when it lands inside an
+/// operation; the cut this test takes lands **between** two operations, where nothing did — a
+/// twenty-line page read as nineteen, `complete`, with no limitation.
+#[test]
+fn an_lzw_stream_that_does_not_reach_its_end_is_refused() {
+    let body = numbered_lines(20);
+    let codes = lzw(&body);
+
+    let a = extracted(&under("LZWDecode", &codes)).expect("the control reads");
+    assert_eq!(runs(&a).len(), 20, "the control, undamaged");
+
+    // **Not refused:** a stream of no bytes at all. `lopdf` runs its decoder on it and returns
+    // nothing, which is a page that draws nothing rather than a page cut short — the one input
+    // where "no end-of-data code" is not a loss, and the branch that says so.
+    let empty = extracted(&under("LZWDecode", b"")).expect("an empty stream draws nothing");
+    assert!(runs(&empty).is_empty(), "and draws nothing");
+
+    // The longest truncation `lopdf` decodes to a short page that still ends between two
+    // operations. Searched rather than written down: where the bit stream ends is `weezl`'s
+    // business, and a magic constant would rot under a patch bump.
+    let silent = (20..codes.len())
+        .rev()
+        .find_map(|cut| {
+            let bytes = under("LZWDecode", &codes[..cut]);
+            let doc = lopdf::Document::load_mem(&bytes).ok()?;
+            let partial = doc.get_page_content(doc.get_pages()[&1]);
+            (partial.len() < body.len() && partial.ends_with(b"ET\n")).then_some(cut)
+        })
+        .expect("a truncation that loses operations without landing inside one");
+
+    let e =
+        extracted(&under("LZWDecode", &codes[..silent])).expect_err("refused, not read in part");
+    assert_eq!(e.code(), "malformed", "{e}");
+    assert!(e.to_string().contains("without reaching its end"), "{e}");
+}
+
+/// **`Cargo.lock` resolves one `weezl`, so the checker and the decoder cannot disagree** (decision
+/// #180).
+///
+/// `tagging::lzw_reaches_its_end` asks `weezl` whether a stream reached its end-of-data code, and
+/// `lopdf` decodes that stream with `weezl` too. Two resolved versions would let the checker
+/// refuse a stream the decoder reads, or pass one it truncates, and the refusal would be about the
+/// wrong thing. One entry in the lock file is what makes them the same decoder; this is the guard
+/// that says so, in the shape `contract_invariants.rs` guards the backend's own version.
+#[test]
+fn the_lock_file_resolves_one_weezl_for_the_checker_and_the_decoder() {
+    let lock = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .ancestors()
+        .nth(2)
+        .expect("repo root")
+        .join("Cargo.lock");
+    let text = std::fs::read_to_string(&lock).unwrap_or_else(|e| panic!("{}: {e}", lock.display()));
+    let lines: Vec<&str> = text.lines().map(str::trim).collect();
+    let versions: Vec<&str> = lines
+        .windows(2)
+        .filter(|pair| pair[0] == "name = \"weezl\"")
+        .filter_map(|pair| {
+            pair[1]
+                .strip_prefix("version = \"")
+                .and_then(|v| v.strip_suffix('"'))
+        })
+        .collect();
+    assert_eq!(
+        versions.len(),
+        1,
+        "Cargo.lock holds {} `weezl` entries ({versions:?}). The LZW check and `lopdf`'s LZW \
+         decoder must be the same decoder, or a refusal is about a decode nobody performed.",
+        versions.len()
+    );
+}
+
 /// **An empty filter array is no filter** (review 2026-09-26): the stream's own bytes are the
 /// page, as Ghostscript and qpdf read them. `lopdf` decodes an empty chain to no bytes at all, and
 /// the page read as blank and `complete`.

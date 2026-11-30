@@ -387,6 +387,7 @@ dependencies = [
  "skrifa",
  "unicode-bidi",
  "unicode-normalization",
+ "weezl",
 ]
 
 [[package]]

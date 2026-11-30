@@ -124,6 +124,87 @@ not move: it pins no recognizer.
 - All eight lines of `ocr/tests/data/expected.jsonl` were re-blessed and the only difference on
   every one is the rule id, checked line by line. Four mutations, each caught.
 
+### A content stream that decodes in part is refused under all three filters, not one (decision
+#180)
+
+`lopdf` implements three stream filters and returns a **partial decode as a success** under each of
+them. `decompress_lzw_loop` (`object.rs:1013`) hands `weezl`'s error to `warn!` and returns the
+bytes it managed; `decode_ascii85` (`object.rs:1085`) does `break` at the first byte outside the 85
+characters and returns what came before it. The reader checked `FlateDecode` and nothing else, so a
+damaged `/LZWDecode` or `/ASCII85Decode` page read as a short page — `complete`, exit 0, no
+limitation, a complete-looking read of a page nobody read.
+
+**Both are now refused by name**, in the loop that already checked the first filter, and wherever
+in a chain the filter sits — the input to a later filter is what the filters before it decode to,
+which is what `[/ASCII85Decode /LZWDecode]` needs and what the census found on a real page.
+
+- `tagging::lzw_reaches_its_end` asks `weezl` whether the codes reached their end-of-data code.
+  `LzwStatus::Done` is *"No more data will be produced because an end marker was reached"*; `Ok` and
+  `NoProgress` mean the input ran out first. Same decoder, same construction — MSB-first from a
+  9-bit minimum, and `/DecodeParms` `/EarlyChange` read exactly as `lopdf` reads it, one dictionary
+  for the whole chain.
+- `tagging::ascii85_reaches_its_end` needs no decoder, only the grammar: whitespace, `z`, or one of
+  `!`..`u`, to the end of the data.
+
+**A refusal and not a limitation**, which is the same answer the deflate check has always given to
+the same fault. Three filters, one fault, one answer; and a limitation would have to say how much
+of the page went missing, which the engine cannot know — so it would be a claim it could not
+support. A document that read before still reads: these checks can only refuse, never alter.
+
+**What is deliberately still accepted**, because a check stricter than the decoder refuses pages
+that read correctly today. A stream whose `~>` is followed by whitespace: `lopdf` strips the marker
+only when it is the last two bytes, so it stops at the `~` — after every data byte, losing nothing.
+Padding bytes after an end-of-data code: `weezl` says `Done` at the code. A missing end-of-data
+marker: a `lopdf` warning, and the whole input is consumed as data. An empty stream: a page that
+draws nothing. The trailing marker and the empty stream are each pinned by an assertion beside the
+refusals; the other two are `lopdf`'s own behaviour, unchanged by this check.
+
+**New dependency: `weezl 0.2.1`**, direct in `ethos-parser-pdf`. This is `flate2`'s argument one
+filter further along — already in the graph as `lopdf`'s only LZW decoder, so the primitive costs
+nothing new, and the one thing the bytes cannot tell the reader is a status only that decoder has.
+MIT OR Apache-2.0, both licence files vendored in the crate. The coupling is pinned rather than
+hoped for: `extraction.rs::the_lock_file_resolves_one_weezl_for_the_checker_and_the_decoder` fails
+if `Cargo.lock` ever resolves two, because a checker decoding by different rules than the decoder
+would refuse documents that read.
+
+**Measured.** The defect's own census is the proof obligation: 57 distinct page `/Contents` streams
+in 25 documents, across a private corpus, the two ParseBench sets and the DocuShell eval samples,
+carry one of these filters — and every one of them decodes cleanly, so after the change every one
+must still read.
+
+Every one does. **105 documents were run before and after**: every file in every corpus this Mac
+can reach whose bytes name either filter, which is the complete set the change can touch — the
+loop that changed is entered only for a filter a stream declares, so a document that names neither
+cannot reach it. **0 exit codes moved and 0 artifact bytes moved**, including the private corpus's
+11 such files with all 42 of its streams, the DocuShell eval samples' 14 with 10, the two
+ParseBench sets' 69, opendataloader-bench's 9 and the one in the owner's private document folder.
+All 336 fixture artifact digests are identical. office-resumes stays 20/20 on all 23 checks and
+financial-en is unmoved on all 24, per document, with every `markdown_sha256` and every exit code
+identical to the `odlrep-b0` baseline. A Python reimplementation of both clauses, run over the same
+56 stream occurrences before the engine was rebuilt, refuses none of them.
+
+**And the recorded row this closes was wrong about the thing that kept it open.** It said *"No page
+of any corpus here carries either filter"*, which made the hole look free to leave. It is not: 57
+streams in 25 documents were exposed and only the damaged instance was absent. The corrected count
+is in `OPEN-WORK.md`.
+
+**Still open, now the last of its class.** A `FlateDecode` stream that loses content to a **failed
+Adler-32 check** rather than to truncation is still read short: `lopdf`'s zlib reader drops the
+output of the read that fails the check and retries raw deflate only when no read before it
+returned bytes, so a stream failing on its first read comes back whole and one failing later comes
+back cut. Refusing that would change the output of documents that read today, so the reader keeps
+`lopdf`'s bytes — and the leniency now has a row of its own in `OPEN-WORK.md` §6, where it had
+never been written down outside a rustdoc.
+
+**One question left for the owner.** `weezl` is not named in `BackendIdentity::components`, the map
+of crates whose versions decide a profile's output. The case for leaving it out: it has decided
+every `/LZWDecode` page's text since the backend landed, is named by `backend.version = lopdf
+0.44.0` the way `nom` and `encoding_rs` are, and this change gives it no new influence over what a
+document reads as. The case for putting it in: the engine now calls it directly, and a bump that
+moved `LzwStatus`'s meaning would change which documents are refused. Naming it moves
+`profile_sha256` on all nine profiles and needs a full regeneration, so it is recorded rather than
+taken.
+
 ### A Markdown or HTML projection names the profile that read the document (decision #179)
 
 `docs/01-CONTRACT.md` §2 calls `profile_sha256` *"the identity that matters"* and makes it the

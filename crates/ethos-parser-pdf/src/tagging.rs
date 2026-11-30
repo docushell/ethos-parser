@@ -443,6 +443,11 @@ pub(crate) enum Inflation {
 /// silently (one 70,054-byte stream lost its last 123 of 1,900 text operations). Refusing that
 /// would change output, so the reader keeps `lopdf`'s bytes here.
 ///
+/// **That leniency is the last of its class.** Decision #180 gave the other two filters
+/// [`lzw_reaches_its_end`] and [`ascii85_reaches_its_end`], so a truncated or corrupt decode is
+/// refused under all three; a failed Adler-32 check is now the one way a content stream still
+/// comes back short, and `docs/OPEN-WORK.md` §6 carries it as a row of its own.
+///
 /// The output is discarded, not collected. The bytes the reader interprets are `lopdf`'s, except
 /// where [`inflated_once`] read a lone `/FlateDecode` to its end: that one inflate's bytes, which
 /// `lopdf` returns the same, then stand for both reads, and this check is not run.
@@ -494,6 +499,121 @@ pub(crate) fn deflate_reaches_its_end(
             }
         }
     }
+}
+
+/// Whether an `LZWDecode` stream's codes reach their end-of-data code: [`Inflation`]'s question,
+/// asked of the second of the three filters `lopdf` decodes (decision #180).
+///
+/// `lopdf`'s `decompress_lzw_loop` (`object.rs:1013`) hands `weezl`'s status to `warn!` and
+/// returns the partial output as a success, so a stream truncated or holding an invalid code
+/// decodes to what came before the damage and the reader cannot tell that from a short page. The
+/// one thing the bytes do not say is whether the codes ended, and `weezl` answers it:
+/// [`LzwStatus::Done`] is *"No more data will be produced because an end marker was reached"*,
+/// while `Ok` and `NoProgress` mean the input ran out first.
+///
+/// **The same decoder, constructed the same way**, or the check would be about a decode nobody
+/// performed: MSB-first from a 9-bit minimum, and the TIFF size switch — PDF's `/EarlyChange`, read
+/// by `early_change` exactly as `lopdf` reads it. `extraction.rs`'s
+/// `the_lock_file_resolves_one_weezl_for_the_checker_and_the_decoder` pins the one resolved
+/// version the two share.
+///
+/// The output is discarded, not collected, as [`deflate_reaches_its_end`]'s is, and bounded by
+/// `max_output` the same way. **Empty input is `Ends`**: `lopdf` runs the decoder on it and
+/// returns no bytes, which is a page that draws nothing rather than a page cut short, and
+/// refusing it would take a document that reads today down.
+///
+/// Padding bytes after the end-of-data code are not refused — `weezl` says `Done` at the code and
+/// the bytes after it lose nothing, the same leniency the deflate check keeps for bytes after the
+/// deflate data.
+pub(crate) fn lzw_reaches_its_end(
+    input: &[u8],
+    max_output: usize,
+    early_change: bool,
+) -> Result<Inflation, String> {
+    use weezl::decode::Decoder;
+    use weezl::{BitOrder, LzwStatus};
+    /// `lopdf`'s `MIN_BITS - 1`: the code size `weezl` is told, one below PDF's 9-bit minimum.
+    const SIZE: u8 = 8;
+
+    if input.is_empty() {
+        return Ok(Inflation::Ends);
+    }
+    let mut decoder = if early_change {
+        Decoder::with_tiff_size_switch(BitOrder::Msb, SIZE)
+    } else {
+        Decoder::new(BitOrder::Msb, SIZE)
+    };
+    let mut scratch = vec![0u8; 1 << 16];
+    let (mut consumed, mut produced) = (0usize, 0usize);
+    loop {
+        let result = decoder.decode_bytes(&input[consumed..], &mut scratch);
+        consumed += result.consumed_in;
+        produced += result.consumed_out;
+        if produced > max_output {
+            return Ok(Inflation::PastLimit);
+        }
+        let stuck = result.consumed_in == 0 && result.consumed_out == 0;
+        match result.status {
+            Ok(LzwStatus::Done) => return Ok(Inflation::Ends),
+            Ok(LzwStatus::Ok) if !stuck => {}
+            Ok(_) | Err(_) => {
+                return Err(format!(
+                    "the LZW data stops after {consumed} of {} byte(s) without reaching its \
+                     end-of-data code",
+                    input.len()
+                ))
+            }
+        }
+    }
+}
+
+/// Whether an `ASCII85Decode` stream's data reaches its end: [`lzw_reaches_its_end`]'s question
+/// for the third filter, and the one of the three that needs no decoder (decision #180).
+///
+/// `lopdf`'s `decode_ascii85` (`object.rs:1085`) does `break` at the first byte that is not
+/// whitespace, not `z` and not one of the 85 characters, and returns everything before it as a
+/// success. So a single corrupt byte drops the rest of the page and the reader sees a short one.
+///
+/// **This mirrors where `lopdf` stops rather than what the standard permits**, because a check
+/// stricter than the decoder would refuse pages that read correctly today. Two of them:
+///
+/// - `lopdf` strips a trailing `~>` only when it is the **last two bytes** of the stream. A stream
+///   ending `~>\n` therefore stops at the `~` — after every data byte, so nothing is lost. Such a
+///   stream is accepted, which is the case a naive alphabet scan would have refused.
+/// - A missing end-of-data marker is `log::warn!` in `lopdf` and nothing more: the whole input is
+///   consumed as data and the trailing group is flushed, so nothing is lost and nothing is
+///   refused here. `inflate_strict`'s relationship to the reader's deflate check is the same
+///   shape — the strict reading lives in the writer, not here.
+///
+/// A `z` inside a group makes `lopdf` return an error, which fails the whole chain and is refused
+/// by `content_operations`'s own filter arm, so it is not re-checked here.
+pub(crate) fn ascii85_reaches_its_end(input: &[u8]) -> Result<(), String> {
+    /// The 85 characters, `!` through `u` (PDF 32000-1 §7.4.3).
+    const ALPHABET: std::ops::RangeInclusive<u8> = b'!'..=b'u';
+    /// What closes the data.
+    const END: &[u8] = b"~>";
+
+    let body = input.strip_suffix(END).unwrap_or(input);
+    for (at, &ch) in body.iter().enumerate() {
+        if ch.is_ascii_whitespace() || ch == b'z' || ALPHABET.contains(&ch) {
+            continue;
+        }
+        // `lopdf` stops here. It loses nothing only when what follows is the marker it did not
+        // strip, and whitespace.
+        let rest = &body[at..];
+        if rest
+            .strip_prefix(END)
+            .is_some_and(|after| after.iter().all(u8::is_ascii_whitespace))
+        {
+            return Ok(());
+        }
+        return Err(format!(
+            "the ASCII85 data stops at byte {at} of {}, where 0x{ch:02x} is not one of the 85 \
+             characters, `z` or whitespace, without reaching its end",
+            body.len()
+        ));
+    }
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------------------------
