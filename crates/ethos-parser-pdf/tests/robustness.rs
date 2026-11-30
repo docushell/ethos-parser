@@ -141,6 +141,17 @@ fn all_fixtures() -> Vec<Fixture> {
 /// Deterministic by construction — no RNG anywhere. A mutation suite whose inputs vary run to run
 /// cannot sit in a repository whose central claim is byte identity, and a survivor set that
 /// changed with the weather could not be pinned.
+/// How much junk [`Mutation::JunkAfterEof`] appends, in bytes.
+///
+/// `lopdf-0.44.0/src/reader.rs::get_xref_start` searches the file's **last 512 bytes** for
+/// `%%EOF`; `ethos_parser_pdf::xref` records that as `BACKEND_EOF_SEARCH_WINDOW` and pins it.
+/// This is comfortably past it, and [`the_junk_tail_clears_the_eof_search_window`] proves the
+/// margin holds on every fixture rather than trusting the arithmetic.
+const JUNK_AFTER_EOF_BYTES: usize = 1024;
+
+/// The backend's window, as this file's own assertions use it. Not read by the engine.
+const EOF_SEARCH_WINDOW: usize = 512;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Mutation {
     /// Zero bytes.
@@ -155,7 +166,18 @@ enum Mutation {
     FlipTailByte,
     /// `%PDF` overwritten, so content-based detection has nothing to recognise.
     HeaderOverwritten,
-    /// Trailing junk after `%%EOF`.
+    /// Trailing junk after `%%EOF`, **past the backend's `%%EOF` search window** (decision #177).
+    ///
+    /// It appended 34 bytes until decision #177, and the survivor reason this suite records —
+    /// *"bytes appended past `%%EOF` sit outside every offset the document declares. Nothing
+    /// reads them"* — was true of those 34 bytes and false of 946. `lopdf` searches only the
+    /// file's last [`ethos_parser_pdf::xref::BACKEND_EOF_SEARCH_WINDOW`] bytes for `%%EOF`, so a
+    /// longer tail hides the trailer and the whole cross-reference table behind it: the engine
+    /// refused a document `qpdf --check` passes without a warning, measured on a real one.
+    ///
+    /// So the mutation now appends past that window, and the survivors stay survivors because
+    /// the engine **earns** the answer rather than missing the question. Raising this without the
+    /// trim would turn all 91 pinned survivors into refusals; the two halves land together.
     JunkAfterEof,
     /// A known operator token replaced, in place, by one outside PDF 32000-1 Table A.1.
     UnknownOperator,
@@ -250,8 +272,15 @@ impl Mutation {
             }
 
             Mutation::JunkAfterEof => {
+                // Past the backend's window, and by a margin rather than by one byte: a tail that
+                // only just cleared it would still be inside it on a file whose own `%%EOF` sits
+                // a few bytes further back. `the_junk_tail_clears_the_eof_search_window` below
+                // asserts that it lands, on every fixture, rather than assuming it.
                 let mut out = original.to_vec();
-                out.extend_from_slice(b"\nthis is not part of any document\n");
+                let tail = b"\nthis is not part of any document\n";
+                while out.len() - original.len() < JUNK_AFTER_EOF_BYTES {
+                    out.extend_from_slice(tail);
+                }
                 Some(out)
             }
 
@@ -398,6 +427,16 @@ fn run_mutant(bytes: &[u8], deep: bool) -> Result<Read, EngineError> {
 ///   declares. Nothing reads them, and the document really is intact. The safety property still
 ///   holds and is asserted separately: the artifact binds to the *mutant's* digest, so a consumer
 ///   comparing hashes sees a different document, which it is.
+///
+///   **And since decision #177 the engine earns that answer.** The tail was 34 bytes, which left
+///   `%%EOF` inside `lopdf`'s 512-byte search window on every fixture here — so these 91
+///   survived because the mutation never reached the reader, which is the same shape of defect
+///   v2-S21 found in `flip-tail-byte`. The mutation now appends 1024 bytes, past the window;
+///   `the_junk_tail_clears_the_eof_search_window` proves the margin per fixture; and the bounded
+///   trim in `ethos_parser_pdf::xref` drops the tail so the document opens for the reason stated
+///   above rather than by accident. **The count does not move: 91 before, 91 after.** Run the
+///   raised mutation against a build without the trim and all 91 refuse — which is the
+///   measurement, and why the two halves had to land together.
 ///
 /// # The eighteen `flip-tail-byte` survivors are gone, and that is the whole of v2-S21
 ///
@@ -1020,6 +1059,69 @@ fn every_fixture_is_mutated_and_the_coverage_is_reported() {
 /// The offset relative to `startxref` is **printed** for the largest fixture and the smallest, so
 /// a CI log records the property rather than only that nothing failed: the whole defect was a
 /// distance nobody had ever looked at.
+///
+/// **The same question, asked of `junk-after-eof`** (decision #177), which had the same answer:
+/// the 34-byte tail it appended until now left `%%EOF` inside the backend's 512-byte search
+/// window on every fixture, so all 91 survivors below survived because the mutation never
+/// reached the reader. The tail is past the window now, and this test is what proves the margin
+/// per fixture rather than trusting the arithmetic.
+#[test]
+fn the_junk_tail_clears_the_eof_search_window() {
+    let mut checked = 0usize;
+    for fixture in all_fixtures() {
+        let Some(mutant) = Mutation::JunkAfterEof.apply(&fixture.bytes) else {
+            continue;
+        };
+        checked += 1;
+
+        assert!(
+            mutant.starts_with(&fixture.bytes),
+            "`{}`: the junk is APPENDED — the original bytes must be a prefix, or this mutation \
+             is testing something other than a tail",
+            fixture.id
+        );
+        assert!(
+            mutant.len() - fixture.bytes.len() >= JUNK_AFTER_EOF_BYTES,
+            "`{}`: appended only {} byte(s)",
+            fixture.id,
+            mutant.len() - fixture.bytes.len()
+        );
+
+        // The point of decision #177, stated per fixture: before the mutation the document's own
+        // `%%EOF` is inside the backend's search window, and after it, it is not. Without the
+        // second half this mutation is the 34-byte one under a new name, and the 91 survivors
+        // below go on resting on a claim nothing tests.
+        let Some(eof) = rfind(&fixture.bytes, b"%%EOF") else {
+            continue;
+        };
+        assert!(
+            fixture.bytes.len() - eof <= EOF_SEARCH_WINDOW,
+            "`{}`: this fixture's own `%%EOF` is already {} bytes from the end, outside the \
+             window, so it cannot show the mutation crossing it",
+            fixture.id,
+            fixture.bytes.len() - eof
+        );
+        assert!(
+            mutant.len() - eof > EOF_SEARCH_WINDOW,
+            "`{}`: after the mutation `%%EOF` is still {} bytes from the end, INSIDE the \
+             backend's {EOF_SEARCH_WINDOW}-byte window — so the trailer is still visible and this \
+             mutant survives because the mutation missed, not because the engine recovered. That \
+             is the v2-S21 defect in its `junk-after-eof` form, and decision #177 exists to close \
+             it.",
+            fixture.id,
+            mutant.len() - eof
+        );
+    }
+    assert!(checked > 0, "the suite must have appended to something");
+}
+
+/// **The tail flip lands in the cross-reference pointer — shown, not asserted** (v2-S21).
+///
+/// For every fixture the flip applies to, the changed byte must sit **between the final
+/// `startxref` keyword and end of file** — the trailer's pointer to the cross-reference table,
+/// which is the only route a reader has to find it (PDF 32000-1 §7.5.5). The offset relative to
+/// `startxref` is **printed** for the largest fixture and the smallest, so a CI log records the
+/// property rather than only that nothing failed.
 #[test]
 fn the_tail_flip_lands_in_the_cross_reference_pointer() {
     let mut checked = 0usize;

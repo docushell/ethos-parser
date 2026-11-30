@@ -327,7 +327,7 @@ The engine fails closed and says why. It never fails open, and it never fails si
 | **Unknown `artifact_type` or `schema_version`** | Refuse to read. Never best-effort parse an unrecognised shape |
 | **Missing capability for a requested operation** | An explicit capability-limited result. Never a stub, never a default, never a skip |
 | **A number that will not quantize** | Error. Never saturate, never clamp |
-| **Malformed cross-reference table or trailer** | Refuse, except the one bounded class in §8.1 |
+| **Malformed cross-reference table or trailer** | Refuse, except the two bounded classes in §8.1 |
 | **Encrypted or password-protected source** | A distinct exit code. Never the same signal as "this document is complex". **Amended 2026-09-17 (decision #31):** a document whose *user* password is empty — one carrying an owner password alone, say — is authenticated and decrypted by the backend before the engine's check runs, so there is nothing left to refuse and it reads as plaintext does. Every artifact from such an open carries `encrypted-empty-user-password`, document-scoped, because nothing else on the artifact says the bytes it binds to are ciphertext |
 
 The measured case for the operator rule: a surveyed parser omits the `"` show-text operator from its
@@ -339,9 +339,9 @@ password-protected, invalid header, corrupt header **and** missing file as it do
 predicate that cannot tell *hard* from *I could not open this*. **Failing closed with an
 indistinguishable signal is still a defect.**
 
-### 8.1 The one repair
+### 8.1 The two bounded repairs
 
-**Decision: repair, bounded and declared.** This is the only repair the engine performs.
+**Decision: repair, bounded and declared.** These are the only repairs the engine performs.
 
 v0 refused cross-reference entries of 19 bytes where the spec requires exactly 20 — roughly one valid
 document in 26 on the conformance corpus, against a backend that repairs it.
@@ -381,6 +381,55 @@ contract rests on that implication. One named class with published preconditions
 a recovery heuristic cannot.
 
 ---
+
+#### The second class — bytes past `%%EOF` (decision #177)
+
+`lopdf` finds a document's trailer by searching the file's **last 512 bytes** for `%%EOF`. Bytes
+appended past that window hide `startxref`, the trailer and the whole cross-reference table from
+it, and v0.66 refused the document `failed parsing cross reference table: invalid start value` —
+a document PDF 32000-1 §7.5.5 says is intact, because nothing after `%%EOF` is part of it.
+Measured on a real one: 946 bytes of an HTML error page appended to a conforming PDF that
+`qpdf --check` passes without a warning.
+
+| | |
+| --- | --- |
+| **The class** | The file carries bytes after its last `%%EOF` line, and does not parse as written |
+| **The repair** | Drop them, then parse normally. Nothing else is altered |
+| **The knob** | `Profile::xref_repair`, defaulting to `pad-19-to-20-and-trim-after-eof-v1`; `pad-19-to-20-v1` restores the pad alone, and `refuse` restores v0 exactly |
+| **The declaration** | Every artifact from a trimmed open carries `trailing-bytes-trimmed`, document-scoped, with the byte count |
+
+**Why it is safe — a weaker claim to prove than the pad's.** Padding *grows* a file, so bytes
+move, and a cross-reference entry *is* a byte offset: the five preconditions above exist to
+prove that nothing an offset points at can move. This repair only removes bytes from the end,
+so that property is structural rather than argued — the bytes it keeps are a **prefix** of the
+bytes it was given, and every offset the document declares addresses the byte it always did.
+
+Three preconditions remain, and each closes a way the claim could be *untrue* rather than
+unsafe:
+
+1. a `%%EOF` exists — a file stating no boundary is a truncated file, not an appended one;
+2. something follows the last one — otherwise the repair fires on a conforming file and declares
+   a limitation about nothing;
+3. the tail holds no `startxref` — dropped bytes carrying cross-reference structure would change
+   which section the document resolves through, which is general recovery and not this.
+
+The reload is the binding fourth: the trimmed bytes must parse, or the original error is still
+the honest answer. The end-of-line terminating the `%%EOF` line is the document's own and is
+kept, so the trimmed bytes are the conforming file exactly as its writer ended it.
+
+**Order, where both classes apply.** The trim runs **first**, and the pad is then evaluated
+against the trimmed bytes. Bytes past `%%EOF` are not part of the document, so dropping them is
+a normalization and not a guess — and every precondition the pad states is about *the end of the
+file*, so judging them against somebody's appended noise judges them against the wrong file.
+This order was measured, not reasoned into: with the trim offered second,
+`synthetic/table-regular-grid` stopped surviving the mutation suite's `junk-after-eof`, because
+the pad left the tail and the trim left the 19-byte entries and neither loaded alone. A document
+needing both now gets both, and the artifact declares both.
+
+**Neither repair can alter a document that reads.** Both are reached only from the error arm of
+`Document::open_bytes`'s first `load`, which is a structural bound rather than a measured one.
+It was measured anyway: 200 of 200 opendataloader-bench documents byte-identical across the
+change.
 
 ## 9. No public confidence field
 

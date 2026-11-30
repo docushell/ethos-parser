@@ -2884,6 +2884,20 @@ pub enum XrefRepair {
     /// rather than papered over.
     #[serde(rename = "pad-19-to-20-v1")]
     Pad19To20V1,
+    /// Pad 19-byte entries **and** trim bytes past the last `%%EOF`. The default since
+    /// decision #177.
+    ///
+    /// A new id rather than a new meaning for [`XrefRepair::Pad19To20V1`], which keeps its own:
+    /// a profile naming that one still gets the pad alone. The field records *which set* of
+    /// bounded repairs ran, and this build performs two, so `profile_sha256` differs from a build
+    /// that performs one — which is the whole purpose of versioning the id.
+    ///
+    /// The trim is `ethos_parser_pdf::xref::trim_after_eof`, and the set's id is published there
+    /// as `XREF_REPAIR_V2`. Same unguarded seam as the variant above: the two spellings are
+    /// asserted equal on the `ethos-parser-pdf` side, where both strings are in scope, because
+    /// importing that crate here would be a dependency cycle.
+    #[serde(rename = "pad-19-to-20-and-trim-after-eof-v1")]
+    Pad19To20AndTrimAfterEofV1,
     /// The format has no cross-reference table, so no repair policy applies (v2-S2).
     ///
     /// **A declared state rather than borrowing `Refuse`.** `Refuse` says this run would reject a
@@ -2896,7 +2910,16 @@ pub enum XrefRepair {
 impl XrefRepair {
     /// Whether a repair may be attempted.
     pub fn is_enabled(self) -> bool {
-        matches!(self, Self::Pad19To20V1)
+        matches!(self, Self::Pad19To20V1 | Self::Pad19To20AndTrimAfterEofV1)
+    }
+
+    /// Whether the bytes-past-`%%EOF` trim may be attempted (decision #177).
+    ///
+    /// Narrower than [`XrefRepair::is_enabled`] on purpose: the older id names a policy that did
+    /// not include this repair, and answering `true` for it would hand an old profile new
+    /// behaviour — the drift a versioned id exists to prevent.
+    pub fn trims_after_eof(self) -> bool {
+        matches!(self, Self::Pad19To20AndTrimAfterEofV1)
     }
 }
 
@@ -3277,7 +3300,7 @@ impl Default for Profile {
             text_code_rule: TEXT_CODE_RULE_V5.to_string(),
             observation_rule: OBSERVATION_RULE_V5.to_string(),
             raster_dpi: RasterDpi::NotEmitted,
-            xref_repair: XrefRepair::Pad19To20V1,
+            xref_repair: XrefRepair::Pad19To20AndTrimAfterEofV1,
             verifier: VerifierPin::NotPinned,
             recognizer: RecognizerPin::NotPinned,
             assist: None,
@@ -4681,7 +4704,7 @@ mod tests {
         let bytes = Profile::default().canonical_bytes().unwrap();
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
-            r#"{"backend":{"components":{"flate2":"1.1.9","read-fonts":"0.36.0","skrifa":"0.39.0","unicode-bidi":"0.3.18"},"name":"lopdf","version":"0.44.0"},"capabilities":{"annotations":true,"char_offsets":true,"figures":true,"form_fields":true,"html":true,"images":true,"markdown":true,"measured_ink_boxes":true,"multi_column_reading_order":true,"outlines":true,"page_screenshots":false,"spans":true,"structural_locators":true,"tables":true},"classify_sample_pages":8,"cmap_data_version":"annex-d-encodings-5","coordinate_system":{"origin":"top-left","unit":"centipoint"},"drawn_box_rule":"drawn-boxes-v1","figure_rule":"figure-regions-v1","font_metrics_data_version":"core14-afm-2","form_annotation_rule":"form-annotations-v3","furniture_rule":"margin-bands-v1","heading_inference_rule":"type-size-v8","html_rule":"html-blocks-v14","layout_unit_rule":"line-units-v7","locate_rule":"locate-scalar-exact-v1","markdown_rule":"markdown-blocks-v14","observation_rule":"page-observations-v5","outline_rule":"outlines-v3","page_budget":{"mode":"unlimited"},"parser_version":"0.67.0-dev.1","quantum_per_point":100,"raster_dpi":{"mode":"not_emitted"},"reading_order_rule":"gutter-columns-v5","recognizer":{"mode":"not_pinned"},"right_to_left_rule":"right-to-left-lines-v1","struct_tree_rule":"struct-tree-v3","table_detection":{"charts":"bar-labels-v3","lines":"point-labels-v1","pies":"slice-labels-v1","ruled":"ruled-rects-v14","stroke_ruled":"stroke-ruled-v2","tagged":"tagged-tables-v2","tracks":"whitespace-tracks-v16","unruled":"unruled-align-v1"},"text_box_rule":"advance-over-font-envelope-v2","text_code_rule":"declared-font-codes-v5","unicode_data_version":"std-unicode-16.0.0","verifier":{"mode":"not_pinned"},"xref_repair":{"mode":"pad-19-to-20-v1"}}"#,
+            r#"{"backend":{"components":{"flate2":"1.1.9","read-fonts":"0.36.0","skrifa":"0.39.0","unicode-bidi":"0.3.18"},"name":"lopdf","version":"0.44.0"},"capabilities":{"annotations":true,"char_offsets":true,"figures":true,"form_fields":true,"html":true,"images":true,"markdown":true,"measured_ink_boxes":true,"multi_column_reading_order":true,"outlines":true,"page_screenshots":false,"spans":true,"structural_locators":true,"tables":true},"classify_sample_pages":8,"cmap_data_version":"annex-d-encodings-5","coordinate_system":{"origin":"top-left","unit":"centipoint"},"drawn_box_rule":"drawn-boxes-v1","figure_rule":"figure-regions-v1","font_metrics_data_version":"core14-afm-2","form_annotation_rule":"form-annotations-v3","furniture_rule":"margin-bands-v1","heading_inference_rule":"type-size-v8","html_rule":"html-blocks-v14","layout_unit_rule":"line-units-v7","locate_rule":"locate-scalar-exact-v1","markdown_rule":"markdown-blocks-v14","observation_rule":"page-observations-v5","outline_rule":"outlines-v3","page_budget":{"mode":"unlimited"},"parser_version":"0.67.0-dev.1","quantum_per_point":100,"raster_dpi":{"mode":"not_emitted"},"reading_order_rule":"gutter-columns-v5","recognizer":{"mode":"not_pinned"},"right_to_left_rule":"right-to-left-lines-v1","struct_tree_rule":"struct-tree-v3","table_detection":{"charts":"bar-labels-v3","lines":"point-labels-v1","pies":"slice-labels-v1","ruled":"ruled-rects-v14","stroke_ruled":"stroke-ruled-v2","tagged":"tagged-tables-v2","tracks":"whitespace-tracks-v16","unruled":"unruled-align-v1"},"text_box_rule":"advance-over-font-envelope-v2","text_code_rule":"declared-font-codes-v5","unicode_data_version":"std-unicode-16.0.0","verifier":{"mode":"not_pinned"},"xref_repair":{"mode":"pad-19-to-20-and-trim-after-eof-v1"}}"#,
             "the v0 profile changed. Expected causes: a crate version bump (parser_version is \
              part of identity, so a new build IS a new profile — that is by design), or a new \
              field or rule id. Update this vector and the hash below from this test's own output \
@@ -4691,7 +4714,7 @@ mod tests {
         );
         assert_eq!(
             Profile::default().profile_sha256().unwrap().to_string(),
-            "sha256:9cb3312486d57e1941b88caa31024447248b0378289a346529f2172629431267"
+            "sha256:aae976458cdcac34b5636c80271b052810298cd332d6b5d975bf0256d75cf86a"
         );
     }
 

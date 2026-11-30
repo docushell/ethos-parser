@@ -32,6 +32,78 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 
 ---
 
+## [0.67.0] — unreleased
+
+**Nothing below is released.** `main` carries `0.67.0-dev.1` until the tag (decision #33), so an
+artifact from any build of it names that pre-release in `parser_version` and is correctly not
+comparable with 0.66.0's.
+
+### Bytes appended past `%%EOF` no longer hide a document from the reader (decision #177)
+
+PDF 32000-1 §7.5.5 makes `%%EOF` the last line of a file, so bytes after it are not part of the
+document. `lopdf` finds the trailer by searching a file's **last 512 bytes** for that marker, so a
+longer tail hid `startxref`, the trailer and the whole cross-reference table behind it, and the
+engine refused the document `failed parsing cross reference table: invalid start value`. Measured
+on a real one, found by the A4 investigation of the three refusals in the private corpus: 946
+bytes of an HTML error page appended to a conforming 98,343-byte PDF, which `qpdf --check` passes
+without a warning and which OpenDataLoader reads. Truncating the tail and changing nothing else
+makes the engine read it, and the markdown text that comes out is **byte-identical** to what a
+full `qpdf` rewrite yields — 19,909 characters, sha `7692da4ec804`.
+
+**The tail is now dropped**, as a second bounded repair beside the 19-byte cross-reference pad of
+v0.1 (`docs/01-CONTRACT.md` §8.1). The policy id moves to `pad-19-to-20-and-trim-after-eof-v1` and
+`profile_sha256` with it; `pad-19-to-20-v1` keeps its own meaning, the pad alone, so a profile
+naming it gets exactly what it got before, and `refuse` still restores v0. Every artifact from a
+trimmed open declares `trailing-bytes-trimmed`, document-scoped, with the byte count — the same
+three-way visibility §12 requires of the first repair, and for the same reason: a repaired open
+that produced an artifact indistinguishable from an unrepaired one is the silent repair this
+project refuses outright.
+
+**Why it is safe, and why that is a smaller claim than the pad's.** Padding grows a file, so bytes
+move and a cross-reference entry *is* a byte offset; five preconditions exist to prove nothing an
+offset points at can move. This repair only removes bytes from the end, so the kept bytes are a
+**prefix** of the bytes given and every offset addresses the byte it always did — asserted as a
+prefix rather than argued. Three preconditions remain, each closing a way the claim could be
+*untrue* rather than unsafe: a `%%EOF` must exist (a file stating no boundary is truncated, not
+appended to), something must follow the last one (or the repair fires on a conforming file and
+declares a limitation about nothing), and the tail must hold no `startxref` (dropped bytes
+carrying cross-reference structure would be general recovery). The reload is the binding fourth:
+the trimmed bytes must parse or the original error stands. The end-of-line terminating the `%%EOF`
+line is the document's own and is kept.
+
+**Neither repair can alter a document that reads**, and that is structural rather than measured:
+both are reached only from the error arm of the first `load` in `Document::open_bytes`. It was
+measured anyway — over the 200 opendataloader-bench documents, every prediction is **byte-identical**
+to the run before the change, 200 of 200.
+
+**The trim runs first, and that order was measured.** With it offered after the pad,
+`tests/robustness.rs` took `synthetic/table-regular-grid` down from surviving `junk-after-eof`:
+the pad left the tail, the trim left the 19-byte entries, and neither loaded alone. A document
+needing both repairs now gets both and declares both. Bytes past `%%EOF` are not part of the
+document, so dropping them first is a normalization rather than a guess — and every precondition
+the pad states is about *the end of the file*, which means judging them against somebody's
+appended noise judges them against the wrong file.
+
+**The mutation suite tests its own claim now.** `tests/robustness.rs` damages every fixture six
+ways and pins which mutants still parse. All 91 pinned survivors are `junk-after-eof`, justified
+as *"bytes appended past `%%EOF` sit outside every offset the document declares. Nothing reads
+them"* — true of the 34 bytes it appended, false of 946. The mutation appends **1024** bytes now,
+past the window, and a new test proves the margin holds per fixture: before the mutation each
+fixture's own `%%EOF` is inside the window, and after it, it is not. **The survivor count does not
+move — 91 before, 91 after** — but the survivors are earned rather than missed. Run the raised
+mutation against a build without the trim and **all 91 refuse — 0 survivors, measured** — which
+is why the two halves landed together.
+
+**What this does not fix, and will not until the backend changes.** The same investigation found
+two refusals the trim does not touch. One is a hybrid-reference document where `lopdf` reads at
+most one `/XRefStm` and takes it from the newest trailer, so a second one is skipped and 235 of
+386 objects are invisible — the dangling `/StructTreeRoot` the engine then reports is a symptom of
+that, and the cause is the backend boundary. The other is byte-level corruption of the trailer and
+the document catalog, which no reader recovers: `qpdf` itself exits 2 on it and writes no file.
+Both keep their named refusal, and `docs/CAPABILITY.md` now states the one supported retry —
+a single `qpdf in out` pass, then parse the rewrite — along with what it cannot save. The engine
+still rewrites nothing on a caller's behalf: an artifact binds to the bytes the caller holds.
+
 ## [0.66.0] — scans read with `--ocr`, forms and tables read as drawn, and large documents read faster
 
 **A MINOR, because readers and both projections changed.** 173 commits since the `v0.65.0` tag

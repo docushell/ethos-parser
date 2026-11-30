@@ -12,9 +12,16 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! One bounded cross-reference repair: 19-byte entries padded to the specified 20.
+//! Two bounded repairs, both of them about reaching the cross-reference table at all.
 //!
-//! # The malformation, exactly
+//! [`repair_xref`] pads 19-byte entries to the specified 20. [`trim_after_eof`] drops bytes a
+//! writer appended past the last `%%EOF`, where they hide the trailer from the backend's search
+//! window. Both are fallbacks after a failed parse, both are precondition-guarded so they cannot
+//! move a byte any offset points at, and both are declared on every artifact they produce. They
+//! are the whole of this engine's repair surface: *"one bounded class, not PDFium-style general
+//! recovery"* has become two, counted, and neither was widened to get there.
+//!
+//! # Repair 1 — the malformation, exactly
 //!
 //! PDF 32000-1 §7.5.4 requires every cross-reference entry to be **exactly 20 bytes**:
 //! ten digits, a space, five digits, a space, one type character, then a two-byte end-of-line.
@@ -73,6 +80,140 @@
 /// Stable string, versioned: a future repair with different behaviour takes a new id rather than
 /// changing this one's meaning, so artifacts stay correctly comparable.
 pub const XREF_REPAIR_V1: &str = "pad-19-to-20-v1";
+
+/// The repair **policy** that also trims bytes past `%%EOF` (decision #177).
+///
+/// A second id rather than a second meaning for [`XREF_REPAIR_V1`]. The field records which set
+/// of bounded repairs a build performs, and this build performs two — so an artifact from here is
+/// correctly non-comparable with one from a build that performs only the first, which is exactly
+/// what a versioned id is for. [`XREF_REPAIR_V1`] keeps its old meaning and a profile naming it
+/// still gets the pad alone.
+pub const XREF_REPAIR_V2: &str = "pad-19-to-20-and-trim-after-eof-v1";
+
+/// How far back from the end of a file the backend searches for `%%EOF`.
+///
+/// `lopdf-0.44.0/src/reader.rs::get_xref_start` reads
+/// `buffer.len() - cmp::min(buffer.len(), 512)` and searches forward from there, so appended
+/// bytes beyond this many hide `%%EOF` — and with it `startxref`, the trailer and the whole
+/// cross-reference table — from a document that is otherwise intact.
+///
+/// Recorded here as the *measured* backend behaviour, not relied on as a constant: nothing below
+/// branches on it. [`trim_after_eof`] trims whatever the tail is, and the reload decides. It
+/// exists so a reader of this module knows why the class exists at all, and so the mutation test
+/// in `tests/robustness.rs` can append past it on purpose.
+pub const BACKEND_EOF_SEARCH_WINDOW: usize = 512;
+
+/// Bytes dropped from past the last `%%EOF`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Trim {
+    /// The trimmed bytes: the original file up to and including its last `%%EOF`.
+    pub bytes: Vec<u8>,
+    /// How many bytes were dropped, for the limitation's detail.
+    pub bytes_trimmed: u32,
+}
+
+/// Why a candidate was not trimmed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrimRefusal {
+    /// The file carries no `%%EOF`, so there is no document boundary to trim at.
+    NoEofMarker,
+    /// Nothing follows the last `%%EOF` but its own end-of-line. There is no tail to drop, so
+    /// whatever is wrong with this document is not the malformation being repaired.
+    NothingAfterEof,
+    /// The tail itself contains `startxref`. Dropping it could change which cross-reference
+    /// section the document resolves through, which is a different and much larger claim than
+    /// "these bytes are not part of any document".
+    StartxrefInTail,
+}
+
+impl TrimRefusal {
+    /// A short, stable reason. Test-only, for the same reason as [`Refusal::as_str`]:
+    /// `open_bytes` reports the original parse error and nothing shipped renders a refusal.
+    #[cfg(test)]
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NoEofMarker => "no-eof-marker",
+            Self::NothingAfterEof => "nothing-after-eof",
+            Self::StartxrefInTail => "startxref-in-tail",
+        }
+    }
+}
+
+/// Drop the bytes a writer appended past the last `%%EOF`.
+///
+/// # Why truncation is safe here, where padding needed five preconditions
+///
+/// [`repair_xref`] **grows** the file, so it must prove that no byte an offset points at moves.
+/// This one only removes bytes from the end, so every offset in the document addresses the same
+/// byte it did before — the property [`repair_xref`] has to establish is structural here. PDF
+/// 32000-1 §7.5.5 makes `%%EOF` the last line of a file: bytes after it are not part of the
+/// document, and a reader that must be told to ignore them is being told the specification.
+///
+/// Three preconditions remain, and each closes a way the claim could be untrue rather than
+/// unsafe:
+///
+/// | Precondition | Without it |
+/// | --- | --- |
+/// | A `%%EOF` exists | There is no stated document boundary, so there is no tail — only a truncated file |
+/// | Something follows the last one | The repair would "fire" on a conforming file and declare a limitation about nothing |
+/// | The tail holds no `startxref` | The dropped bytes might carry cross-reference structure, and this would be general recovery |
+///
+/// The reload in [`crate::document::Document::open_bytes`] is the fourth guard and the binding
+/// one: the trimmed bytes must parse cleanly, or the original error is still the honest answer.
+///
+/// # Errors
+///
+/// Never — a refusal is a [`TrimRefusal`], not an [`ethos_parser_core::EngineError`], for the
+/// same reason [`repair_xref`] returns [`Refusal`]: the caller already holds the real parse error.
+pub fn trim_after_eof(bytes: &[u8]) -> Result<Trim, TrimRefusal> {
+    const EOF: &[u8] = b"%%EOF";
+    let at = find_last(bytes, EOF).ok_or(TrimRefusal::NoEofMarker)?;
+
+    // The end-of-line that terminates the `%%EOF` line is the document's, not the tail's: §7.5.5
+    // makes `%%EOF` the last *line* of the file, and a line includes its terminator. Keeping it
+    // means the trimmed bytes are the conforming file exactly as its writer ended it, and the
+    // count the caller gets is the appended tail and nothing else.
+    let keep = match bytes.get(at + EOF.len()..) {
+        Some([b'\r', b'\n', ..]) => at + EOF.len() + 2,
+        Some([b'\r', ..]) | Some([b'\n', ..]) => at + EOF.len() + 1,
+        _ => at + EOF.len(),
+    };
+
+    let tail = &bytes[keep..];
+    if tail.is_empty() {
+        return Err(TrimRefusal::NothingAfterEof);
+    }
+    if tail.windows(b"startxref".len()).any(|w| w == b"startxref") {
+        return Err(TrimRefusal::StartxrefInTail);
+    }
+
+    Ok(Trim {
+        bytes: bytes[..keep].to_vec(),
+        bytes_trimmed: u32::try_from(tail.len()).unwrap_or(u32::MAX),
+    })
+}
+
+/// The detail string for the limitation a trimmed open declares.
+pub fn trimmed_detail(bytes_trimmed: u32) -> String {
+    format!(
+        "This file carried {bytes_trimmed} byte(s) after its last `%%EOF` line, which PDF \
+         32000-1 §7.5.5 makes the last line of a file — so those bytes are not part of the \
+         document; the end-of-line terminating that line is, and was kept. The \
+         backend searches only the file's final {BACKEND_EOF_SEARCH_WINDOW} bytes for `%%EOF`, so \
+         a tail longer than that hid the trailer and the whole cross-reference table from it and \
+         the document was refused as malformed. The tail was dropped and the document was then \
+         parsed normally. The repair is offset-preserving by construction — it only removes bytes \
+         from the end, so every offset the document declares addresses the byte it always did — \
+         and it is attempted only after a parse of the file as written has already failed, so no \
+         document that reads can be altered by it. It is refused where the file states no \
+         `%%EOF`, where nothing follows the last one, or where the tail itself contains \
+         `startxref`, which would make the dropped bytes cross-reference structure rather than \
+         appended noise. Nothing else was altered, and the artifact binds to the digest of the \
+         file as it is on disk, tail included. The profile records `{XREF_REPAIR_V2}`, so an \
+         artifact from a trimming build is correctly non-comparable with one from a build that \
+         refuses."
+    )
+}
 
 /// A repair that was applied.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -515,6 +656,140 @@ mod tests {
             ethos_parser_core::XrefRepair::Pad19To20V1,
             "the id must round-trip to the variant that performs this repair, not merely to some \
              variant that happens to accept the string"
+        );
+    }
+
+    /// The same seam, for the policy id decision #177 adds.
+    ///
+    /// Asserted in both directions for the reason the test above gives: one direction alone would
+    /// pass if two variants were given the same rename — and this change adds a variant to the
+    /// very enum where that could happen.
+    #[test]
+    fn the_trimming_policy_id_is_spelled_the_same_in_the_profile_and_in_this_module() {
+        let emitted =
+            serde_json::to_value(ethos_parser_core::XrefRepair::Pad19To20AndTrimAfterEofV1)
+                .expect("an adjacently tagged unit variant serializes");
+        assert_eq!(emitted["mode"].as_str(), Some(XREF_REPAIR_V2));
+
+        let parsed: ethos_parser_core::XrefRepair =
+            serde_json::from_value(serde_json::json!({ "mode": XREF_REPAIR_V2 }))
+                .expect("the published id must name a mode `ethos-parser-core` understands");
+        assert_eq!(
+            parsed,
+            ethos_parser_core::XrefRepair::Pad19To20AndTrimAfterEofV1
+        );
+
+        // And the two ids are distinct policies, not two names for one. The older id must not
+        // acquire the newer behaviour: that is the whole reason it kept its own spelling.
+        assert_ne!(XREF_REPAIR_V1, XREF_REPAIR_V2);
+        assert!(ethos_parser_core::XrefRepair::Pad19To20V1.is_enabled());
+        assert!(!ethos_parser_core::XrefRepair::Pad19To20V1.trims_after_eof());
+        assert!(ethos_parser_core::XrefRepair::Pad19To20AndTrimAfterEofV1.trims_after_eof());
+        assert!(!ethos_parser_core::XrefRepair::Refuse.is_enabled());
+        assert!(!ethos_parser_core::XrefRepair::Refuse.trims_after_eof());
+        assert!(!ethos_parser_core::XrefRepair::NotRun.trims_after_eof());
+    }
+
+    /// A tail past `%%EOF` is dropped, and the kept bytes are a prefix of the original.
+    ///
+    /// The prefix assertion is the safety property stated as code: this repair can only remove
+    /// bytes from the end, so every offset the document declares still addresses the byte it did.
+    /// [`repair_xref`] cannot assert anything of the kind, which is why it needs five
+    /// preconditions and this needs three.
+    #[test]
+    fn a_tail_past_the_eof_marker_is_dropped_and_the_kept_bytes_are_a_prefix() {
+        let base =
+            b"%PDF-1.4\nxref\n0 1\n0000000000 65535 f \ntrailer<</Size 1>>\nstartxref\n9\n%%EOF\n";
+        for tail in [
+            &b"x"[..],
+            &b"\nthis is not part of any document\n"[..],
+            &[b'q'; 4096][..],
+        ] {
+            let mut bytes = base.to_vec();
+            bytes.extend_from_slice(tail);
+            let trim = trim_after_eof(&bytes).expect("a tail is a tail at any length");
+            assert_eq!(
+                trim.bytes_trimmed as usize,
+                tail.len(),
+                "the count is the appended tail exactly — the end-of-line terminating the \
+                 `%%EOF` line is the document's own and is kept"
+            );
+            assert!(
+                bytes.starts_with(&trim.bytes),
+                "the kept bytes must be a PREFIX of the original: nothing may move"
+            );
+            assert!(
+                trim.bytes.ends_with(b"%%EOF\n"),
+                "the conforming file is kept whole, final end-of-line included"
+            );
+        }
+    }
+
+    /// Each precondition, and the exact one that fires.
+    #[test]
+    fn the_trim_refuses_where_its_preconditions_do_not_hold() {
+        // Conforming: `%%EOF` is last, so there is no tail and nothing to declare.
+        let clean = b"%PDF-1.4\nstartxref\n9\n%%EOF\n";
+        assert_eq!(
+            trim_after_eof(clean),
+            Err(TrimRefusal::NothingAfterEof),
+            "a file that states its own end has no tail; firing here would declare a limitation \
+             about nothing"
+        );
+        // The same, without the trailing end-of-line.
+        assert_eq!(
+            trim_after_eof(b"%PDF-1.4\nstartxref\n9\n%%EOF"),
+            Err(TrimRefusal::NothingAfterEof)
+        );
+        // No stated boundary at all. A truncated file is not an appended one.
+        assert_eq!(
+            trim_after_eof(b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj\n"),
+            Err(TrimRefusal::NoEofMarker)
+        );
+        // A tail carrying cross-reference structure is out of class: dropping it would change
+        // which section the document resolves through, which is general recovery.
+        let mut hybrid = b"%PDF-1.4\nstartxref\n9\n%%EOF\n".to_vec();
+        hybrid.extend_from_slice(b"trailer<</Size 2>>\nstartxref\n26\n");
+        assert_eq!(trim_after_eof(&hybrid), Err(TrimRefusal::StartxrefInTail));
+    }
+
+    #[test]
+    fn every_trim_refusal_has_a_stable_name() {
+        for r in [
+            TrimRefusal::NoEofMarker,
+            TrimRefusal::NothingAfterEof,
+            TrimRefusal::StartxrefInTail,
+        ] {
+            let n = r.as_str();
+            assert!(
+                !n.is_empty() && n.chars().all(|c| c.is_ascii_lowercase() || c == '-'),
+                "{n}"
+            );
+        }
+    }
+
+    /// The window is a measured backend fact, and nothing branches on it.
+    ///
+    /// If `lopdf` ever widens its search, this repair keeps working unchanged — the tail is
+    /// trimmed whatever its length and the reload decides. The const exists so the mutation test
+    /// in `tests/robustness.rs` can append past it deliberately rather than by a magic number.
+    #[test]
+    fn the_backend_search_window_is_recorded_but_not_relied_on() {
+        assert_eq!(BACKEND_EOF_SEARCH_WINDOW, 512);
+        let code = include_str!("xref.rs")
+            .split("\n#[cfg(test)]\nmod tests {")
+            .next()
+            .expect("split always yields a first part");
+        assert!(
+            code.contains("pub fn trim_after_eof"),
+            "the guard did not reach the repair; it would pass regardless"
+        );
+        assert_eq!(
+            code.matches("BACKEND_EOF_SEARCH_WINDOW").count(),
+            2,
+            "the const may only be declared and quoted in the limitation's prose. A third use is \
+             the repair branching on the backend's window, which would make a widened window \
+             silently change which documents are trimmed"
         );
     }
 

@@ -47,6 +47,12 @@ pub struct Document {
     /// declare it; a repaired open that produced an artifact indistinguishable from an
     /// unrepaired one would be exactly the silent repair `docs/01-CONTRACT.md` §12 forbids.
     xref_entries_padded: Option<u32>,
+    /// How many bytes past the last `%%EOF` the bounded trim dropped, if it ran (decision #177).
+    ///
+    /// `None` means the document parsed as written, exactly as for `xref_entries_padded` above,
+    /// and for the same §12 reason: a trimmed open that produced an artifact indistinguishable
+    /// from an untrimmed one would be a silent repair.
+    bytes_trimmed_after_eof: Option<u32>,
     /// The `xref_repair` this document was opened under, which decided whether the repair could
     /// run. `extract` refuses a profile naming another (review 2026-09-26).
     opened_under: ethos_parser_core::XrefRepair,
@@ -88,6 +94,7 @@ impl core::fmt::Debug for Document {
             .field("byte_len", &self.byte_len)
             .field("page_count", &self.pages.len())
             .field("xref_entries_padded", &self.xref_entries_padded)
+            .field("bytes_trimmed_after_eof", &self.bytes_trimmed_after_eof)
             .field("opened_encrypted", &self.opened_encrypted)
             .finish()
     }
@@ -140,15 +147,17 @@ impl Document {
             });
         }
 
-        // The document as written, first. The repair is a fallback and nothing else: a
-        // well-formed document never goes near it, so the common path is byte-for-byte the v0
-        // path and cannot have changed behaviour.
-        let (mut inner, xref_entries_padded) = match load(bytes) {
-            Ok(doc) => (doc, None),
+        // The document as written, first. The repairs are a fallback and nothing else: a
+        // well-formed document never goes near them, so the common path is byte-for-byte the v0
+        // path and cannot have changed behaviour. **This `match` is the whole blast radius of
+        // both repairs** — neither is reachable except through the `Err` arm, so no document that
+        // loads as written can be altered by either, whatever its bytes look like.
+        let (mut inner, repaired) = match load(bytes) {
+            Ok(doc) => (doc, Repaired::default()),
             Err(original) => {
                 let original = map_lopdf_error(original);
                 match Self::repair_and_reload(bytes, profile, &original) {
-                    Some((doc, padded)) => (doc, Some(padded)),
+                    Some((doc, repaired)) => (doc, repaired),
                     // The ORIGINAL error, not one about the repair. A caller asked why this
                     // document failed; "the repair did not apply" answers a question nobody
                     // asked and hides the one they did.
@@ -232,7 +241,8 @@ impl Document {
             pages,
             opened_encrypted: inner.was_encrypted(),
             inner,
-            xref_entries_padded,
+            xref_entries_padded: repaired.xref_entries_padded,
+            bytes_trimmed_after_eof: repaired.bytes_trimmed_after_eof,
             opened_under: profile.xref_repair,
             font_cache: std::sync::Mutex::new(BTreeMap::new()),
             tounicode: crate::cmap::ToUnicodeCache::default(),
@@ -291,31 +301,76 @@ impl Document {
         self.fonts().insert((oid, id.to_string()), font);
     }
 
-    /// The one bounded repair, attempted only after a normal parse failed.
+    /// The two bounded repairs, attempted only after a normal parse failed.
     ///
     /// Returns `None` — leaving the caller to report the original error — when the profile
-    /// disables the repair, when the failure is not a structural one, or when any of
-    /// [`crate::xref::repair_xref`]'s preconditions does not hold.
+    /// disables the repairs, when the failure is not a structural one, or when every
+    /// precondition of [`crate::xref::repair_xref`] and [`crate::xref::trim_after_eof`] that
+    /// could apply does not hold.
+    ///
+    /// **The trim runs first, and the pad is then evaluated against the trimmed bytes.** The
+    /// order is not a preference: bytes past the last `%%EOF` are not part of the document at
+    /// all (PDF 32000-1 §7.5.5), so dropping them is a normalization rather than a guess — and
+    /// every precondition [`crate::xref::repair_xref`] states is *about the end of the file*
+    /// ("the table is the last structure", "every in-use offset precedes the table"). Judging
+    /// those against a file that carries somebody's appended noise judges them against the wrong
+    /// file. A document needing both repairs therefore gets both, each declared on the artifact.
+    ///
+    /// **This order was measured, not reasoned into.** `tests/robustness.rs` mutates every
+    /// fixture, and with the trim offered only *after* the pad, `synthetic/table-regular-grid` —
+    /// the 19-byte fixture — stopped surviving `junk-after-eof`: the pad produced bytes that
+    /// still carried the tail, the trim produced bytes that still carried 19-byte entries, and
+    /// neither loaded alone. One corpus document went down, which is the whole reason the suite
+    /// pins its survivors.
     fn repair_and_reload(
         bytes: &[u8],
         profile: &Profile,
         original: &EngineError,
-    ) -> Option<(lopdf::Document, u32)> {
+    ) -> Option<(lopdf::Document, Repaired)> {
         if !profile.xref_repair.is_enabled() {
             return None;
         }
         // Only a structural failure is a repair candidate. An encrypted document reports
         // `encrypted`, and a missing part reports `missing_part`; neither is a 19-byte xref
-        // table, and trying anyway would be the start of general recovery.
+        // table or an appended tail, and trying anyway would be the start of general recovery.
         if original.code() != "malformed" {
             return None;
         }
 
-        let repair = crate::xref::repair_xref(bytes).ok()?;
+        // The document as its writer ended it. Under a profile naming the older policy this is
+        // the original bytes untouched, so that policy's behaviour is byte-for-byte what it was.
+        let trim = profile
+            .xref_repair
+            .trims_after_eof()
+            .then(|| crate::xref::trim_after_eof(bytes).ok())
+            .flatten();
+        let bytes_trimmed_after_eof = trim.as_ref().map(|t| t.bytes_trimmed);
+        let candidate: &[u8] = trim.as_ref().map_or(bytes, |t| t.bytes.as_slice());
+
+        // The trim alone may be the whole repair.
+        if bytes_trimmed_after_eof.is_some() {
+            if let Ok(doc) = load(candidate) {
+                return Some((
+                    doc,
+                    Repaired {
+                        xref_entries_padded: None,
+                        bytes_trimmed_after_eof,
+                    },
+                ));
+            }
+        }
+
+        let repair = crate::xref::repair_xref(candidate).ok()?;
         // The repaired bytes must parse cleanly. If they do not, the document had something else
         // wrong with it and the original error is still the honest answer.
         let doc = load(&repair.bytes).ok()?;
-        Some((doc, repair.entries_padded))
+        Some((
+            doc,
+            Repaired {
+                xref_entries_padded: Some(repair.entries_padded),
+                bytes_trimmed_after_eof,
+            },
+        ))
     }
 
     /// The `xref_repair` this document was opened under.
@@ -326,6 +381,11 @@ impl Document {
     /// How many cross-reference entries the bounded repair padded, or `None` if it did not run.
     pub fn xref_entries_padded(&self) -> Option<u32> {
         self.xref_entries_padded
+    }
+
+    /// How many bytes past the last `%%EOF` the bounded trim dropped, or `None` if it did not run.
+    pub fn bytes_trimmed_after_eof(&self) -> Option<u32> {
+        self.bytes_trimmed_after_eof
     }
 
     /// Whether the backend decrypted this document with the empty user password at load.
@@ -371,6 +431,17 @@ impl Document {
         self.layers
             .get_or_init(|| crate::layers::OptionalContent::read(&self.inner))
     }
+}
+
+/// Which bounded repair opened a document, if either did.
+///
+/// One struct rather than a widening tuple: with two repair classes the tuple at the call site
+/// stopped saying which number meant what, and a third would be worse. Both fields `None` is the
+/// overwhelmingly common case — the document parsed as written.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+struct Repaired {
+    xref_entries_padded: Option<u32>,
+    bytes_trimmed_after_eof: Option<u32>,
 }
 
 /// Map `lopdf`'s failure modes onto the routable taxonomy.

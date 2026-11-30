@@ -1314,6 +1314,159 @@ fn the_hostile_xref_fixture_is_repaired_and_extracts_its_real_content() {
     );
 }
 
+/// **Bytes appended past `%%EOF`, past `lopdf`'s 512-byte search window** (decision #177).
+///
+/// `lopdf` finds the trailer by searching the file's **last 512 bytes** for `%%EOF`
+/// (`reader.rs::get_xref_start`). Appended bytes that push `%%EOF` out of that window hide the
+/// cross-reference table from it entirely, and the document is refused `failed parsing cross
+/// reference table: invalid start value` — a document PDF 32000-1 §7.5.5 says is intact, because
+/// nothing after `%%EOF` is part of it. Measured on a real document: 946 bytes of an HTML error
+/// page appended to a conforming PDF, which `qpdf --check` passes without a warning.
+///
+/// The three cases this pins are the whole of the repair's contract:
+///
+/// | Tail | Loads as written | Trimmed |
+/// | --- | --- | --- |
+/// | none | yes | no — nothing to trim |
+/// | 34 bytes | yes | **no — the repair is a fallback and never touches a document that loads** |
+/// | 1024 bytes | no | yes, and the text is the untrimmed document's, byte for byte |
+///
+/// The middle row is the one that proves the blast radius. A trim that fired on any document that
+/// already parses could move output on a corpus; this one cannot be reached from the success path
+/// at all, so the 91 `junk-after-eof` survivors in `tests/robustness.rs` stay survivors for the
+/// reason they always did, and the engine now earns the same answer past the window too.
+#[test]
+fn trailing_bytes_past_the_eof_window_are_trimmed_and_the_content_is_unchanged() {
+    let profile = Profile::default();
+    let original = std::fs::read(engine_fx("show-text-quote-operators")).expect("fixture reads");
+
+    let texts = |doc: &Document| -> Vec<String> {
+        let a = ethos_parser_pdf::extract(doc, &profile).expect("extracts");
+        runs(&a).iter().map(|r| r.text.clone()).collect()
+    };
+
+    // The reference: the document as written.
+    let clean = Document::open_bytes(&original, &profile).expect("the fixture opens");
+    assert_eq!(
+        clean.bytes_trimmed_after_eof(),
+        None,
+        "there is nothing to trim"
+    );
+    let want = texts(&clean);
+    assert!(!want.is_empty(), "the reference must actually carry text");
+
+    // 34 bytes — `tests/robustness.rs`'s `junk-after-eof` — leave `%%EOF` inside the window.
+    let mut small = original.clone();
+    small.extend_from_slice(&[b'x'; 34]);
+    let small_doc = Document::open_bytes(&small, &profile).expect("34 bytes still open");
+    assert_eq!(
+        small_doc.bytes_trimmed_after_eof(),
+        None,
+        "a document that loads as written is NEVER trimmed: `repair_and_reload` is reached only \
+         after `load` has already failed, and that is what bounds this repair's blast radius"
+    );
+    assert_eq!(texts(&small_doc), want);
+
+    // 1024 bytes push it out, and the trim brings the same document back.
+    let mut big = original.clone();
+    big.extend_from_slice(&[b'x'; 1024]);
+    let big_doc = Document::open_bytes(&big, &profile).expect("decision #177 trims the tail");
+    assert_eq!(big_doc.bytes_trimmed_after_eof(), Some(1024));
+    assert_eq!(
+        texts(&big_doc),
+        want,
+        "the trimmed document must yield the untrimmed document's text — a repair that produced \
+         plausible-but-different content would be far worse than the refusal it replaced"
+    );
+
+    // Declared on the wire, and bound to the bytes the caller holds rather than the trimmed ones.
+    let a = ethos_parser_pdf::extract(&big_doc, &profile).expect("extracts");
+    let codes: Vec<&str> = a
+        .assurance
+        .limitations
+        .iter()
+        .map(|l| l.code.as_str())
+        .collect();
+    assert!(
+        codes.contains(&ethos_parser_pdf::limitations::TRAILING_BYTES_TRIMMED),
+        "a trimmed open must declare itself: {codes:?}"
+    );
+    assert_eq!(
+        big_doc.source_sha256().hex(),
+        ethos_parser_core::sha256_hex_bytes(&big),
+        "the artifact binds to the file on disk, not to the bytes the repair parsed"
+    );
+    assert_eq!(big_doc.byte_len(), big.len());
+
+    // And a profile that refuses the repair still refuses this document.
+    let refuses = Profile {
+        xref_repair: ethos_parser_core::XrefRepair::Refuse,
+        ..Profile::default()
+    };
+    let e = Document::open_bytes(&big, &refuses).expect_err("not under a refusing profile");
+    assert_eq!(e.code(), "malformed", "{e}");
+
+    // A profile naming the OLDER policy gets the pad alone, so this document is still refused
+    // there. The id kept its spelling precisely so it could keep its meaning.
+    let pad_only = Profile {
+        xref_repair: ethos_parser_core::XrefRepair::Pad19To20V1,
+        ..Profile::default()
+    };
+    let e = Document::open_bytes(&big, &pad_only).expect_err("the older policy does not trim");
+    assert_eq!(e.code(), "malformed", "{e}");
+}
+
+/// **A document needing BOTH bounded repairs gets both, and declares both** (decision #177).
+///
+/// The 19-byte fixture with a tail appended past the search window. Neither repair alone
+/// produces loadable bytes — the pad leaves the tail, the trim leaves the 19-byte entries — and
+/// `tests/robustness.rs` found exactly this when the trim was offered second: one corpus
+/// document stopped surviving `junk-after-eof`. The trim runs first because bytes past `%%EOF`
+/// are not part of the document, so the pad's five preconditions, every one of them about the
+/// end of the file, are judged against the file its writer actually ended.
+#[test]
+fn a_document_needing_both_bounded_repairs_gets_both_and_declares_both() {
+    let profile = Profile::default();
+    let original = std::fs::read(conformance("synthetic/table-regular-grid/document.pdf"))
+        .expect("fixture reads");
+
+    let mut both = original.clone();
+    both.extend_from_slice(&[b'x'; 1024]);
+
+    let doc = Document::open_bytes(&both, &profile).expect("both repairs apply, in order");
+    assert_eq!(doc.bytes_trimmed_after_eof(), Some(1024));
+    assert_eq!(
+        doc.xref_entries_padded(),
+        Some(6),
+        "the pad must still find its six entries after the trim — if the trim moved a byte any \
+         offset points at, this is where it would show"
+    );
+
+    let a = ethos_parser_pdf::extract(&doc, &profile).expect("extracts");
+    let texts: Vec<&str> = runs(&a).iter().map(|r| r.text.as_str()).collect();
+    assert_eq!(
+        texts,
+        vec!["Name", "Score", "Alpha", "10", "Beta", "12"],
+        "and the content is the fixture's own, not a plausible rearrangement of it"
+    );
+
+    let codes: Vec<&str> = a
+        .assurance
+        .limitations
+        .iter()
+        .map(|l| l.code.as_str())
+        .collect();
+    for want in [
+        ethos_parser_pdf::limitations::XREF_ENTRY_PADDED,
+        ethos_parser_pdf::limitations::TRAILING_BYTES_TRIMMED,
+    ] {
+        assert!(
+            codes.contains(&want),
+            "two repairs fired, so both must be declared; `{want}` is missing from {codes:?}"
+        );
+    }
+}
+
 /// **One profile from the open to the representation** (review 2026-09-26). The open decides
 /// whether the repair runs, so the hostile document opened under it and extracted under a profile
 /// that refuses it named the refusing profile while carrying `xref-entry-padded`. And

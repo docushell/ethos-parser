@@ -142,9 +142,10 @@
           "enum": [
             "refuse",
             "pad-19-to-20-v1",
+            "pad-19-to-20-and-trim-after-eof-v1",
             "not-run-for-this-format"
           ],
-          "$comment": "`not-run-for-this-format` on the eight office profiles (v2-S2): the format has no cross-reference table, so no repair policy applies — a declared state rather than a borrowed `refuse`, which would claim machinery that never ran."
+          "$comment": "`not-run-for-this-format` on the eight office profiles (v2-S2): the format has no cross-reference table, so no repair policy applies — a declared state rather than a borrowed `refuse`, which would claim machinery that never ran. `pad-19-to-20-and-trim-after-eof-v1` is the default since decision #177 and names the set of two bounded repairs this build performs; `pad-19-to-20-v1` keeps its own meaning, the pad alone, so an artifact naming it stays comparable with the artifacts that named it before."
         }
       }
     },
@@ -676,7 +677,7 @@
         "mode": "not_pinned"
       },
       "xref_repair": {
-        "mode": "pad-19-to-20-v1"
+        "mode": "pad-19-to-20-and-trim-after-eof-v1"
       }
     }
   ]

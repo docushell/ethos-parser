@@ -3652,7 +3652,14 @@ fn self_check(
         .assurance
         .limitations
         .iter()
-        .filter(|l| l.code != crate::limitations::XREF_ENTRY_PADDED)
+        // Both bounded repairs describe the SOURCE file's bytes, and the rewrite this compares
+        // against has neither malformation: `lopdf` writes a conforming 20-byte table and no tail
+        // past `%%EOF`. A limitation that outlived the bytes it describes would be a false claim
+        // about the document in hand.
+        .filter(|l| {
+            l.code != crate::limitations::XREF_ENTRY_PADDED
+                && l.code != crate::limitations::TRAILING_BYTES_TRIMMED
+        })
         .map(|l| {
             if l.code == codes::UNTAGGED_STRUCTURE_TREE_ABSENT {
                 engine_written.clone()

@@ -59,6 +59,12 @@ pub const FONT_WIDTHS_ABSENT: &str = "font-widths-absent";
 /// `crate::xref` for the repair and `docs/01-CONTRACT.md` §12 for the decision.
 pub const XREF_ENTRY_PADDED: &str = "xref-entry-padded";
 
+/// This file carried bytes after its last `%%EOF`, and they were dropped before parsing.
+///
+/// Declared on every artifact produced from a trimmed open. New at decision #177 — see
+/// [`crate::xref::trim_after_eof`] for the repair and its preconditions.
+pub const TRAILING_BYTES_TRIMMED: &str = "trailing-bytes-trimmed";
+
 /// `classify` reads no structure tree, so its exit 0 does not predict `extract`'s.
 ///
 /// Declared on every classification. `classify` counts operators and resources over the sampled
@@ -133,7 +139,16 @@ pub fn backend_limitations() -> Vec<Limitation> {
              with a named malformed-structure error and produces no artifact at all; it is never \
              partially read. The repair is recorded in the profile as `xref_repair`, so an \
              artifact from a repairing build is correctly non-comparable with one from a build \
-             that refuses. Other malformations are not repaired: this is one bounded class, not \
+             that refuses. **Decision #177 adds a second bounded class and no more:** bytes a \
+             writer appended past the last `%%EOF`, which PDF 32000-1 §7.5.5 makes the last line \
+             of a file, are dropped where the backend's 512-byte `%%EOF` search window would \
+             otherwise hide the whole cross-reference table behind them — refused where the file \
+             states no `%%EOF`, where nothing follows the last one, where the tail itself holds \
+             `startxref`, or where the trimmed bytes still do not parse. An artifact from a \
+             trimmed open declares `trailing-bytes-trimmed` and the profile records \
+             `pad-19-to-20-and-trim-after-eof-v1`. Both repairs are reached only after a parse of \
+             the file as written has already failed, so neither can alter a document that reads. \
+             Other malformations are not repaired: these are two bounded classes, counted, not \
              PDFium-style general recovery.",
         ),
         Limitation::profile(
@@ -299,6 +314,17 @@ pub fn xref_entry_padded(entries_padded: u32) -> Limitation {
     Limitation::document(
         XREF_ENTRY_PADDED,
         crate::xref::repaired_detail(entries_padded),
+    )
+}
+
+/// The document-scoped limitation for an open that needed the bytes-past-`%%EOF` trim.
+///
+/// Document-scoped for the same reason as [`xref_entry_padded`]: the policy is on the profile
+/// (`xref_repair`), and this says that the repair fired **here** and how much it dropped.
+pub fn trailing_bytes_trimmed(bytes_trimmed: u32) -> Limitation {
+    Limitation::document(
+        TRAILING_BYTES_TRIMMED,
+        crate::xref::trimmed_detail(bytes_trimmed),
     )
 }
 
@@ -1173,7 +1199,8 @@ mod tests {
     use ethos_parser_core::LimitationScope;
 
     /// Every code this module emits, in one place, so a rename is a visible event.
-    const PDF_CODES: [&str; 13] = [
+    const PDF_CODES: [&str; 14] = [
+        TRAILING_BYTES_TRIMMED,
         CLASSIFY_SAMPLE_BOUND,
         BACKEND_XREF_STRICT_20_BYTE,
         PREDEFINED_CMAPS_NOT_VENDORED,
@@ -1211,10 +1238,11 @@ mod tests {
             .collect();
         assert_eq!(
             declared.len(),
-            11,
-            "this module declares {} `pub const` code(s): {declared:?}. Eleven is the number at \
-             decision #43, which added `unmapped-codes-read-from-font`; a new one belongs in \
-             `PDF_CODES` too.",
+            12,
+            "this module declares {} `pub const` code(s): {declared:?}. Twelve is the number at \
+             decision #177, which added `trailing-bytes-trimmed` beside `xref-entry-padded` for \
+             the second bounded repair; eleven was the number at decision #43, which added \
+             `unmapped-codes-read-from-font`. A new one belongs in `PDF_CODES` too.",
             declared.len()
         );
         for code in &declared {

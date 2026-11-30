@@ -271,6 +271,9 @@ pub fn classify(doc: &Document, profile: &Profile) -> Result<Classification, Eng
     if let Some(padded) = doc.xref_entries_padded() {
         limitations.push(lim::xref_entry_padded(padded));
     }
+    if let Some(trimmed) = doc.bytes_trimmed_after_eof() {
+        limitations.push(lim::trailing_bytes_trimmed(trimmed));
+    }
     // Neither is an open the empty user password made possible (decision #31).
     if doc.opened_encrypted() {
         limitations.push(lim::encrypted_empty_user_password());
