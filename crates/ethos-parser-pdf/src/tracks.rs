@@ -386,6 +386,148 @@ struct Row {
     cells: Vec<Cell>,
 }
 
+/// The size of a candidate the rule grew, as the refusal reports it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Shape {
+    /// Rows the candidate held when the clause declined it.
+    pub rows: usize,
+    /// Tracks its first row opened.
+    pub columns: usize,
+}
+
+impl std::fmt::Display for Shape {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}x{}", self.rows, self.columns)
+    }
+}
+
+/// Why a candidate this rule grew produced no table (decision #182).
+///
+/// **One clause per refusal, named.** The three other table rules have declared their refusals
+/// since the slices that shipped them, and this one — which finds most of the tables this engine
+/// emits — declined in silence: a page where lines shared tracks and a clause rejected them read
+/// exactly like a page whose text implied no grid. The census for decision #182 found 189
+/// documents across three corpora that hold a table in ground truth, emit none, and declare a
+/// refusal from a rule that was not the one that would have had to fire; on 187 of them this rule
+/// ran and said nothing. A single "tracks declined" would have left that census as blind as the
+/// silence did, so each variant is the clause of [`accepted`] (or of [`detect_within`]) that
+/// returned it, and nothing is grouped that the rule tests apart.
+///
+/// **Not a confidence score** (`docs/01-CONTRACT.md` §9): it names the clause and the candidate's
+/// size, and never grades how close the lines came to a table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Fewer rows than [`MIN_ROWS`], or than [`MIN_ROWS_OF_TWO_COLUMNS`] at two columns.
+    RowsUnderTheFloor(Shape),
+    /// A pair of rows the lines around it do not make plausible (`pair_plausible`).
+    PairNotPlausible(Shape),
+    /// A pair of rows one of whose cells no run fills.
+    EmptyCellInAPair(Shape),
+    /// A first column of nothing but bullets: a list, whatever stands beside it (`-v6`).
+    BulletColumn(Shape),
+    /// Two columns that are a list's labels, or a table of contents (`-v11`, `-v16`).
+    ListOrContents(Shape),
+    /// Titles drawn with dot leaders over a column of numbers: a table of contents (`-v11`).
+    LeaderedContents(Shape),
+    /// Rows whose pitch spreads further than half its own mean.
+    PitchUneven(Shape),
+    /// Columns of prose written line by line across them (decision #127).
+    ColumnsOfProse(Shape),
+    /// No row order the page states, and none of the clauses that stand without one.
+    NoRowOrder(Shape),
+    /// The clauses stood and the record could not carry the grid they stood for.
+    NotBuilt(Shape),
+}
+
+impl Refusal {
+    /// The clause, as the declaration groups refusals by it.
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::RowsUnderTheFloor(_) => "rows under the floor",
+            Self::PairNotPlausible(_) => "a pair of rows the page does not make plausible",
+            Self::EmptyCellInAPair(_) => "an empty cell in a pair of rows",
+            Self::BulletColumn(_) => "a list's bullets",
+            Self::ListOrContents(_) => "a list or a table of contents in two columns",
+            Self::LeaderedContents(_) => "titles led to their page numbers",
+            Self::PitchUneven(_) => "rows not at one pitch",
+            Self::ColumnsOfProse(_) => "columns of prose",
+            Self::NoRowOrder(_) => "no row order the page states",
+            Self::NotBuilt(_) => "a grid the record cannot carry",
+        }
+    }
+
+    /// Why that clause declines a candidate — stated once per clause, as the ruled rule states its
+    /// own: the same sentence per page would put more prose about refusals in the artifact than
+    /// there is text on the pages.
+    pub fn explanation(&self) -> &'static str {
+        match self {
+            Self::RowsUnderTheFloor(_) => {
+                "The lines shared tracks over fewer rows than a table is read from — two, or four \
+                 where only two tracks opened, since two columns of two rows are a label and its \
+                 value as often as a grid"
+            }
+            Self::PairNotPlausible(_) => {
+                "Two rows alone, and the lines around them do not make them a table's: a pair \
+                 stands only where what it is set among says it is a pair of rows"
+            }
+            Self::EmptyCellInAPair(_) => {
+                "Two rows, one of whose cells no run fills: a pair of rows is a table only where \
+                 the page fills every cell of it, since one empty cell in two rows is as likely a \
+                 line broken in two"
+            }
+            Self::BulletColumn(_) => {
+                "The first track holds nothing but bullets, so these are a list's items and the \
+                 flow beside them, not rows and columns (`-v6`)"
+            }
+            Self::ListOrContents(_) => {
+                "Two tracks whose first holds a list's labels, or whose second is a column of \
+                 rising page numbers: a list or a table of contents set in two columns"
+            }
+            Self::LeaderedContents(_) => {
+                "Titles drawn with dot leaders, then a column of numbers: a table of contents at \
+                 any width, since the leaders end each title's cell and its page number is a \
+                 column of its own (`-v11`)"
+            }
+            Self::PitchUneven(_) => {
+                "The gaps between the rows spread further than half their own mean, so these \
+                 lines do not stand at one pitch and are not a table's rows"
+            }
+            Self::ColumnsOfProse(_) => {
+                "Columns of prose set on one baseline grid and written line by line across them \
+                 are no table in any order (decision #127): the text, not the tracks, is what \
+                 says so"
+            }
+            Self::NoRowOrder(_) => {
+                "The content stream did not write these rows row by row, and none of the clauses \
+                 that stand without that order holds: not a recognized form's fields, not two \
+                 columns of labels and values, and not a grid of three rows and three columns \
+                 with a column of numbers and no column of running text"
+            }
+            Self::NotBuilt(_) => {
+                "Every clause stood and the grid was still not emitted: the record could not \
+                 carry it — a cell whose text the runs it names do not spell, or a geometry the \
+                 builder refuses — and a partial table is not emitted in its place"
+            }
+        }
+    }
+
+    /// The candidate's size, for the widest one a page refused under one clause.
+    pub fn shape(&self) -> Shape {
+        match self {
+            Self::RowsUnderTheFloor(s)
+            | Self::PairNotPlausible(s)
+            | Self::EmptyCellInAPair(s)
+            | Self::BulletColumn(s)
+            | Self::ListOrContents(s)
+            | Self::LeaderedContents(s)
+            | Self::PitchUneven(s)
+            | Self::ColumnsOfProse(s)
+            | Self::NoRowOrder(s)
+            | Self::NotBuilt(s) => *s,
+        }
+    }
+}
+
 /// A cell of a header's group row (`-v16`): the first and last track it heads, and its runs.
 #[derive(Debug)]
 struct Group {
@@ -403,6 +545,10 @@ struct Group {
 /// row by row down the whole page across any columns, so it is no evidence that a grid was written
 /// as a table, and such a grid stands only as one written in no order does.
 ///
+/// The [`Refusal`]s beside the tables are the candidates this rule grew and declined (decision
+/// #182), in the order it grew them, so the caller can declare them as the other three rules
+/// declare theirs.
+///
 /// # Errors
 ///
 /// An id the allocator cannot issue.
@@ -413,8 +559,18 @@ pub(crate) fn detect(
     bars: &[Rule],
     recognized: bool,
     alloc: &mut IdAllocator,
-) -> Result<Vec<DetectedTable>, EngineError> {
+) -> Result<(Vec<DetectedTable>, Vec<Refusal>), EngineError> {
     detect_within(page, runs, rules, bars, None, recognized, alloc)
+}
+
+/// A candidate this rule declined, kept for the declaration (decision #182) where it was a grid at
+/// all: a candidate of one row is a single line with two cells apart on it, and implies none.
+fn declined(refusals: &mut Vec<Refusal>, why: Option<Refusal>) {
+    if let Some(r) = why {
+        if r.shape().rows >= MIN_ROWS {
+            refusals.push(r);
+        }
+    }
 }
 
 /// [`detect`], where `ordered` names the baseline of the first row of a table that stood (`-v16`,
@@ -429,9 +585,14 @@ fn detect_within(
     ordered: Option<i64>,
     recognized: bool,
     alloc: &mut IdAllocator,
-) -> Result<Vec<DetectedTable>, EngineError> {
+) -> Result<(Vec<DetectedTable>, Vec<Refusal>), EngineError> {
     let lines = lines(runs);
     let mut tables = Vec::new();
+    // Decision #182: the candidates this rule grew and declined, each with the clause that
+    // declined it. A candidate of one row is NOT one of them: a single line of two cells implied
+    // no grid, and declaring it would say of every page with two words apart on a line what the
+    // other three rules say only of a lattice they built.
+    let mut refusals: Vec<Refusal> = Vec::new();
     let mut i = 0;
     // Lines before this one are an earlier table's, and no header of a later one.
     let mut floor = 0;
@@ -443,16 +604,23 @@ fn detect_within(
         if let Some((mut rows, mut end, reach)) = grow(&lines, i, runs) {
             let within = ordered.is_some_and(|y0| rows[0].y >= y0 - LINE_TOLERANCE);
             let by_column = i >= charted;
-            let stands = |rows: &[Row], end: usize| {
-                (rows.len() > MIN_ROWS || pair_plausible(&lines, i, end, rows, runs))
-                    && accepted(rows, runs, rules, bars, within, recognized, by_column)
+            let stands = |rows: &[Row], end: usize| -> Option<Refusal> {
+                if !(rows.len() > MIN_ROWS || pair_plausible(&lines, i, end, rows, runs)) {
+                    return Some(Refusal::PairNotPlausible(Shape {
+                        rows: rows.len(),
+                        columns: rows[0].cells.len(),
+                    }));
+                }
+                accepted(rows, runs, rules, bars, within, recognized, by_column)
             };
-            let mut stand = stands(&rows, end);
+            let mut why = stands(&rows, end);
+            let mut stand = why.is_none();
             // `-v9`: a table its reach past the pitch cannot keep stands without it.
             if let (false, Some((kept, at))) = (stand, reach) {
                 rows.truncate(kept);
                 end = at;
-                stand = stands(&rows, end);
+                why = stands(&rows, end);
+                stand = why.is_none();
             }
             if !stand
                 && labels_and_values(&rows, runs, recognized)
@@ -474,6 +642,7 @@ fn detect_within(
                             .is_some_and(char::is_lowercase)
                     })
                 });
+                declined(&mut refusals, why);
                 i = prose
                     .and_then(|k| rows.get(k + 1))
                     .and_then(|r| (i..end).find(|&j| lines[j].y == r.y))
@@ -507,15 +676,13 @@ fn detect_within(
                             ..*r
                         })
                         .collect();
-                    tables.extend(detect_within(
-                        page,
-                        &side,
-                        rules,
-                        bars,
-                        side_ordered,
-                        recognized,
-                        alloc,
-                    )?);
+                    // Decision #182: each side declares its own candidates. The candidate that was
+                    // cut in two is not declared on top of them — the page's refusals are what the
+                    // rule did with these lines in the end, and it read them as two.
+                    let (side_tables, side_refusals) =
+                        detect_within(page, &side, rules, bars, side_ordered, recognized, alloc)?;
+                    tables.extend(side_tables);
+                    refusals.extend(side_refusals);
                 }
                 i = end;
                 floor = end;
@@ -531,6 +698,14 @@ fn detect_within(
                     floor = end;
                     continue;
                 }
+                // Decision #182: the clauses stood and the record could not carry the grid.
+                declined(
+                    &mut refusals,
+                    Some(Refusal::NotBuilt(Shape {
+                        rows: rows.len(),
+                        columns: rows[0].cells.len(),
+                    })),
+                );
             } else if stand {
                 let mut first = rows_above(&lines, floor, i, &mut rows, runs);
                 let tracks = tracks_of(&rows);
@@ -625,11 +800,23 @@ fn detect_within(
                     floor = end;
                     continue;
                 }
+                // Decision #182: every clause stood, every header fallback was tried, and the
+                // record still could not carry the grid.
+                declined(
+                    &mut refusals,
+                    Some(Refusal::NotBuilt(Shape {
+                        rows: rows.len(),
+                        columns: rows.first().map_or(0, |r| r.cells.len()),
+                    })),
+                );
+            } else {
+                // Decision #182: a clause declined it, and this is the clause.
+                declined(&mut refusals, why);
             }
         }
         i += 1;
     }
-    Ok(tables)
+    Ok((tables, refusals))
 }
 
 /// The first of the lines above a table's first row that are rows of it (`-v11`), each put at the
@@ -1259,11 +1446,12 @@ pub(crate) fn detect_in_columns(
     bars: &[Rule],
     recognized: bool,
     alloc: &mut IdAllocator,
-) -> Result<Vec<DetectedTable>, EngineError> {
+) -> Result<(Vec<DetectedTable>, Vec<Refusal>), EngineError> {
     if !columns.iter().any(|column| prose(runs, column)) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     let mut tables = Vec::new();
+    let mut refusals = Vec::new();
     for column in columns {
         let inside: std::collections::BTreeSet<usize> = column.iter().copied().collect();
         let own: Vec<TrackRun<'_>> = runs
@@ -1274,9 +1462,11 @@ pub(crate) fn detect_in_columns(
                 ..*run
             })
             .collect();
-        tables.extend(detect(page, &own, rules, bars, recognized, alloc)?);
+        let (own_tables, own_refusals) = detect(page, &own, rules, bars, recognized, alloc)?;
+        tables.extend(own_tables);
+        refusals.extend(own_refusals);
     }
-    Ok(tables)
+    Ok((tables, refusals))
 }
 
 /// Whether the runs of `column` are prose: three lines or more, at least half of them
@@ -1961,6 +2151,10 @@ fn split_number_pair(
 /// `ordered` (`-v16`), one side of rows that stood as a table already. `rules` is the page's
 /// horizontal ink and `bars` its bars' edges, as [`detect`] takes them; `by_column` is false on the
 /// lines of labels and values refused as a chart's or a paragraph's (decision #173).
+///
+/// `None` is a table. A [`Refusal`] names the ONE clause that declined, which is what decision
+/// #182 added: the conditions and their order are exactly those this function tested when it
+/// returned a bool, each `return false` now returning the clause that made it.
 fn accepted(
     rows: &[Row],
     runs: &[TrackRun<'_>],
@@ -1969,16 +2163,21 @@ fn accepted(
     ordered: bool,
     recognized: bool,
     by_column: bool,
-) -> bool {
+) -> Option<Refusal> {
     let columns = rows[0].cells.len();
-    if rows.len() < MIN_ROWS
-        || (columns == 2 && rows.len() < MIN_ROWS_OF_TWO_COLUMNS)
-        || (rows.len() == MIN_ROWS
-            && rows
-                .iter()
-                .any(|r| r.cells.iter().any(|c| c.runs.is_empty())))
+    let shape = Shape {
+        rows: rows.len(),
+        columns,
+    };
+    if rows.len() < MIN_ROWS || (columns == 2 && rows.len() < MIN_ROWS_OF_TWO_COLUMNS) {
+        return Some(Refusal::RowsUnderTheFloor(shape));
+    }
+    if rows.len() == MIN_ROWS
+        && rows
+            .iter()
+            .any(|r| r.cells.iter().any(|c| c.runs.is_empty()))
     {
-        return false;
+        return Some(Refusal::EmptyCellInAPair(shape));
     }
     // Two columns, the first nothing but list labels or the second nothing but rising page
     // numbers, are a list or a table of contents set in two columns, not a table. A list's labels
@@ -1997,7 +2196,7 @@ fn accepted(
     };
     let first = column(0);
     if !first.is_empty() && first.iter().all(bullet) {
-        return false;
+        return Some(Refusal::BulletColumn(shape));
     }
     if columns == 2 {
         let labels = |texts: &[String]| !texts.is_empty() && texts.iter().all(|t| is_label(t));
@@ -2009,7 +2208,7 @@ fn accepted(
         if (labels(&column(0)) && !values)
             || (is_contents(&column(1)) && !is_form(rows, runs, recognized))
         {
-            return false;
+            return Some(Refusal::ListOrContents(shape));
         }
     }
     // `-v11`: titles drawn with dot leaders, then a column of numbers, are a table of contents at
@@ -2023,7 +2222,7 @@ fn accepted(
             .all(|t| ends_with_leaders(t) && t.chars().any(char::is_alphabetic))
         && column(columns - 1).iter().all(|t| is_number(t.trim()))
     {
-        return false;
+        return Some(Refusal::LeaderedContents(shape));
     }
     // The pitch's spread at most half its mean, in integers: 4·n·Σg² ≤ 5·(Σg)².
     let gaps: Vec<i128> = rows
@@ -2034,22 +2233,22 @@ fn accepted(
     let sum: i128 = gaps.iter().sum();
     let squares: i128 = gaps.iter().map(|g| g * g).sum();
     if sum <= 0 || 4 * n * squares > 5 * sum * sum {
-        return false;
+        return Some(Refusal::PitchUneven(shape));
     }
     // Every run of a row emitted before any run of the next: the rows, read in content order,
     // never go back up.
     // Columns of prose set on one baseline grid, written line by line across them, are no table in
     // any order (decision #127). One side of two tables that stood as one stays one.
     if !ordered && columns_of_prose(rows, runs) {
-        return false;
+        return Some(Refusal::ColumnsOfProse(shape));
     }
     // On a page of recognized text the order is the recognizer's (decision #125), and says nothing.
     if ordered || (!recognized && written_row_by_row(rows, 0..columns)) {
-        return true;
+        return None;
     }
     // But a recognized form's fields are a table in any order (decision #152).
     if is_form(rows, runs, recognized) {
-        return true;
+        return None;
     }
     // `-v16` (decision #173): and two columns stand in any order where every row's second cell is
     // a number, beside a first column that names its rows — a letter in one cell at least, every
@@ -2068,14 +2267,14 @@ fn accepted(
         && labels_and_values(rows, runs, recognized)
         && !chart_or_paragraph(rows, runs, rules, bars)
     {
-        return true;
+        return None;
     }
     // A grid of three rows and three columns or more with a column of numbers and no column of
     // running text needs no row order: the clause above tells prose from a table, and a table of
     // values exported cell by cell is written down its columns. **Unless its columns divide into
     // two groups each written row by row**: that is two flows side by side — a table beside a
     // column of text — whatever the text's letters say.
-    rows.len() >= MIN_ROWS_UNORDERED
+    let unordered = rows.len() >= MIN_ROWS_UNORDERED
         && columns >= MIN_COLUMNS_UNORDERED
         // On a page of recognized text no column of numbers is asked (decision #125): with no order to
         // read, a list of names and marks is a table, and prose is still refused as running text.
@@ -2086,7 +2285,8 @@ fn accepted(
                 written_row_by_row(rows, 0..k)
                     && written_row_by_row(rows, k..columns)
                     && !(k == 1 && label_column(rows, runs))
-            }))
+            }));
+    (!unordered).then_some(Refusal::NoRowOrder(shape))
 }
 
 /// Whether rows are two columns of labels and values as the two-column clause of [`accepted`] reads
@@ -2659,7 +2859,97 @@ mod tests {
     }
 
     fn tables(runs: &[TrackRun<'_>]) -> Vec<DetectedTable> {
-        detect(1, runs, &[], &[], false, &mut alloc()).expect("detects")
+        detect(1, runs, &[], &[], false, &mut alloc())
+            .expect("detects")
+            .0
+    }
+
+    /// The clauses that declined this page's candidates (decision #182).
+    fn refusals(runs: &[TrackRun<'_>]) -> Vec<Refusal> {
+        detect(1, runs, &[], &[], false, &mut alloc())
+            .expect("detects")
+            .1
+    }
+
+    /// **Three rows of two columns name the floor that refused them** (decision #182).
+    ///
+    /// Two tracks need four rows, because two columns of two or three rows are a label and its
+    /// value as often as a grid. The rule has refused this since `-v2`; what is new is that it
+    /// says so, and says which clause.
+    #[test]
+    fn two_columns_under_the_row_floor_declare_that_clause() {
+        let runs = vec![
+            run(100, 100, 40, "Region"),
+            run(240, 100, 30, "2023"),
+            run(100, 116, 40, "North"),
+            run(250, 116, 20, "7.5"),
+            run(100, 132, 40, "South"),
+            run(235, 132, 35, "18.25"),
+        ];
+        assert!(tables(&runs).is_empty(), "two columns of three rows");
+        let why = refusals(&runs);
+        assert_eq!(
+            why.first(),
+            Some(&Refusal::RowsUnderTheFloor(Shape {
+                rows: 3,
+                columns: 2
+            })),
+            "the clause that declined, with the candidate it declined: {why:?}"
+        );
+        assert_eq!(why[0].kind(), "rows under the floor");
+        // **A page declines as many candidates as the rule grew.** The rule opens one at every
+        // line, so the two rows under the first are a candidate of their own, refused by the
+        // clause that reads a pair. Both are declared, and the declaration counts them per page:
+        // these are attempts, not regions, and saying one would hide the other.
+        assert_eq!(
+            why,
+            vec![
+                Refusal::RowsUnderTheFloor(Shape {
+                    rows: 3,
+                    columns: 2
+                }),
+                Refusal::PairNotPlausible(Shape {
+                    rows: 2,
+                    columns: 2
+                })
+            ]
+        );
+    }
+
+    /// **Columns of prose name the prose clause, not the floor** (decision #182).
+    ///
+    /// The distinction is the whole value of the code: a reader fixing the row floor would do
+    /// nothing for this page, and a reader fixing prose detection nothing for the one above.
+    #[test]
+    fn columns_of_prose_declare_the_prose_clause() {
+        let runs = newsletter();
+        assert!(tables(&runs).is_empty(), "three columns of prose (#127)");
+        let why = refusals(&runs);
+        assert!(
+            why.iter().any(|r| matches!(r, Refusal::ColumnsOfProse(_))),
+            "prose must be named as prose: {why:?}"
+        );
+        assert!(
+            why.iter()
+                .all(|r| !matches!(r, Refusal::RowsUnderTheFloor(_))),
+            "and not as a row count, which is not what refused it: {why:?}"
+        );
+    }
+
+    /// **A single line of two cells implies no grid, and declares nothing** (decision #182).
+    ///
+    /// The other half of the disclosure, as it is for the other three rules: a code that fires on
+    /// every page with two words apart on a line carries no information. Two words on one line are
+    /// a candidate the rule grows and drops at once; the declaration starts at two rows.
+    #[test]
+    fn one_line_of_two_cells_declares_no_refusal() {
+        let runs = vec![run(100, 100, 40, "Region"), run(240, 100, 30, "2023")];
+        assert!(tables(&runs).is_empty());
+        assert!(
+            refusals(&runs).is_empty(),
+            "one line implied no grid: {:?}",
+            refusals(&runs)
+        );
     }
 
     fn texts(table: &DetectedTable) -> Vec<Vec<String>> {
@@ -4470,7 +4760,8 @@ mod tests {
             true,
             &mut alloc(),
         )
-        .expect("detects");
+        .expect("detects")
+        .0;
         assert!(found.is_empty(), "recognized text");
     }
 
@@ -4480,8 +4771,11 @@ mod tests {
     #[test]
     fn two_columns_with_ink_drawn_between_them_are_no_table() {
         let runs = written_down(LAYERS, RATES);
-        let with =
-            |rules: &[Rule]| detect(1, &runs, rules, &[], false, &mut alloc()).expect("detects");
+        let with = |rules: &[Rule]| {
+            detect(1, &runs, rules, &[], false, &mut alloc())
+                .expect("detects")
+                .0
+        };
         let rule = |y: i64, x0: i64, x1: i64| Rule {
             y: y * 100,
             x0: x0 * 100,
@@ -4517,7 +4811,7 @@ mod tests {
         assert_eq!(with(&[rule(149, 170, 280)]).len(), 1, "below the last row");
         // A bar's edges, a form's bar's among them, refuse as the page's ink does.
         let bars = detect(1, &runs, &[], &[rule(112, 170, 280)], false, &mut alloc());
-        assert!(bars.expect("detects").is_empty(), "a bar's edge");
+        assert!(bars.expect("detects").0.is_empty(), "a bar's edge");
     }
 
     /// **A bar chart's tail of bars shorter than an em is no table either** (decision #173, QA
@@ -4542,7 +4836,9 @@ mod tests {
             })
             .collect();
         let found = |runs: &[TrackRun<'_>], bars: &[Rule]| {
-            detect(1, runs, &[], bars, false, &mut alloc()).expect("detects")
+            detect(1, runs, &[], bars, false, &mut alloc())
+                .expect("detects")
+                .0
         };
         assert_eq!(found(&down, &[]).len(), 1, "the premise: no bars, a table");
         let tail: Vec<TrackRun<'_>> = (2..6).map(label).chain((2..6).map(value)).collect();
@@ -4740,7 +5036,8 @@ mod tests {
             "the premise: read across, no table"
         );
         let found = detect_in_columns(1, &runs, &[left, right], &[], &[], false, &mut alloc())
-            .expect("detects");
+            .expect("detects")
+            .0;
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].rows, found[0].columns), (4, 3));
         assert_eq!(texts(&found[0])[2], ["South", "18.25", "9.1"]);
@@ -4762,7 +5059,9 @@ mod tests {
         let right: Vec<usize> = (8..runs.len()).collect();
         let columns = [left, right];
         let bars = |bars: &[Rule]| {
-            detect_in_columns(1, &runs, &columns, &[], bars, false, &mut alloc()).expect("detects")
+            detect_in_columns(1, &runs, &columns, &[], bars, false, &mut alloc())
+                .expect("detects")
+                .0
         };
         assert_eq!(bars(&[]).len(), 1, "the premise: nothing drawn, a table");
         let bar = Rule {
@@ -4789,7 +5088,8 @@ mod tests {
             .filter(|&i| runs[i].x != 30000)
             .collect();
         let found = detect_in_columns(1, &runs, &[labels, values], &[], &[], false, &mut alloc())
-            .expect("detects");
+            .expect("detects")
+            .0;
         assert!(found.is_empty());
     }
 
@@ -5130,7 +5430,9 @@ mod tests {
     }
 
     fn drawn(runs: &[TrackRun<'_>], rules: &[Rule]) -> Vec<DetectedTable> {
-        detect(1, runs, rules, &[], false, &mut alloc()).expect("detects")
+        detect(1, runs, rules, &[], false, &mut alloc())
+            .expect("detects")
+            .0
     }
 
     /// **Two tables drawn side by side are two tables, though they stood as one** (`-v16`, decision
@@ -6042,6 +6344,7 @@ mod tests {
         );
         assert!(detect(1, &runs, &[], &[], true, &mut alloc())
             .expect("detects")
+            .0
             .is_empty());
         let mut beside = newsletter();
         for (r, figure) in beside
@@ -6059,6 +6362,7 @@ mod tests {
         );
         assert!(detect(1, &beside, &[], &[], true, &mut alloc())
             .expect("detects")
+            .0
             .is_empty());
     }
 
@@ -6230,8 +6534,9 @@ mod tests {
     /// a first label with no value, or a line with no colon, stands above the table.
     #[test]
     fn a_recognized_form_of_labels_and_values_is_a_table() {
-        let found =
-            detect(1, &recognized_form(&FORM), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&FORM), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].rows, found[0].columns), (5, 2));
         assert_eq!(texts(&found[0])[3], ["Ship To:", "Harbour Depot (4)"]);
@@ -6241,34 +6546,40 @@ mod tests {
             (&["Quantity:"], &["30"]),
             (&["Total:"], &["40"]),
         ];
-        let found =
-            detect(1, &recognized_form(&numbers), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&numbers), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert_eq!(found.len(), 1, "values rising like page numbers");
         assert_eq!((found[0].rows, found[0].columns), (4, 2));
 
         let mut bare = FORM;
         bare[2].0 = &["Account"];
-        let found =
-            detect(1, &recognized_form(&bare), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&bare), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert!(found.is_empty(), "a label without its colon");
         let mut empty = FORM;
         empty[2].1 = &[];
-        let found =
-            detect(1, &recognized_form(&empty), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&empty), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert!(found.is_empty(), "a row without its value");
         let mut mid = FORM;
         mid[1].0 = &["Re: ", "Order:"];
-        let found =
-            detect(1, &recognized_form(&mid), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&mid), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert!(found.is_empty(), "a colon inside a label");
         mid[1].0 = &["Re: ", "Order"];
-        let found =
-            detect(1, &recognized_form(&mid), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&mid), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert!(found.is_empty(), "a label whose one colon does not end it");
         let mut first = FORM;
         first[0].1 = &[];
-        let found =
-            detect(1, &recognized_form(&first), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&first), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert_eq!(
             found.len(),
             1,
@@ -6289,7 +6600,9 @@ mod tests {
         {
             three.push(run(380, 100 + 16 * r as i64, 6 * note.len() as i64, note));
         }
-        let found = detect(1, &three, &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &three, &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert!(found.is_empty(), "three columns, one of running text");
         // A blank form's two columns of labels; labels beside a column of prose; a transcript's
         // speakers, named again (review).
@@ -6318,8 +6631,9 @@ mod tests {
         // are rows as they stood.
         let mut above = vec![(&["Supplier"][..], &["Harbour ", "Co"][..])];
         above.extend(FORM);
-        let found =
-            detect(1, &recognized_form(&above), &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &recognized_form(&above), &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].rows, found[0].columns), (5, 2));
         assert_eq!(texts(&found[0])[0], ["Order No:", "AB-1042"]);
@@ -6328,8 +6642,9 @@ mod tests {
             (&prose, "labels beside running text"),
             (&transcript, "a label named again"),
         ] {
-            let found =
-                detect(1, &recognized_form(fields), &[], &[], true, &mut alloc()).expect("detects");
+            let found = detect(1, &recognized_form(fields), &[], &[], true, &mut alloc())
+                .expect("detects")
+                .0;
             assert!(found.is_empty(), "{why}");
         }
         assert!(
@@ -6365,7 +6680,9 @@ mod tests {
                     })
             })
             .collect();
-        let found = detect(1, &runs, &[], &[], true, &mut alloc()).expect("detects");
+        let found = detect(1, &runs, &[], &[], true, &mut alloc())
+            .expect("detects")
+            .0;
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].rows, found[0].columns), (4, 4));
     }

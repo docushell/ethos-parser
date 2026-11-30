@@ -1866,3 +1866,56 @@ heading is a body row, `<td>` in HTML, where `main` read the sections as tables 
 flagged that row in each and wrote it `<th>` where it sat under a column group's head (four of the
 six on `insurance_filing_tables/51abb0b9601cd8df_p4`, one of 13 ParseBench-2 pages); ParseBench's
 table metric does not tell `<th>` from `<td>`, so no score moves.
+
+## 45. The refusals this rule declares (2026-12-01, decision #182)
+
+**What was missing.** The three other table rules have declared their refusals since the slices
+that shipped them — `unruled-table-candidate-refused` (v1-S2), `ruled-table-candidate-refused`
+(v1-S7b), `stroke-ruled-table-candidate-refused` (v1-S8) — and this rule, which finds most of the
+tables this engine emits, declined in silence. A page where lines shared tracks and a clause of
+§2's rule rejected them read exactly like a page whose text implied no grid at all.
+
+**Measured, and that is why it moved** (`docs/measurements/table-refusals/A6-2026-12-01.md`): over
+opendataloader-bench, ParseBench v1's `table` dimension and ParseBench-2's five table subsets,
+**189 documents hold a table in ground truth, emit none, and declare a refusal from
+`unruled-align-v1` or `ruled-rects-v14`** — a reason from a rule that was not the one that would
+have had to fire — and on **187 of them this rule ran and said nothing**. Only 2 of the 324
+documents that emit no table are tagged, so the caller's `no_author_structure` gate is not what
+refuses them.
+
+**The change**, folded into `-v16`, which no release carries:
+
+- **`tracks-table-candidate-refused`**, document-scoped, present only where a candidate was grown
+  and declined, and **naming the clause**: rows under the floor (§6's two-column floor), a pair of
+  rows the page does not make plausible, an empty cell in a pair, a list's bullets (§12), a list or
+  a table of contents in two columns (§6, §18), titles led to their page numbers (§18), rows not at
+  one pitch, columns of prose (§41), no row order the page states (§7), and `a grid the record
+  cannot carry` for a candidate that stood and whose `build` returned `None` — the last silent drop
+  in the rule. The 189 split into six causes needing six different fixes, so a single
+  undifferentiated "tracks declined" would leave a reader as blind as the silence did.
+- **`accepted` returns `Option<Refusal>` where it returned `bool`**, condition for condition in the
+  same order. Nothing about what stands or falls moves, and nothing is grouped that the rule tests
+  apart.
+- **Grouped by clause, and per page by clause**, as `ruled_candidate_refused` groups: this rule
+  grows a candidate wherever two lines share tracks, so one page can decline several, and the
+  detail carries the count and the largest candidate per page — `page 1 (4 candidate(s), the
+  largest 7x2)` — rather than a copy of the explanation per candidate. They are attempts, not
+  regions, and the detail says `candidate(s)` so they are not read as distinct grids.
+- **A candidate of one row is not declared.** A single line with two cells apart on it implied no
+  grid, and a code that fired on every page with two words on a line would carry no information —
+  the mistake the blanket `unruled-tables-not-detected` made before v1-S2 retired it.
+- **Not a confidence score** (`docs/01-CONTRACT.md` §9), as for the other three: the clause that
+  declined and the candidate's size, never how close the lines came.
+
+**A declaration and nothing else.** Pre and post builds over every corpus with a table ground truth
+and over the private sets: the artifact is byte-identical apart from `assurance.limitations` and the
+digests that hash it, the `markdown`, `html` and `ground` projections are byte-identical field for
+field with that digest aside, `profile_sha256` does not move, and no rule id moves — a declaration
+is not a rule. The declaration is small: at most 3.7 KB, 0.08% of the artifact, on a 30-page
+document.
+
+**What it does not close.** On 4 of opendataloader-bench's 11 refusal-shaped zeros the rule still
+declares nothing, because it grew **no** candidate of two rows there: the lines never shared tracks
+at all. That is a different fault from a declined candidate — it lives in how a line splits into
+cells, not in a clause of `accepted` — and naming it would need a declaration of what the rule
+considered, which is not what a refusal code says.

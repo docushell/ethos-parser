@@ -9,6 +9,12 @@ This folder holds six studies, labelled in the order they ran: T1 is §1 to §4 
 T1b (§4b), and §4c to §4g are T2 to T6, each named in its heading. The 0.55.0 CHANGELOG cites
 them by these labels.
 
+**Superseded in its conclusion, 2026-12-01.** This asked the question of `unruled-align-v1` alone, on
+one corpus, and ended in a method failure. [`A6-2026-12-01.md`](A6-2026-12-01.md) asks it of all four table
+rules over three corpora and answers it: where the loss sits by cause, which candidate change can and cannot
+touch a table that already scores, and the measured ceiling of each. What stands here is its record of what
+was tried and why it failed, which that study does not repeat.
+
 **This document ends in a method failure, not a threshold.** The measurement ran, the numbers are
 real, and they cannot answer the question that was asked. §4 says what would.
 

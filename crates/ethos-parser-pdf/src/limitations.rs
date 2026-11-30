@@ -486,6 +486,66 @@ pub fn stroke_ruled_candidate_refused(
     )
 }
 
+/// Candidates the **tracks** rule grew from the whitespace across a page's lines and refused
+/// (decision #182).
+///
+/// The fourth companion, and the one that was missing while it mattered most: the census for
+/// decision #182 found 189 documents over three corpora that hold a table in ground truth, emit
+/// none, and declare a refusal from `unruled-align-v1` or `ruled-rects-v14` — a reason from a rule
+/// that was not the one that would have had to fire. On 187 of them this rule ran and declined in
+/// silence, so the artifact named the wrong near miss and the right one not at all.
+///
+/// **Grouped by clause, and per page by clause**, for the reason the ruled builder gives: this
+/// rule grows a candidate wherever two lines share tracks, so a page can refuse several, and a
+/// per-candidate copy of a three-line explanation would put more prose about refusals in the
+/// artifact than there is text on the page. The count and the widest candidate are kept per page,
+/// so nothing is hidden — only the reasoning is said once.
+pub fn tracks_candidate_refused(refusals: &[(u32, crate::tracks::Refusal)]) -> Limitation {
+    let mut detail = format!(
+        "On some pages the whitespace across the document's own lines grew a candidate grid and \
+         the tracks rule REFUSED it, so no table was emitted there. This is the difference \
+         between `no grid was implied here` and `a grid was implied and one clause of the rule \
+         declined it`, and only the second one is reported below — a candidate of a single line \
+         is neither. Nothing was repaired, relaxed or partially emitted: a candidate either \
+         satisfies every clause of `{}` or it produces no table. The clause that declined is \
+         named, because which precondition failed is the whole of what this says.",
+        ethos_parser_core::TABLE_DETECTION_TRACKS_V16
+    );
+    // kind -> (explanation, page -> (candidates, the widest shape))
+    type PerPage = std::collections::BTreeMap<u32, (usize, crate::tracks::Shape)>;
+    let mut kinds: std::collections::BTreeMap<&'static str, (String, PerPage)> =
+        std::collections::BTreeMap::new();
+    for (page, r) in refusals {
+        let e = kinds
+            .entry(r.kind())
+            .or_insert_with(|| (r.explanation().to_string(), PerPage::new()));
+        let slot = e.1.entry(*page).or_insert((0, r.shape()));
+        slot.0 += 1;
+        let widest = slot.1;
+        let shape = r.shape();
+        if (shape.rows, shape.columns) > (widest.rows, widest.columns) {
+            slot.1 = shape;
+        }
+    }
+    for (kind, (explanation, pages)) in kinds {
+        let listed: Vec<String> = pages
+            .iter()
+            .map(|(page, (count, widest))| {
+                format!("page {page} ({count} candidate(s), the largest {widest})")
+            })
+            .collect();
+        detail.push_str(&format!(
+            "\n\n  {kind}: {explanation}\n  Refused on {} page(s): {}",
+            listed.len(),
+            listed.join(", ")
+        ));
+    }
+    Limitation::document(
+        ethos_parser_core::codes::TRACKS_TABLE_CANDIDATE_REFUSED,
+        detail,
+    )
+}
+
 /// The document-scoped limitation for a file that carries no tagged-structure tree.
 ///
 /// **The honest answer for an untagged document**, and the reason

@@ -256,6 +256,63 @@ projection is not emitted. That contradiction is **older than this change and wa
 stamping the PDF profile is what made the pair read as consistent — and resolving it would move
 every office representation's bytes, so it is a decision rather than a defect fix.
 
+### The tracks rule declares the candidates it refuses, and names the clause (decision #182)
+
+**`tracks-table-candidate-refused`, the fourth refusal code of the set.** The other three table
+rules have declared their refusals since the slices that shipped them; `whitespace-tracks-v16` —
+which finds most of the tables this engine emits — declined in silence, so a page where the text's
+own lines shared tracks and a clause of the rule rejected them read exactly like a page whose text
+implied no grid at all.
+
+**The census that asked for it** is `docs/measurements/table-refusals/A6-2026-12-01.md`: over
+`opendataloader-bench`, ParseBench v1's `table` dimension and ParseBench-2's five table subsets,
+189 documents hold a table in ground truth, emit none, and declare a refusal from
+`unruled-align-v1` or `ruled-rects-v14` — a reason from a rule that was not the one that would have
+had to fire — and on 187 of them this rule ran and said nothing.
+
+- **The clause, not merely the fact.** `tracks::Refusal` carries one variant per clause of
+  `accepted`: rows under the floor, a pair of rows the page does not make plausible, an empty cell
+  in a pair, a list's bullets, a list or a table of contents in two columns, titles led to their
+  page numbers, rows not at one pitch, columns of prose, no row order the page states — and
+  `a grid the record cannot carry` for a candidate that stood and whose `build` returned `None`,
+  which was the last silent drop in the rule. The 189 split into six causes needing six different
+  fixes, so one undifferentiated "tracks declined" would have left the next reader as blind as the
+  silence did.
+- **`accepted` returns `Option<Refusal>` where it returned `bool`**, condition for condition in the
+  same order, so what stands and what falls does not move. The three conditions its first branch
+  tested together are now three branches, which is what lets the first two be told apart.
+- **Grouped by clause, and per page by clause**, as the ruled builder groups: this rule grows a
+  candidate wherever two lines share tracks, so a page can decline several, and the detail carries
+  the count and the largest candidate per page — `page 1 (4 candidate(s), the largest 7x2)` —
+  rather than one copy of the explanation per candidate. They are attempts, not regions, and the
+  detail says so.
+- **A candidate of one row is not declared.** A single line with two cells apart on it implied no
+  grid; a code that fired on every page with two words on a line would carry no information, which
+  is what was wrong with the blanket `unruled-tables-not-detected` that v1-S2 retired.
+- **Not a confidence score** (`docs/01-CONTRACT.md` §9), as for the other three: the clause that
+  declined and the candidate's size, never a grade of how close the lines came.
+
+**A declaration and nothing else, measured.** Pre and post builds of this tree were run over every
+document of every corpus that carries a table ground truth and over the private sets. The artifact
+is byte-identical apart from `assurance.limitations` and the two digests that hash it —
+`representation_c14n_sha256` on the artifact and `representation_sha256` on the `markdown` and
+`html` artifacts that name the record they projected — and the `markdown`, `html` and `ground`
+projections are byte-identical field for field with that digest set aside. `ground` is identical
+outright: it carries no such digest. Every other limitation is identical in content and in order,
+and `profile_sha256` does not move, because a declaration is not a rule and no rule id moved. No
+score can move: every harness here scores the artifact's `markdown` string, and ParseBench's
+adapter excludes `representation_sha256` from its ledger key by name.
+
+**What it does not do.** It buys no score. The census ranks the prize elsewhere — recovering a grid
+where the rules refused is worth TEDS 0.6666 → 0.8445 on `opendataloader-bench` with 26 fields up
+and none down, +4.57 of ParseBench v1's table dimension and +8.13 of ParseBench-2's, and it is the
+only candidate that cannot touch a document whose table already scores — and that change has no
+implementation: three recorded prototypes each measured 0 of 11, and the blocker was that the rule
+which would have to fire explained nothing. This is that blocker's fix. The measurement also
+refuses one candidate outright: narrowing the chart rules gains every field on
+`opendataloader-bench` and takes ParseBench v1's chart dimension from 17.2993 to 1.8144 and
+ParseBench-2's from 17.9416 to 1.2076, because the chart dimension is those tables.
+
 ### Bytes appended past `%%EOF` no longer hide a document from the reader (decision #177)
 
 PDF 32000-1 §7.5.5 makes `%%EOF` the last line of a file, so bytes after it are not part of the

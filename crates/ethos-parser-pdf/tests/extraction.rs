@@ -3619,6 +3619,87 @@ fn a_page_with_no_candidate_declares_no_refusal() {
             .any(|l| l.code == ethos_parser_core::codes::UNRULED_TABLE_CANDIDATE_REFUSED),
         "nothing was refused here, so nothing may say it was"
     );
+    assert!(
+        !a.assurance
+            .limitations
+            .iter()
+            .any(|l| l.code == ethos_parser_core::codes::TRACKS_TABLE_CANDIDATE_REFUSED),
+        "the tracks rule grew no candidate here either, so it may not say it refused one"
+    );
+}
+
+/// **The tracks rule names the clause that declined a candidate** (decision #182).
+///
+/// Two columns of prose are the shape this rule must refuse and the shape it refused in silence:
+/// its lines share tracks, so a candidate grows, and a clause of the rule then rejects it. Before
+/// this code a reader of the artifact saw `tables: []` and a refusal from `unruled-align-v1`,
+/// which is a reason from a rule that was not the one that declined — on the three corpora
+/// measured for decision #182, 189 documents that hold a table and emit none declared exactly
+/// that, and on 187 of them this rule ran and said nothing.
+///
+/// **The clause, not merely the fact.** A single undifferentiated "tracks declined" would leave
+/// the next reader as blind as silence did: what a fix needs to know is which precondition
+/// rejected which shape, which is what the detail carries per page.
+#[test]
+fn a_refused_tracks_candidate_names_its_clause() {
+    let a = extract_ok(engine_fx("two-column-14-lines"));
+
+    for page in &a.pages {
+        assert!(
+            page.tables.is_empty(),
+            "two columns of prose are not a table: {:?}",
+            page.tables
+        );
+    }
+
+    let refused = a
+        .assurance
+        .limitations
+        .iter()
+        .find(|l| l.code == ethos_parser_core::codes::TRACKS_TABLE_CANDIDATE_REFUSED)
+        .expect("a candidate the tracks rule refused must be declared, not silently dropped");
+
+    assert_eq!(refused.scope, ethos_parser_core::LimitationScope::Document);
+    assert!(
+        refused.detail.contains("page 1"),
+        "the declaration must say WHERE: {}",
+        refused.detail
+    );
+    assert!(
+        refused
+            .detail
+            .contains(ethos_parser_core::TABLE_DETECTION_TRACKS_V16),
+        "the declaration must name the rule whose clause declined: {}",
+        refused.detail
+    );
+    // The clause is the information. One of the rule's own named clauses must appear.
+    let clauses = [
+        "rows under the floor",
+        "a pair of rows",
+        "an empty cell",
+        "a list's bullets",
+        "a list or a table of contents",
+        "titles led to their page numbers",
+        "rows not at one pitch",
+        "columns of prose",
+        "no row order the page states",
+        "a grid the record cannot carry",
+    ];
+    assert!(
+        clauses.iter().any(|c| refused.detail.contains(c)),
+        "the declaration must name the CLAUSE that declined, not merely that something did: {}",
+        refused.detail
+    );
+
+    // Typed vocabulary, never a score (`docs/01-CONTRACT.md` §9), exactly as the other three.
+    let lower = refused.detail.to_ascii_lowercase();
+    for scored in ["confidence", "probability", "score of", "likelihood"] {
+        assert!(
+            !lower.contains(scored),
+            "`{scored}` in a refusal detail: {}",
+            refused.detail
+        );
+    }
 }
 
 /// **The 1040 does not acquire a fabricated lattice from alignment.**

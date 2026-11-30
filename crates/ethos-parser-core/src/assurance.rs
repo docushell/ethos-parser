@@ -238,6 +238,23 @@ pub mod codes {
     /// **Not a confidence score**, exactly as for the other two: it names the precondition that
     /// failed and never grades how close the ruling lines came.
     pub const STROKE_RULED_TABLE_CANDIDATE_REFUSED: &str = "stroke-ruled-table-candidate-refused";
+    /// The **tracks** rule grew a candidate from the whitespace across a page's lines and refused
+    /// it (decision #182).
+    ///
+    /// The fourth of the set, and the one whose absence cost the most. The other three have
+    /// declared their refusals since the slices that shipped them; `whitespace-tracks-v16` —
+    /// which finds most of the tables this engine emits — declined in total silence, so a page
+    /// where lines shared tracks and a clause of the rule rejected them was indistinguishable
+    /// from a page whose text implied no grid at all. Measured over three corpora before this
+    /// code existed: **189 documents hold a table in ground truth, emit none, and declare a
+    /// refusal from `unruled-align-v1` or `ruled-rects-v14` instead** — a reason from a rule that
+    /// was not the one that would have had to fire. On 187 of them this rule ran and said
+    /// nothing. That is why the reason it carries is per clause and not a single sentence: the
+    /// clause is the whole information.
+    ///
+    /// **Not a confidence score**, exactly as for the other three: it names the clause that
+    /// declined and never grades how close the lines came.
+    pub const TRACKS_TABLE_CANDIDATE_REFUSED: &str = "tracks-table-candidate-refused";
     /// [`crate::Capabilities::measured_ink_boxes`] is false: geometry is typed-absent throughout.
     pub const MEASURED_INK_BOXES_NOT_EMITTED: &str = "measured-ink-boxes-not-emitted";
     /// [`crate::Capabilities::multi_column_reading_order`] is false: order is single-column.

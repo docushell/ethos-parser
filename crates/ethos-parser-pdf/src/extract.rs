@@ -854,6 +854,8 @@ struct PageYield {
     ruled_refusals: Vec<(u32, crate::tables::RuledRefusal)>,
     stroke_refusals: Vec<(u32, crate::stroke_ruled::Refusal)>,
     unruled_refusals: Vec<(u32, crate::unruled::Refusal)>,
+    /// Candidates the tracks rule grew on this page and declined (decision #182).
+    tracks_refusals: Vec<(u32, crate::tracks::Refusal)>,
     encoding_dropped_runs: u32,
     encoding_detail: String,
     /// Runs holding a code their font's declared map left unmapped and the font stated (#43).
@@ -936,6 +938,9 @@ fn extract_page(
     let mut unruled_refusals: Vec<(u32, crate::unruled::Refusal)> = Vec::new();
     let mut ruled_refusals: Vec<(u32, crate::tables::RuledRefusal)> = Vec::new();
     let mut stroke_refusals: Vec<(u32, crate::stroke_ruled::Refusal)> = Vec::new();
+    // Decision #182: this rule grows a candidate wherever two lines share tracks, so a page can
+    // decline several, each with the clause that declined it.
+    let mut tracks_refusals: Vec<(u32, crate::tracks::Refusal)> = Vec::new();
     let mut mcids_unbound: u32 = 0;
     let mut unclaimed_tree_items: u32 = 0;
     let mut computed_bound: u32 = 0;
@@ -1611,14 +1616,17 @@ fn extract_page(
                     })
                 })
                 .collect();
-            for table in crate::tracks::detect(
+            let (found, refused) = crate::tracks::detect(
                 page_number,
                 &track_runs,
                 &ink,
                 &bar_edges,
                 recognized,
                 &mut alloc,
-            )? {
+            )?;
+            // Decision #182: the clause that declined each candidate, page by page.
+            tracks_refusals.extend(refused.into_iter().map(|r| (page_number, r)));
+            for table in found {
                 if !tables.iter().any(|t| t.rect.overlaps(table.rect)) {
                     tables.push(table);
                 }
@@ -1656,7 +1664,7 @@ fn extract_page(
                         ..*run
                     })
                     .collect();
-                for table in crate::tracks::detect_in_columns(
+                let (found, refused) = crate::tracks::detect_in_columns(
                     page_number,
                     &unheld,
                     &columns,
@@ -1664,7 +1672,9 @@ fn extract_page(
                     &bar_edges,
                     recognized,
                     &mut alloc,
-                )? {
+                )?;
+                tracks_refusals.extend(refused.into_iter().map(|r| (page_number, r)));
+                for table in found {
                     if !tables.iter().any(|t| t.rect.overlaps(table.rect)) {
                         tables.push(table);
                     }
@@ -2666,6 +2676,7 @@ fn extract_page(
         ruled_refusals,
         stroke_refusals,
         unruled_refusals,
+        tracks_refusals,
         encoding_dropped_runs,
         encoding_detail,
         font_read_runs,
@@ -3031,6 +3042,11 @@ fn extract_counted(
     // coherence precondition a live path — under `-v1` a background panel satisfied coverage for
     // every face at once, so the check almost never fired.
     let mut ruled_refusals: Vec<(u32, crate::tables::RuledRefusal)> = Vec::new();
+    // Decision #182. And for the tracks rule, which declined in silence until that decision: the
+    // census it came from found 189 documents holding a table, emitting none, and declaring a
+    // refusal from one of the rules above instead — a reason from a rule that was not the one that
+    // would have had to fire.
+    let mut tracks_refusals: Vec<(u32, crate::tracks::Refusal)> = Vec::new();
     // v1-S8. The same again, for the stroke-ruled rule. It is a live path on ordinary documents —
     // any page whose rules happen to end at common x positions builds a band and most of them are
     // refused — so without this a page where the ink implied a grid the author never divided reads
@@ -3457,6 +3473,7 @@ fn extract_counted(
         ruled_refusals.extend(y.ruled_refusals);
         stroke_refusals.extend(y.stroke_refusals);
         unruled_refusals.extend(y.unruled_refusals);
+        tracks_refusals.extend(y.tracks_refusals);
         if y.encoding_dropped_runs > 0 {
             if encoding_dropped_runs == 0 {
                 encoding_detail = y.encoding_detail;
@@ -3541,6 +3558,10 @@ fn extract_counted(
     }
     if !unruled_refusals.is_empty() {
         limitations.push(lim::unruled_candidate_refused(&unruled_refusals));
+    }
+    // Decision #182: and the fourth rule, which declined in silence until this code existed.
+    if !tracks_refusals.is_empty() {
+        limitations.push(lim::tracks_candidate_refused(&tracks_refusals));
     }
 
     // v1-S3. Four facts about the structure tree, each declared only where it is true. A
