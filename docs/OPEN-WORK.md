@@ -251,6 +251,7 @@ boxes, which doc 22 refused.
 | A `LZWDecode` or `ASCII85Decode` content stream corrupt part way decodes in part and is accepted: `lopdf`'s decoders for both return their partial output as a success, and the reader's check covers `FlateDecode`, wherever it sits in the chain. No page of any corpus here carries either filter | `extract.rs::page_operations` |
 | Five gate documents cite one `(page, mcid)` pair from two structure elements; the reader keeps the last binding it walked | `measurements/auto-tagging/README.md` §1 |
 | `docs/measurements/block-subdivision/structelem.py` drops every `/P` whose `/K` holds more than a bare integer (a paragraph with a link), so `probe3b.py`'s population is 314 of 407 paragraphs | `measurements/auto-tagging/README.md` §1 |
+| `page_heading_lines` keys a line by its `origin_y`, so on a page set in columns a heading is one line with the prose beside it: the line is neither all bold nor a label, and no heading clause reads it — `01030000000189`'s one heading scores MHS 0.0000 where the same style on `01030000000188` scores 0.9684. Repaired and measured (MHS 0.7146 -> 0.7320, 6 fewer false headings, every made-up probe byte-identical), **not landed**: the repair moves 3 of 107 documents down, which the standing zero-tolerance per-document bar refuses — and the same bar refuses the ground truth's own headings, 17 up and 2 down | [`measurements/headings/README.md`](measurements/headings/README.md), appendix 2026-11-27 |
 
 ## 7. Documents that say something no longer true
 

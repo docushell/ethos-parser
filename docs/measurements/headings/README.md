@@ -796,3 +796,52 @@ The caption test now reads Roman numerals (one letter only as `I`, `V` or `X`, n
 word to a run. opendataloader-bench reads exactly as above (0.8288, and 0.8351 with `--unstyled`);
 the made-up probes are the same ten.
 
+---
+
+## Appendix, 2026-11-27 — a line is keyed by its `origin_y`, and on a page set in columns that is wrong
+
+Measured while censusing why opendataloader-bench's MHS (0.7146) trails the mix DocuShell runs in
+production (0.7628). **Recorded here and deliberately not landed**; see the end of this appendix.
+
+`page_heading_lines`' own documentation says a line is `markdown.rs`'s `LineKey`, which is asked of
+the *next* node in reading order. It keyed a `BTreeMap` instead, so **every run a page drew at one
+`origin_y` was one line**, whatever column it sat in. On a page set in two columns a heading is
+therefore one line with the prose beside it: the line is not all bold, it runs to about twice a
+column's width, and neither the bold clause nor `type-size-v8`'s label tier can read it. **17 of
+the 19 documents whose heading is written as a bold line carry no `region` at all**, so the
+grouping had nothing to separate the columns by.
+
+The asymmetry this explains, which looked inexplicable from the scores alone: `01030000000189`'s
+one heading, `4.3.2 Alignment Tuning`, scores **MHS 0.0000**, while **the same style on
+`01030000000188` scores 0.9684**. Instrumenting `Levels::of` settles it — on 189 not one candidate
+line reports `all_bold`, and candidate lines run to 100 characters on a page whose columns hold
+about 45; on 188 three such lines exist. The difference between the two documents is column
+alignment and nothing else.
+
+**Repaired and measured on a branch** (`extract.rs`'s group-by replaced by a sequential walk over
+reading order), beside two other heading changes — a caption ranking nowhere, and a two-character
+floor on the size clause with a one-digit exception for a ground truth that opens `# 2`:
+
+| | MHS | NID | TEDS | overall | false headings |
+| --- | ---: | ---: | ---: | ---: | --- |
+| before | 0.714550 | 0.898657 | 0.666615 | 0.837259 | 40 on 20 documents |
+| after | **0.731960** | 0.898703 | 0.666615 | 0.840460 | **34 on 14 documents** |
+
+189 goes 0.0000 -> 0.9684 and 146 goes 0.0000 -> 0.2450. All twenty of the review's made-up probes
+produce Markdown **byte-identical** to the build before the change, so the ten that misfire are the
+same ten and no eleventh joined them. TEDS is identical at every step.
+
+**Why it is not landed.** Three of the 107 documents score lower after it — `01030000000036`
+0.4350 -> 0.0000 (its only ranked line *was* its caption, and its real heading is a bold line set
+below the body em, which no clause reads), `01030000000007` 0.5121 -> 0.4348 (a false `# T` is
+correctly removed and the metric preferred it), and `01030000000185` 0.3988 -> 0.3221. The owner's
+standing bar for this work is that no document may fall on any dimension, and they confirmed it
+after being shown the measurement below.
+
+**That bar excludes the ground truth itself**, which is the useful part of this appendix. Patching
+the prediction to write *exactly* the 25 headings the ground truth names and nothing else gives
+**MHS 17 up and 2 down** (036 0.4350 -> 0.3841, 163 0.3906 -> 0.3706) and NID 18 up, 1 down. Two
+properties of the metrics cause it: MHS scores a document that writes no `#` line as 0, and a tree
+edit distance is not monotone in the number of correct headings; NID counts a `#` marker and the
+block break around it as text. So on this corpus no heading change can both raise the mean and
+leave every document where it was — not even a perfect one.

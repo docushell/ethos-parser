@@ -372,7 +372,7 @@
       "html": "<p>Hello Ethos</p>\n",
       "html_rule": "html-blocks-v14",
       "parser_version": "0.66.0",
-      "profile_sha256": "sha256:98b53e6bb334d00b264e3e3deba45e3c8968d0354e6165ff0af7dc155edaa010",
+      "profile_sha256": "sha256:9cb3312486d57e1941b88caa31024447248b0378289a346529f2172629431267",
       "representation_sha256": "sha256:691e381e54f0bb418c382c212372cdffad608ddbcb89ce7ffc90d7c3381acbb6",
       "schema_version": "1.0.0",
       "source_sha256": "sha256:f2f6ab91c696a4dffd96512456184451634fda22e19face9f636f3b69c6286f3"

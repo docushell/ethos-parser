@@ -387,3 +387,70 @@ modal leading, and the band is declined when that mode holds under a quarter of 
 statistic of the page's lines. On this corpus 8 of the 178 undivided pages sit one added line from
 that guard flipping, and 6 more have a runner-up gap within one count of the mode, where one added
 line can move the leading itself.
+
+## Amendment, 2026-11-30 — the scatter clause was widened, measured over every corpus, and reverted
+
+§3's ordering cost was traced again at `gutter-columns-v5` (population 0.0587, ordering 0.0362,
+whitespace 0.0064 — the whitespace share having fallen from the 0.0212 recorded above). The
+39 documents the downward sweep never reaches hold 0.0188 of the ordering cost, and **27 of them are
+declined by one clause**: `blocks::modal_leading` returns no leading unless the modal binned gap
+holds a quarter of the band's gaps, and a band with no leading has no slabs, so `arrange_page`
+leaves the page in content-stream order. A page carrying a figure, a caption and two headings has
+few gaps and several are not its leading, so a text flow was declined as a scatter.
+
+Widening the share to a sixth was measured first by **patching the predictions** — asserting the
+permutation the rule would produce and rescoring with the harness's own evaluators — at NID
++0.0023, MHS +0.0016, **8 documents up and none down**, and no single-sweep page touched. On that
+evidence it was built (decision #176, `gutter-columns-v6`), and the targeted suite and the four
+cross-crate guards passed, 2,105 tests.
+
+**Then it was measured as a binary, and it does not hold.** Aggregates rose on every scored corpus
+— opendataloader-bench 0.8373 → 0.8384, ParseBench v1 52.3329 → 52.3381, `--ocr` 55.7693 →
+55.7745, ParseBench-2 56.07 → 56.10, `--ocr` 59.00 → 59.03 — while **81 pages, documents and
+fields fell** across five corpora:
+
+| corpus | falls | the dimension that fell |
+| --- | ---: | --- |
+| ParseBench-2, both lanes | 34 | `layout` 67.25 → 67.20 and 66.76 → 66.71 |
+| ParseBench v1, both lanes | 29 | `chart` 17.2993 → 17.2641, `layout` 59.9992 → 59.9739 |
+| private real resumes | 12 | five job fields and skill precision, all from one document |
+| opendataloader-bench | 6 | 2 documents on `overall`, 3 on at least one metric |
+
+The refusal sets did not move anywhere, so no fall is a refusal artefact; the private corpus gained
+no refusal, crash or timeout; office-resumes stayed at 100% on all 23 checks; financial-en and
+DocuShell's 82 made-up résumés were byte-identical. Two runs of the 200 documents were
+byte-identical, and the score ledger took exactly 240 new entries for the 240 pages whose bytes
+changed, so nondeterminism is excluded.
+
+**What the simulation could not see.** Reordering slabs regroups lines, and line grouping is what
+heading inference reads. Over the 240 changed ParseBench pages headings rose **662 → 747, +12.8%**,
+up on 53 pages and down on 5 — and on this corpus they are measurably false: one document writes 11
+headings against a ground truth of one, another 4 against one, and those two are the MHS falls.
+Measured MHS came in at **0.7148**, not the 0.7162 predicted.
+
+Three pages come out **visibly broken**, which no score would have caught on its own:
+
+- `## 2023 year in review` → `## 2023 year` + `## in review`
+- `# Our evolving sustainability strategy` severed in two
+- `# Societal impact` + `# Value outcomes` → `# Value outcomes Societal impact`
+
+A chart page halves, 0.40 → 0.20, when four distinct data labels merge into three.
+
+**The worst fall is invisible to every public benchmark.** Only 2 of 65 private résumés changed
+bytes at all. On one of them the text is a *pure reorder* — identical byte count, identical word
+count, identical line multiset — and the downstream resume profile goes from two experience entries
+to **none**: no job is found at all, five held-out fields fall with it, and the experience block is
+absorbed into the skills section, adding 21 false skills. A reordering that loses no character can
+still destroy the structure a consumer reads, and only a consumer's own profile shows it.
+
+**Two of the gains are not gains.** Two documents rise while inventing 3 and 2 headings on pages
+whose ground truth holds none — unpenalised, because a document with no heading in its truth is
+outside MHS. One page rises on ParseBench v1 and falls 0.150 on ParseBench-2 **from the same
+bytes**. Every other up was diffed and is genuine, mostly labels rejoining their content.
+
+**Reverted whole**, and two things are kept. The ordering cost this clause holds, 0.0130 of NID's
+0.0362, stays unclaimed and is still the largest single lead in reading order. And the method
+lesson: **a patched-prediction simulation measures a metric, not an engine.** It cannot see a later
+rule reading the output it rewrote, so it may not stand in for building a reading-order change —
+every number above that the simulation also produced was optimistic, and the decisive evidence
+(severed headings, a collapsed résumé) existed in no metric it computed.
