@@ -22,6 +22,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info in CI builds. Nothing here reads it: a failing test's panic message and file:line
+  # are compiled in either way, and no step sets RUST_BACKTRACE. It was costly to carry: the
+  # `check` job's test build links 67 binaries at opt-level 2, and on main's run of 2026-11-26
+  # that build took 5m56s of the job's 15m24s with full debug info in every one. rust-cache
+  # hashes every CARGO_* variable into its key, so this needs no `key:` bump.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
   # Pinned the way the compiler is: one place, explicit, greppable, bumped deliberately.
   # 0.20.2 is a floor, not a preference — 0.18.3 aborts the whole advisories check on any
   # RustSec entry carrying a CVSS 4.0 vector (see deny.toml).
@@ -116,11 +123,24 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: deps-opt3
-          # The oracle builds into ethos-oracle/target, outside the default `.` workspace, so
-          # without this it is the one expensive step the cache never covers.
+          # The oracle, ci/ocr.sh and ci/assist.sh each build in a workspace of their own, outside
+          # the default `.`, and one missing from this list compiles every dependency from nothing
+          # on every run. ocr/ and assist/ were missing until 2026-12-02: 1m51s and 1m32s of main's
+          # run of 2026-11-26, most of it compiling crates this cache would have held. Listing
+          # them makes this step run `cargo metadata` there, which selects their 1.98 pin; rustup
+          # fetches it on demand, as the `deny ocr` and `deny assist` steps below already rely on.
           workspaces: |
             .
             ethos-oracle
+            ocr
+            assist
+          # Main saves; pull requests only restore. A pull request restores main's entry — by key
+          # prefix when its Cargo.lock differs, as a Dependabot bump's does — so its own copy would
+          # serve only its own reruns, and uploading it lengthens this job. Jobs that run on pull
+          # requests only keep saving. Main's one entry under their shared `v0-exit-criteria` key is
+          # `v0-office-mutation`'s, which holds the office crate's dependencies alone, so their own
+          # copy is the only full cache they have.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Assert the pin rather than trusting it. If rust-toolchain.toml is ever moved or renamed,
       # cargo silently falls back to the rustup default and the "same compiler everywhere"
@@ -769,6 +789,8 @@ jobs:
         with:
           workspaces: ./fuzz
           shared-key: fuzz
+          # The weekly run is on main, so it saves; see `check` for why pull requests do not.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
         with:
@@ -863,6 +885,8 @@ jobs:
         with:
           shared-key: v0-exit-criteria
           key: deps-opt3
+          # Runs on main too, so main saves; see `check` for why pull requests do not.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # --nocapture so the coverage report reaches the log, for the same reason
       # `v0-fixture-mutation` carries it: a mutation job that printed only "ok" would be
@@ -1032,6 +1056,8 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: deps-opt3
+          # Runs on main too, so main saves; see `check` for why pull requests do not.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Assert the toolchain pin is in force
         run: |
