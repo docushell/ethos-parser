@@ -22,6 +22,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # No debug info in CI builds. Nothing here reads it: a failing test's panic message and file:line
+  # are compiled in either way, and no step sets RUST_BACKTRACE. It was costly to carry: the
+  # `check` job's test build links 67 binaries at opt-level 2, and on run 45878886699 that build
+  # took 5m56s of the job's 15m24s with full debug info in every one. rust-cache hashes every
+  # CARGO_* variable into its key, so this needs no `key:` bump.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
   # Pinned the way the compiler is: one place, explicit, greppable, bumped deliberately.
   # 0.20.2 is a floor, not a preference — 0.18.3 aborts the whole advisories check on any
   # RustSec entry carrying a CVSS 4.0 vector (see deny.toml).
