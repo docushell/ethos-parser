@@ -144,21 +144,21 @@ pub const HTML_SCHEMA_VERSION: &str = "1.0.0";
 /// one baseline, now project into one `<p>` where `-v4` projected two. Both ids move together
 /// again, for the same reason as last time — the clauses live in `crate::markdown` and this
 /// projection calls them.
-/// `-v10`: the ODF heading source `crate::markdown::MARKDOWN_RULE_BLOCKS_V15` documents — an ODT
+/// `-v10`: the ODF heading source `crate::markdown::MARKDOWN_RULE_BLOCKS_V16` documents — an ODT
 /// or ODP `<text:h>` now projects as `<h1>`..`<h6>` at the level it declared, where before it
 /// projected `<p>`. Both ids move together for the reason `-v3` gives: the change went through
 /// `heading_level`, which both projections call. A level past six projects `<p>`, because
 /// `<h300>` is not an element. **The same id also carries the erasure declaration**, folded for
-/// the reason `crate::markdown::MARKDOWN_RULE_BLOCKS_V15` gives: a declared heading that comes out
+/// the reason `crate::markdown::MARKDOWN_RULE_BLOCKS_V16` gives: a declared heading that comes out
 /// `<p>` is counted, at the same value its sibling counts, because both projections commit the
 /// same flattening. Not one character of the HTML changes; the census does.
 ///
-/// `-v9`: the block-join repair `crate::markdown::MARKDOWN_RULE_BLOCKS_V15` documents. Both ids
+/// `-v9`: the block-join repair `crate::markdown::MARKDOWN_RULE_BLOCKS_V16` documents. Both ids
 /// move together because both projections call `ink_sequenced`.
 ///
 /// `-v11` at 0.63.0: U+0000 is not written, by the writer the Markdown projection shares and under
 /// the same count (review 2026-09-26); an HTML parser drops it from text and reads `&#0;` as
-/// U+FFFD. See `crate::markdown::MARKDOWN_RULE_BLOCKS_V15`, whose decision #38 folds — emphasis,
+/// U+FFFD. See `crate::markdown::MARKDOWN_RULE_BLOCKS_V16`, whose decision #38 folds — emphasis,
 /// heading levels, a layout unit's lines as one element — decision #40's `<sup>` and `<sub>`, and
 /// decision #65's label lines in one `<p>` and heading number joined to its title, decision #68's
 /// runs of one unit on one line joined across the gap between them, decision #81's bold line its
@@ -177,7 +177,7 @@ pub const HTML_SCHEMA_VERSION: &str = "1.0.0";
 ///
 /// `-v14`: decision #126's tagged element's next line on a line of its own inside its `<p>`, with
 /// the same exceptions and the same spans closed at the line's end, as
-/// `crate::markdown::MARKDOWN_RULE_BLOCKS_V15` documents. Both ids move together, for the reason
+/// `crate::markdown::MARKDOWN_RULE_BLOCKS_V16` documents. Both ids move together, for the reason
 /// `-v5` gives. And decision #128's, folded in: two list bodies the file numbers are two `<li>`s,
 /// and one body's join counts as the element's, as in Markdown. And decision #130's: a DOCX
 /// paragraph's runs are one `<p>`, keeping the tabs and line breaks it holds, as in Markdown. And
@@ -188,7 +188,7 @@ pub const HTML_SCHEMA_VERSION: &str = "1.0.0";
 /// out of it, counted, as in Markdown. And decision #169's: a cell the record flags a header
 /// (decision #167) is a `<th>`, and the leading rows of such cells over a row of the table a
 /// `<thead>` ([`header_rows`]).
-pub const HTML_RULE_BLOCKS_V15: &str = "html-blocks-v15";
+pub const HTML_RULE_BLOCKS_V16: &str = "html-blocks-v16";
 
 // -------------------------------------------------------------------------------------------
 // The artifact
@@ -390,7 +390,7 @@ fn flush_block(e: &mut Emit, open: &mut Option<Option<u8>>) {
 
 /// Project a representation into HTML plus its map.
 ///
-/// # The rule, in full — `html-blocks-v15`
+/// # The rule, in full — `html-blocks-v16`
 ///
 /// 1. **Text runs only**, with every other node kind dropped into the same named bucket the
 ///    Markdown projection uses. Page artifacts are **not** dropped (O21/O22), unless the caller

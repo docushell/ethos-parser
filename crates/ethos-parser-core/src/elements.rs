@@ -97,7 +97,7 @@ pub const ELEMENTS_SCHEMA_VERSION: &str = "0.1.0";
 /// artifact's `profile_sha256`, and adding this view changes no other output. A change to how this
 /// projection groups, labels or orders is a `-v2` here; a change to a reader rule it reads — the
 /// layout units, the furniture, the headings, the figures — moves the record's `profile_sha256`.
-pub const ELEMENTS_RULE_V2: &str = "elements-units-v2";
+pub const ELEMENTS_RULE_V3: &str = "elements-units-v3";
 
 /// A document's items, each with its box and label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +113,7 @@ pub struct Elements {
     /// Digest of the representation these elements were built from. It does not cover geometry,
     /// which sits outside the representation's fingerprint (`docs/01-CONTRACT.md` §4).
     pub representation_sha256: Sha256Hex,
-    /// Which rule built them: [`ELEMENTS_RULE_V2`].
+    /// Which rule built them: [`ELEMENTS_RULE_V3`].
     pub elements_rule: String,
     /// The representation's own coordinate system, which every box here is in.
     pub coordinate_system: CoordinateSystem,
@@ -481,7 +481,7 @@ fn label_of(nodes: &[crate::Node], members: &[usize]) -> (ElementLabel, Option<u
     (ElementLabel::Text, None)
 }
 
-/// The elements of `repr`, under [`ELEMENTS_RULE_V2`], stamped with the record's own profile.
+/// The elements of `repr`, under [`ELEMENTS_RULE_V3`], stamped with the record's own profile.
 ///
 /// # Errors
 ///
@@ -836,7 +836,7 @@ pub fn to_elements(
         },
         source_sha256: payload.source.sha256.clone(),
         representation_sha256: repr.fingerprint().clone(),
-        elements_rule: ELEMENTS_RULE_V2.to_string(),
+        elements_rule: ELEMENTS_RULE_V3.to_string(),
         coordinate_system: payload.coordinate_system,
         pages: payload
             .pages

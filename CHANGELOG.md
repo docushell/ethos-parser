@@ -38,6 +38,73 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A raised or lowered mark holds its line inside a tagged element (decision #185)
+
+**A tagged element holding a superscript or subscript broke mid-line.** `12`, `th` and the clause
+after them are one `/P` in one block element, and the projection wrote two or three blocks instead
+of one line — so a résumé's `12<sup>th</sup>` lost its school and year to a separate block, a
+footnote caller was severed from the sentence carrying it, and `CO<sub>2</sub> Sensor` came out as
+three paragraphs. Decision #131 settled this for pages that declare no structure. The tagged path
+had **two** holes of its own, and either one alone still breaks the line.
+
+**Cause 1 — the rise fell between the only two tests the branch had.** `sequence_join`'s
+same-element branch judged every pair either by `same_line`, which tolerates a **tenth** of the
+font's median glyph, or by `stepped`, which calls a **whole** glyph the next line. A mark's rise
+sits between them — 375 centipoints against a tolerance of 25 and a step of 250, measured — so the
+clause after the mark was read as a new line inside the element, and `element_next_line` closes a
+script's span at a line's end. The rise was also measured against `prev`'s own font, and for the
+suffix-to-clause pair `prev` **is** the mark: a 10pt cut judging a 12pt line. A mark is by
+definition set smaller than the text it rides on, so that holds the mark to its line and then
+strands what follows. The bound is now two glyphs of the **larger** of the two runs, which is what
+`script_continues` already does for the same rise on the untagged path.
+
+**Cause 2 — the mark's font had no measure at all.** `pitch_reference` measures a
+`(font_id, font_size)` pair only where **two or more** runs carry it, the corroboration bar `-v12`
+set deliberately. A document that writes one ordinal draws that small cut **once**, so the pair has
+no entry and the branch returned on its first statement, before reading any geometry. Returning
+there closes the block, so the mark kept its own line and every run after it was stranded. Where
+the mark is unmeasured the line is now measured by the run beside it — a run of the same line,
+corroborated by the same two-run bar. A measured `prev` takes the path it always did, so the new arm
+can only turn a refusal into a join and can never move a pair that joins today.
+
+Cause 2 is also the explanation for an oddity the integration track reported: that a line's grouping
+changed with the lines around it. A second ordinal anywhere on the page carries the cut over the
+two-run bar, at which point the same line stops being refused for want of a measure and starts being
+refused by cause 1 — a different broken shape, the same broken line.
+
+**Measured.** 6,627 public documents and 201 private ones, compared by artifact content with the
+identity fields stripped. 18 public documents change and 14 of them change in `elements`; 37 refuse
+identically on both sides; **opendataloader-bench does not move at all**, nor do the integration
+track's 82 fixtures. 22 private documents change, 21 of them résumés. **No document loses a
+character of its own text:** for all 50 changed documents the anchor map's `source` bytes are
+byte-identical across the change and `source_chars_emitted` and `source_chars_dropped` are
+unchanged on every one. All 18 public diffs were read individually and every one is a mark rejoining
+its line — a chemical formula, a squared unit in Japanese, footnote callers and definitions, a
+heading's own marker, author affiliations. The defect was never résumé-specific.
+
+**ParseBench v1 moves on one page of 2,078 and the owner landed it knowing that.**
+`text_formatting`, `table`, `chart` and `layout` do not move at all, nothing anywhere rises, and
+`text/text_multilang__japanese3` falls on five `text_content` metrics —
+`unexpected_sentence_percent` 16/35 → 15/34, `avg_content_faithfulness` 0.6750754296 →
+0.6750724244, a change of 0.0003%. **That page's ground truth is wrong**: it writes a space on both
+sides of every raised digit — `25mm 2 (` and `1 mm 3 ` — where the page draws none, and tokenises
+`25mm` and `mm` apart from their exponents. Three separate blocks, normalized, reproduce those
+spurious spaces and one correct joined line does not, so the engine scored better before by
+accident. Shown and accepted before the change landed, under the one exception the no-regression
+rule admits.
+
+`markdown-blocks-v15` → `markdown-blocks-v16`, `html-blocks-v15` → `html-blocks-v16`,
+`elements-units-v2` → `elements-units-v3`, and `profile_sha256` moves with them. The study is
+[`docs/measurements/raised-marks/185-2026-12-02.md`](docs/measurements/raised-marks/185-2026-12-02.md).
+
+**Not fixed, and recorded rather than left implicit:** on an **untagged** page a bold run still
+breaks its line at a mark. That path groups through `body_line_continues`, whose candidate filter is
+`!a.inferred_heading && !a.bold`; measured on four hand-built reproductions, the one with no bold run
+projects correctly and all three with one break in the same three shapes. It is a different site
+with a different cause and a decision of its own, because the `!a.bold` filter is load-bearing for
+the label tier (decision #47). `docs/OPEN-WORK.md` §6 carries it, with the unmeasured linux:x64
+check.
+
 ### A tagged list item is read through a wrapper role (decision #184)
 
 **The engine read a tagged list only where the producer put the item's text in the `/Lbl`, `/LBody`

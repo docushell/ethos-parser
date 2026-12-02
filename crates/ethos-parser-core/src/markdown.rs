@@ -149,6 +149,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// | 0.65.0 | `markdown-blocks-v13` | plain body lines of one layout unit are one block, keeping their line breaks (decision #109); a run painted over a copy of itself is written once (decision #110) |
 /// | decision #126 | `markdown-blocks-v14` | a tagged element's next line keeps its line break, except in a heading, on a line its column wrapped, from bold onto bold but a label, and before a line CommonMark reads as a block; two list bodies the file numbers are two items, and one body's join is no guess (decision #128); a DOCX paragraph's runs are one block, keeping its tabs and line breaks (decision #130); a raised or lowered mark stays on its line (decision #131); a DOCX heading, list item and table as the file declares them, a heading's line break one space and a list paragraph's runs one item, and a layout table — a cell of two paragraphs or more, or a nested table — written as its blocks in document order, counted as `layout-table-as-blocks-v1` (decision #136); a line's last hyphen drawn as a run of its own closes its word up (decision #160); a whole line in bold and underlined alone is `**<u>X</u>**` (decision #171) |
 /// | decision #184 | `markdown-blocks-v15` | a list item is read outward from the innermost role, past a `/NonStruct`, `/Span` or `/P` that states no structure of its own: before this a tagged list projected as a list only where the producer put text in the `/Lbl`, `/LBody` or `/LI` itself, so Chrome's lists and PDF 32000-1's own `/LBody` holding a `/P` projected as paragraphs |
+/// | decision #185 | `markdown-blocks-v16` | a raised or lowered mark holds its line inside a tagged element, for the two reasons it did not: a mark set in a cut of the face the document draws **once** had no measure, so the branch refused before reading any geometry and stranded the rest of the line; and where the cut was measured, the mark's rise fell between `same_line`'s tenth of a glyph and `stepped`'s whole glyph, so the clause after it was read as a new line inside the element |
 ///
 /// **The `slice` column above disagrees with the `value` column on two rows and did so before
 /// this slice** — `v1.1-S3` is listed against `-v4` and `v2.2-S0` against `-v3`. Left as found
@@ -307,7 +308,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// where decision #154 wrote `<u>**X**</u>`; a span on part of a line, struck, whose bold stops
 /// short of its underline or whose emphasis changes inside it, or whose text holds a `*` or closes
 /// with `\` keeps the underline outside.
-pub const MARKDOWN_RULE_BLOCKS_V15: &str = "markdown-blocks-v15";
+pub const MARKDOWN_RULE_BLOCKS_V16: &str = "markdown-blocks-v16";
 
 // -------------------------------------------------------------------------------------------
 // The structural erasures GFM causes, as codes
@@ -2862,15 +2863,52 @@ pub(crate) fn sequence_join(
         return None;
     }
     if open.element.is_some() && open.element == key.element {
-        let measure = text_run_attributes(prev)
-            .and_then(|t| pitch.get(&(t.font_id.as_str(), t.font_size)))?;
+        let prev_measure =
+            text_run_attributes(prev).and_then(|t| pitch.get(&(t.font_id.as_str(), t.font_size)));
+        let node_measure =
+            text_run_attributes(node).and_then(|t| pitch.get(&(t.font_id.as_str(), t.font_size)));
+        let scripted = [prev, node]
+            .iter()
+            .any(|n| text_run_attributes(n).is_some_and(|t| t.script.is_some()));
+        // Decision #185, the second of the two causes. [`pitch_reference`] measures a font only
+        // where the document draws it **twice**, so a raised mark set in a cut of the face the
+        // document draws once — one ordinal on a resume, one footnote caller in a report — has no
+        // measure, and this branch refused on the `?` before it read any geometry. Refusing here
+        // closes the block, so every run after the mark was stranded on a block of its own: the
+        // mark's own line survived and its remainder did not. Where the mark is unmeasured the
+        // line is measured by the run beside it, which is a run of the same line and corroborated
+        // by the same two-run bar; a tolerance scaled by a 10pt superscript was never the right
+        // scale for the 12pt line it rides on. A measured `prev` is unchanged, so this arm can
+        // only turn a refusal into a join and can never move a pair that joins today.
+        let measure = match (prev_measure, node_measure) {
+            (Some(m), _) => m,
+            (None, Some(m)) if scripted => m,
+            _ => return None,
+        };
         let (Some(a), Some(b)) = (
             prev.native_locator.run_locator(),
             node.native_locator.run_locator(),
         ) else {
             return None;
         };
-        if line_key(prev).is_some_and(|line| same_line(line, node, *measure)) {
+        // Decision #185, the first of the two causes: a raised or lowered mark is off its line's
+        // baseline by construction — decision #131 settled that it stays on its line — and this
+        // branch judged every pair either by `same_line`'s tolerance, a **tenth** of the font's
+        // median glyph, or by `stepped`'s **whole** glyph. Between those two lies a dead zone
+        // where a mark is too far off the baseline to be its line and not far enough to be the
+        // next one, so nothing joined and the element broke mid-line. A mark is held to its line
+        // within two glyphs, `script_continues`'s own bound for the untagged path, and still has
+        // to follow horizontally by the test below. Two glyphs of the **larger** of the two runs,
+        // as `script_continues` measures it: a mark is set in a smaller font than the text it
+        // rides on, so judging the rise by `prev`'s own glyph holds the mark to its line and then
+        // strands the text after it — measured, where `prev` is the mark itself.
+        let on_its_line = line_key(prev).is_some_and(|line| same_line(line, node, *measure))
+            || (scripted
+                && (a.origin_y - b.origin_y).abs()
+                    < 2 * prev_measure
+                        .map_or(0, |m| m.pitch)
+                        .max(node_measure.map_or(0, |m| m.pitch)));
+        if on_its_line {
             let over = a.origin_x + a.advance.unwrap_or(0) - b.origin_x;
             return (2 * over <= measure.pitch && (between.space || between.contiguous)).then_some(
                 SequenceJoin::ElementLine {
@@ -4865,7 +4903,7 @@ fn separate(e: &mut Emit, last: &mut Option<Block>, next: Block) {
 
 /// Project a representation into Markdown plus its map.
 ///
-/// # The rule, in full — `markdown-blocks-v15`
+/// # The rule, in full — `markdown-blocks-v16`
 ///
 /// 1. **Text runs only.** Every other node kind is dropped into its own named bucket. **Page
 ///    artifacts are NOT dropped**: a running head is a `text_run` carrying
@@ -6639,6 +6677,30 @@ pub(crate) mod tests {
             }
         }
         DocumentRepresentation::seal(payload, repr.geometry().to_vec()).unwrap()
+    }
+
+    /// `repr`'s runs projected with the faces `fonts` names, by index: `(run, font_id, size)`.
+    ///
+    /// [`LineSpec`] carries no face, and every builder above draws one document in one font —
+    /// which cannot express a raised mark set in a cut of its own, nor **how many runs** carry
+    /// that cut, which is what [`pitch_reference`] measures a font by and what decision #185's
+    /// second cause turns on.
+    pub(crate) fn fonted(
+        specs: &[LineSpec<'_>],
+        scripts: &[(usize, crate::Script)],
+        fonts: &[(usize, &str, i64)],
+    ) -> MarkdownArtifact {
+        let repr = with_scripts(repr_of_placed(specs), scripts);
+        let mut payload = repr.payload().clone();
+        for (i, node) in payload.nodes.iter_mut().enumerate() {
+            if let NodeAttributes::TextRun(a) = &mut node.attributes {
+                if let Some((_, id, size)) = fonts.iter().find(|(k, _, _)| *k == i) {
+                    a.font_id = (*id).into();
+                    a.font_size = *size;
+                }
+            }
+        }
+        artifact_of(DocumentRepresentation::seal(payload, repr.geometry().to_vec()).unwrap())
     }
 
     pub(crate) fn with_styles(
@@ -9807,6 +9869,91 @@ pub(crate) mod tests {
             .markdown,
             "S<sup>n</sup>\n<sub>i</sub>\n"
         );
+    }
+
+    /// **A raised mark holds its line where the page declares its own structure** (decision
+    /// #185), the tagged-path counterpart to [`a_mark_set_on_a_line_stays_on_it`]. Decision #131
+    /// settled the untagged path; [`sequence_join`]'s same-element branch had two separate holes
+    /// that broke an element mid-line at a raised mark, and each needs its own case because
+    /// either one alone still breaks the line.
+    ///
+    /// **Cause 2, here: the mark's font is one the document draws once.** [`pitch_reference`]
+    /// measures a `(font, size)` pair only where two runs carry it, so the small cut a single
+    /// ordinal is set in has no measure, and the branch refused on the `?` before reading any
+    /// geometry — closing the block, so the mark kept its line and every run after it was
+    /// stranded. One ordinal is the whole reproduction: a resume writing `12th` once draws that
+    /// cut once.
+    #[test]
+    fn a_raised_mark_in_a_face_drawn_once_holds_its_line() {
+        let body = |mcid| tagged_in(mcid, &["Document", "P"], Some(29));
+        let clause = " from Marrowgate Board with 58% aggregate.";
+        // `F5` is the body face, carried by two runs, so it is measured. `F6` is the raised cut,
+        // carried by one, so it is not — and it is `prev` for the pair that was refused.
+        let a = fonted(
+            &[
+                ("12", body(4), 7200, 8600, Some(1200), None),
+                ("th", body(5), 8400, 8225, Some(500), None),
+                (clause, body(6), 8900, 8600, Some(25200), None),
+            ],
+            &[(1, crate::Script::Superscript)],
+            &[(0, "F5", 1200), (1, "F6", 1000), (2, "F5", 1200)],
+        );
+        assert_eq!(
+            a.markdown, "12<sup>th</sup> from Marrowgate Board with 58% aggregate.\n",
+            "the clause after the mark was stranded on a block of its own while the mark kept \
+             the line"
+        );
+        assert!(a.coverage.balances());
+    }
+
+    /// **Cause 1: the mark's font is measured, and the rise falls between the two tests the
+    /// branch had** (decision #185). With the cut measured the branch reads geometry and still
+    /// refused the line: `same_line` tolerates a **tenth** of the font's median glyph and
+    /// `stepped` calls a **whole** glyph the next line, and a mark's rise sits between them, so
+    /// the pair was read as a new line inside the element rather than the line it is drawn on.
+    /// The rise was measured against the raised cut's own glyph, which is the wrong scale for the
+    /// line it rides on; the bound is two glyphs of the larger of the two runs, as
+    /// [`script_continues`] measures the same rise on the untagged path.
+    ///
+    /// The document here is the one above with a **second** ordinal line, which is all it takes
+    /// to carry the raised cut over [`pitch_reference`]'s two-run bar — so the line refused above
+    /// for want of a measure is refused here by the geometry, and a reader who closed only the
+    /// first cause would see this document still break.
+    #[test]
+    fn a_raised_marks_rise_is_not_a_new_line_inside_its_element() {
+        let first = |mcid| tagged_in(mcid, &["Document", "P"], Some(29));
+        let second = |mcid| tagged_in(mcid, &["Document", "P"], Some(30));
+        let clause = " from Marrowgate Board with 58% aggregate.";
+        let a = fonted(
+            &[
+                ("12", first(4), 7200, 8600, Some(1200), None),
+                ("th", first(5), 8400, 8225, Some(500), None),
+                (clause, first(6), 8900, 8600, Some(25200), None),
+                ("10", second(7), 7200, 7000, Some(1200), None),
+                ("th", second(8), 8400, 6625, Some(500), None),
+                (clause, second(9), 8900, 7000, Some(25200), None),
+            ],
+            &[
+                (1, crate::Script::Superscript),
+                (4, crate::Script::Superscript),
+            ],
+            &[
+                (0, "F5", 1200),
+                (1, "F6", 1000),
+                (2, "F5", 1200),
+                (3, "F5", 1200),
+                (4, "F6", 1000),
+                (5, "F5", 1200),
+            ],
+        );
+        assert_eq!(
+            a.markdown,
+            "12<sup>th</sup> from Marrowgate Board with 58% aggregate.\n\n\
+             10<sup>th</sup> from Marrowgate Board with 58% aggregate.\n",
+            "each ordinal's clause follows it along its own line, and the two elements stay two \
+             blocks"
+        );
+        assert!(a.coverage.balances());
     }
 
     /// **Emphasis stays open where only the script changes** (decision #131): an italic letter
