@@ -867,6 +867,17 @@ mod tests {
         (rows, total)
     }
 
+    /// One measurement, shared by the tests that only read it. `measure` is a pure function of
+    /// the pinned corpus, so a fresh pass per test proved nothing a shared one does not, and each
+    /// pass is the whole corpus: seven of them held CI's four test threads for 49s and made this
+    /// binary the slowest in the suite (100s of run 45878886699's `check`). Seven passes are now
+    /// two: this one, and the fresh one `the_measurement_is_stable_across_runs` compares it with.
+    fn measured() -> (Vec<(String, Score)>, Score) {
+        static MEASURED: std::sync::OnceLock<(Vec<(String, Score)>, Score)> =
+            std::sync::OnceLock::new();
+        MEASURED.get_or_init(measure).clone()
+    }
+
     /// **The gate number: macro cell-F1 in per-mille**, averaged over the documents that declare
     /// at least one table.
     ///
@@ -995,7 +1006,7 @@ mod tests {
     /// instrument and reports what it sees, and v1-S7b is where the detector changes.
     #[test]
     fn the_corpus_is_measured_and_the_numbers_are_reported() {
-        let (rows, total) = measure();
+        let (rows, total) = measured();
 
         println!("\ntable accuracy, labels from each document's own structure tree:");
         println!(
@@ -1357,7 +1368,7 @@ mod tests {
     /// assessed and missed, and the difference is the whole point of S7a having been built first.
     #[test]
     fn the_cell_gate_is_measured_and_its_verdict_is_recorded() {
-        let (rows, _) = measure();
+        let (rows, _) = measured();
         let f1 = macro_cell_f1_permille(&rows)
             .expect("the corpus declares tables, so the gate is computable");
         assert!(
@@ -1558,7 +1569,7 @@ mod tests {
     /// hand-built grids the fixtures provide.
     #[test]
     fn no_emitted_cell_contains_text_the_page_did_not_draw() {
-        let (_, total) = measure();
+        let (_, total) = measured();
         assert_eq!(
             total.fabricated_cells, 0,
             "{} of {} emitted cells carry text that is not a concatenation of the runs they \
@@ -1576,7 +1587,7 @@ mod tests {
     /// this is not a vacuous zero.
     #[test]
     fn no_tagged_cell_contains_text_the_page_did_not_draw() {
-        let (_, total) = measure();
+        let (_, total) = measured();
         assert!(
             total.tagged_emitted_cells > 0,
             "no tagged cell was emitted anywhere in the corpus, so this fabrication check is \
@@ -1602,7 +1613,7 @@ mod tests {
     /// toward the geometric recall and trip it.
     #[test]
     fn tagged_tables_move_combined_micro_recall() {
-        let (_, total) = measure();
+        let (_, total) = measured();
 
         let geometric = {
             let denom = u64::from(total.cell_tp) + u64::from(total.cell_fn);
@@ -1640,7 +1651,9 @@ mod tests {
     /// every other number in it worth reading.
     #[test]
     fn the_measurement_is_stable_across_runs() {
-        let (first_rows, first) = measure();
+        // The shared pass is a run like any other; the second must be fresh, or this compares
+        // one pass with itself.
+        let (first_rows, first) = measured();
         let (second_rows, second) = measure();
         assert_eq!(first, second, "the totals must not move between runs");
         assert_eq!(first_rows, second_rows, "nor must any document's row");
