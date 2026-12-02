@@ -160,6 +160,32 @@ def test_integers_at_the_2_53_boundary():
             c14n_bytes(out_of_range)
 
 
+@pytest.mark.parametrize("value", [1.5, 2.0, float("nan"), float("inf"), MAX_SAFE_INT + 1])
+def test_a_refusal_does_not_depend_on_where_the_value_sits(value):
+    """The message is the refusal's own, at the top, in a list and as a member."""
+    messages = set()
+    for wrapped in (value, [value], {"x": value}, {"a": [{"b": (1, value)}]}):
+        with pytest.raises(CanonicalizationError) as excinfo:
+            c14n_bytes(wrapped)
+        messages.add(str(excinfo.value))
+    assert len(messages) == 1
+
+
+def test_the_first_fault_in_key_order_is_the_one_named():
+    """Two faults, one message, whichever order the members were inserted in."""
+    faults = [("a", 1.5), ("b", MAX_SAFE_INT + 1)]
+    for items in (faults, faults[::-1]):
+        with pytest.raises(CanonicalizationError) as excinfo:
+            c14n_bytes(dict(items))
+        assert str(excinfo.value) == "non-integer number in canonical value"
+
+
+def test_a_lone_surrogate_is_an_error_not_a_replacement_character():
+    for value in ("\ud800", {"\udfff": 1}, ["ok", "\udbff"]):
+        with pytest.raises(CanonicalizationError, match="not valid UTF-8"):
+            c14n_bytes(value)
+
+
 def test_a_bool_is_not_written_as_an_integer():
     """`bool` subclasses `int` in Python, so an unordered type check would emit `1` for `True`
     and silently change every fingerprint covering a boolean field."""
@@ -209,6 +235,17 @@ def test_keys_are_escaped_by_the_same_rule_as_values():
     assert c14n_str({"a\nb": 1}) == '{"a\\nb":1}'
 
 
+def test_every_character_below_the_supplementary_planes_is_escaped_by_the_rule():
+    """Every scalar value of the BMP, so the writer's escape set is the contract's and no other's."""
+    short = {'"': '\\"', "\\": "\\\\", "\b": "\\b", "\t": "\\t", "\n": "\\n", "\f": "\\f", "\r": "\\r"}
+    for cp in range(0x10000):
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        ch = chr(cp)
+        expected = short.get(ch) or ("\\u{:04x}".format(cp) if cp < 0x20 else ch)
+        assert c14n_str(ch) == '"' + expected + '"', hex(cp)
+
+
 # --- structure -----------------------------------------------------------------------------
 
 
@@ -242,6 +279,14 @@ def test_key_insertion_order_is_irrelevant():
     assert c14n_bytes(forward) == c14n_bytes(backward)
 
 
+def test_key_order_is_by_code_point_above_the_basic_plane():
+    assert c14n_str({"\U0001F4A1": 1, "\ufffd": 2}) == '{"\ufffd":2,"\U0001F4A1":1}'
+
+
+def test_a_tuple_is_an_array():
+    assert c14n_str((1, [2], ())) == "[1,[2],[]]"
+
+
 def test_c14n_is_idempotent():
     value = {"z": [1, {"b": "x\ty", "a": None}], "é": True, "n": -7}
     once = c14n_bytes(value)
@@ -254,3 +299,8 @@ def test_a_non_json_value_is_an_error_rather_than_a_repr():
         c14n_bytes({1: "an integer key is not a JSON key"})
     with pytest.raises(CanonicalizationError):
         c14n_bytes({"s"})
+    with pytest.raises(CanonicalizationError):
+        c14n_bytes([{"nested": b"bytes"}])
+    for key in (None, True, 1.5):
+        with pytest.raises(CanonicalizationError):
+            c14n_bytes({"a": [{key: 1}]})

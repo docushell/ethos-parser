@@ -25,6 +25,7 @@
  */
 
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import test from "node:test";
 
 import { MAX_SAFE_INT, CanonicalizationError, c14nBytes, sha256Hex } from "../src/c14n.js";
@@ -218,6 +219,19 @@ test("keys are escaped by the same rule as values", () => {
   assert.equal(c14nStr({ "a\nb": 1 }), '{"a\\nb":1}');
 });
 
+test("a lone surrogate is named whichever text surrounds it", () => {
+  for (const [value, name] of [
+    ["ok\ud800", "U+D800"],
+    ["\u{1F4A1}\udc00", "U+DC00"],
+    ["\udbff\udbff\udfff", "U+DBFF"],
+  ]) {
+    assert.throws(() => c14nBytes({ text: value }), {
+      name: "CanonicalizationError",
+      message: `lone surrogate ${name} is not text this engine could have produced`,
+    });
+  }
+});
+
 // --- structure -----------------------------------------------------------------------------
 
 test("no whitespace anywhere", () => {
@@ -275,4 +289,32 @@ test("a value that is not JSON is an error rather than a shape", () => {
     assert.throws(() => c14nBytes(value), CanonicalizationError);
   }
   assert.throws(() => c14nBytes({ nested: new Date(0) }), CanonicalizationError);
+});
+
+// --- size ----------------------------------------------------------------------------------
+
+/**
+ * The fingerprint of a large artifact, which used to be a crash.
+ *
+ * The output was collected as one array element per character, and V8 refuses an array past
+ * about 134 million elements: a 247 MB artifact, under half the SDK's own ceiling, threw
+ * `RangeError: Invalid array length`. One row referenced 1,000 times is 140 million tokens of
+ * output over 70,000 numbers of memory, so this passes the limit per token as well as per
+ * character.
+ */
+test("a value whose output passes an array's element limit still fingerprints", () => {
+  const row = new Array(70_000).fill(0);
+  const value = new Array(1_000).fill(row);
+  const rowText = `[${"0,".repeat(69_999)}0]`;
+  const expected = createHash("sha256").update("[").update(rowText);
+  for (let i = 1; i < 1_000; i += 1) expected.update(`,${rowText}`);
+  assert.equal(sha256Hex(value), expected.update("]").digest("hex"));
+});
+
+test("a string longer than one output chunk is written whole", () => {
+  // An escape and an astral character, so neither can be split across a boundary unnoticed.
+  const text = "a\n\u{1F4A1}".repeat(100_000);
+  const expected = `{"k":[1,"${"a\\n\u{1F4A1}".repeat(100_000)}",2]}`;
+  assert.equal(c14nStr({ k: [1, text, 2] }), expected);
+  assert.equal(sha256Hex({ k: [1, text, 2] }), createHash("sha256").update(expected).digest("hex"));
 });

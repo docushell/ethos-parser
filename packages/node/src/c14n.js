@@ -70,16 +70,42 @@ export class CanonicalizationError extends Error {
   }
 }
 
-// The named short escapes, which take precedence over the `\u00xx` form where they exist.
-const ESCAPES = new Map([
-  ['"', '\\"'],
-  ["\\", "\\\\"],
-  ["\b", "\\b"],
-  ["\t", "\\t"],
-  ["\n", "\\n"],
-  ["\f", "\\f"],
-  ["\r", "\\r"],
-]);
+// A surrogate with no partner. Under the `u` flag a well-formed pair is one code point, so only a
+// lone one matches.
+const LONE_SURROGATE = /[\ud800-\udfff]/u;
+
+// Output is handed on in pieces of about this many UTF-16 units.
+const CHUNK = 1 << 16;
+
+/**
+ * Collects output text and hands it on as UTF-8 in bounded pieces.
+ *
+ * Not one array of tokens joined at the end: V8 refuses an array past about 134 million elements,
+ * so a large artifact crashed with `RangeError: Invalid array length` instead of fingerprinting.
+ * A piece ends only between tokens, and no token ends inside a surrogate pair.
+ */
+class Sink {
+  constructor(emit) {
+    this.emit = emit;
+    this.text = "";
+  }
+
+  push(token) {
+    this.text += token;
+    if (this.text.length >= CHUNK) this.flush();
+  }
+
+  flush() {
+    this.emit(Buffer.from(this.text, "utf8"));
+    this.text = "";
+  }
+}
+
+function writeTo(value, emit) {
+  const out = new Sink(emit);
+  write(value, out);
+  out.flush();
+}
 
 /**
  * Serialize a JSON value to canonical bytes.
@@ -90,9 +116,9 @@ const ESCAPES = new Map([
  *   lone surrogate, or a value that is not JSON.
  */
 export function c14nBytes(value) {
-  const out = [];
-  write(value, out);
-  return Buffer.from(out.join(""), "utf8");
+  const pieces = [];
+  writeTo(value, (piece) => pieces.push(piece));
+  return Buffer.concat(pieces);
 }
 
 /**
@@ -102,7 +128,9 @@ export function c14nBytes(value) {
  * @returns {string}
  */
 export function sha256Hex(value) {
-  return createHash("sha256").update(c14nBytes(value)).digest("hex");
+  const hash = createHash("sha256");
+  writeTo(value, (piece) => hash.update(piece));
+  return hash.digest("hex");
 }
 
 function write(value, out) {
@@ -177,29 +205,19 @@ function write(value, out) {
  * evidence, and NFC-folding it would silently change bytes a citation may quote.
  */
 function writeString(s, out) {
-  out.push('"');
-  // `for...of` iterates CODE POINTS, matching Rust's `chars()`. A lone surrogate arrives as a
-  // single unit here, and is refused below rather than encoded as U+FFFD — a replacement
-  // character is a silent repair, and Rust strings cannot hold the input that would produce one.
-  for (const ch of s) {
-    const escape = ESCAPES.get(ch);
-    if (escape !== undefined) {
-      out.push(escape);
-      continue;
-    }
-    const cp = ch.codePointAt(0);
-    if (cp >= 0xd800 && cp <= 0xdfff) {
-      throw new CanonicalizationError(
-        `lone surrogate U+${cp.toString(16).toUpperCase()} is not text this engine could have produced`,
-      );
-    }
-    if (cp < 0x20) {
-      out.push(`\\u${cp.toString(16).padStart(4, "0")}`);
-      continue;
-    }
-    out.push(ch);
+  // A lone surrogate is refused rather than encoded as U+FFFD — a replacement character is a
+  // silent repair, and Rust strings cannot hold the input that would produce one.
+  const lone = LONE_SURROGATE.exec(s);
+  if (lone !== null) {
+    const cp = lone[0].codePointAt(0);
+    throw new CanonicalizationError(
+      `lone surrogate U+${cp.toString(16).toUpperCase()} is not text this engine could have produced`,
+    );
   }
-  out.push('"');
+  // `JSON.stringify` of a string is exactly the rule: the seven short escapes, lowercase
+  // `\u00xx` for the other controls, everything else literal. Its one difference, escaping a lone
+  // surrogate, was refused above.
+  out.push(JSON.stringify(s));
 }
 
 /** Lexicographic comparison by Unicode code point — the contract sort. */

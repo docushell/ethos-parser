@@ -38,6 +38,26 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### The Node SDK fingerprints an artifact of any size it accepts, and both SDKs do it faster
+
+**`nodeGet` on a 247 MB artifact threw `RangeError: Invalid array length`**, and so did `ground` and
+`locate` given the object rather than a path. The canonical writer pushed one array element per
+character, and V8 refuses an array past about 134 million elements, which a 247 MB artifact passes
+at under half the SDK's own 512 MiB ceiling. The text now leaves the writer in bounded pieces, and
+`sha256Hex` hashes them without keeping them.
+
+- **The bytes and the refusals are unchanged, in both languages.** 300,000 generated values in each,
+  half of them carrying something c14n refuses, give the same bytes or the same error text before
+  and after; and 288 artifacts the engine printed, every fixture and opendataloader-bench document
+  but the three largest gate PDFs, come back byte for byte from both SDKs.
+- **Each string is written by the platform** (`JSON.stringify`, `json.dumps`) after the checks that
+  language's encoder would not make: a lone surrogate in Node, a non-string key or a float in
+  Python. No dependency and no native extension is added.
+- **Measured** on `nist-sp-800-37r2` (247 MB, 436,053 nodes), an Apple M4 Pro, Node 24.22 and Python
+  3.13: `nodeGet` crash → 3.5 s; `node_get` 11.4 → 4.6 s, peak resident memory 7,517 → 3,932 MiB. On
+  `nist-sp-800-207` (51 MB): 2.2 → 0.7 s and 2.5 → 1.0 s. `nist-sp-800-161r1` (326 MB) now reads
+  through `nodeGet`, `locate` and `ground` too.
+
 ### A raised or lowered mark holds its line on an untagged page too (decision #186)
 
 **Decision #131 kept a mark on its line on a page that declares no structure, and #185 did the
