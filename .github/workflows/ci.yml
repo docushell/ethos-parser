@@ -233,7 +233,7 @@ jobs:
       #   2. Its `arguments` input defaults to `--all-features`, and cargo-deny ORs that with
       #      the config, so deny.toml's `[graph] all-features = false` cannot switch it back
       #      off. The gate would silently check a graph the committed config does not describe.
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
 
@@ -792,7 +792,7 @@ jobs:
           # The weekly run is on main, so it saves; see `check` for why pull requests do not.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-fuzz
 
@@ -915,7 +915,7 @@ jobs:
       - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc # master branch, 2026-11-26
         with:
           toolchain: "1.88.0"
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2.90.8
+      - uses: taiki-e/install-action@073e1fd0bc889c9aee68dbaaa927cde1b5653a83 # v2.90.11
         with:
           tool: cargo-deny@${{ env.CARGO_DENY_VERSION }}
 
