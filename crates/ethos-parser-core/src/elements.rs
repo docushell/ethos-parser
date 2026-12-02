@@ -97,7 +97,7 @@ pub const ELEMENTS_SCHEMA_VERSION: &str = "0.1.0";
 /// artifact's `profile_sha256`, and adding this view changes no other output. A change to how this
 /// projection groups, labels or orders is a `-v2` here; a change to a reader rule it reads — the
 /// layout units, the furniture, the headings, the figures — moves the record's `profile_sha256`.
-pub const ELEMENTS_RULE_V1: &str = "elements-units-v1";
+pub const ELEMENTS_RULE_V2: &str = "elements-units-v2";
 
 /// A document's items, each with its box and label.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -113,7 +113,7 @@ pub struct Elements {
     /// Digest of the representation these elements were built from. It does not cover geometry,
     /// which sits outside the representation's fingerprint (`docs/01-CONTRACT.md` §4).
     pub representation_sha256: Sha256Hex,
-    /// Which rule built them: [`ELEMENTS_RULE_V1`].
+    /// Which rule built them: [`ELEMENTS_RULE_V2`].
     pub elements_rule: String,
     /// The representation's own coordinate system, which every box here is in.
     pub coordinate_system: CoordinateSystem,
@@ -481,7 +481,7 @@ fn label_of(nodes: &[crate::Node], members: &[usize]) -> (ElementLabel, Option<u
     (ElementLabel::Text, None)
 }
 
-/// The elements of `repr`, under [`ELEMENTS_RULE_V1`], stamped with the record's own profile.
+/// The elements of `repr`, under [`ELEMENTS_RULE_V2`], stamped with the record's own profile.
 ///
 /// # Errors
 ///
@@ -836,7 +836,7 @@ pub fn to_elements(
         },
         source_sha256: payload.source.sha256.clone(),
         representation_sha256: repr.fingerprint().clone(),
-        elements_rule: ELEMENTS_RULE_V1.to_string(),
+        elements_rule: ELEMENTS_RULE_V2.to_string(),
         coordinate_system: payload.coordinate_system,
         pages: payload
             .pages
@@ -1295,6 +1295,64 @@ mod tests {
             summary(&lines([caption, prose]))[0].0,
             ElementLabel::Caption
         );
+    }
+
+    /// **A wrapper role between an `/LI` and its text** (decision #184). Chrome wraps every
+    /// block's content in a `/NonStruct`, and PDF 32000-1's own list example puts a `/P` inside
+    /// the `/LBody`; before #184 neither was a list item, because only the innermost role was
+    /// read. A role that states structure of its own still stops the walk.
+    #[test]
+    fn a_list_item_is_read_through_a_wrapper_role() {
+        let one = |path: &[&str]| with_units(repr_of_paths(&[("Item", Some(path))]), &[Some(1)]);
+        for path in [
+            &["Document", "L", "LI", "NonStruct"][..],
+            &["Document", "L", "LI", "LBody", "P"][..],
+            &["Document", "L", "LI", "LBody", "Span"][..],
+            &["Document", "L", "LI", "LBody", "NonStruct", "P"][..],
+        ] {
+            assert_eq!(
+                summary(&one(path))[0].0,
+                ElementLabel::ListItem,
+                "{path:?} is a list item"
+            );
+        }
+        // A structure of its own between the `/LI` and the run: the run is that structure's.
+        for path in [
+            &["Document", "L", "LI", "LBody", "Table", "TR", "TD"][..],
+            &["Document", "L", "LI", "LBody", "Table", "TR", "TD", "P"][..],
+            &["Document", "L", "LI", "LBody", "Figure"][..],
+        ] {
+            assert_eq!(
+                summary(&one(path))[0].0,
+                ElementLabel::Text,
+                "{path:?} is not a list item"
+            );
+        }
+        // Still no list without an `/L` above it, wrapper or not (decision #166).
+        for path in [
+            &["Document", "TOC", "TOCI", "Lbl", "P"][..],
+            &["Document", "Note", "Lbl", "NonStruct"][..],
+            &["Document", "H1", "LI", "NonStruct"][..],
+        ] {
+            assert_eq!(
+                summary(&one(path))[0].0,
+                ElementLabel::Text,
+                "{path:?} declares no list"
+            );
+        }
+    }
+
+    /// A nested list's depth is still read from the `/L`s above the run, through a wrapper
+    /// (decision #184).
+    #[test]
+    fn a_wrapped_list_item_keeps_its_depth() {
+        let path: &[&str] = &["Document", "L", "LI", "LBody", "L", "LI", "NonStruct"];
+        let repr = with_units(repr_of_paths(&[("Deep", Some(path))]), &[Some(1)]);
+        assert_eq!(summary(&repr)[0].0, ElementLabel::ListItem);
+        let role = crate::markdown::list_role(&repr.payload().nodes[0]).expect("a list role");
+        assert_eq!(role.depth, 1, "two `/L`s above the run");
+        assert!(role.item, "the `/LI` is the innermost list role");
+        assert!(!role.label, "no `/Lbl` holds it");
     }
 
     /// The role path after the document's `/RoleMap`, as Markdown reads it: a custom type mapped

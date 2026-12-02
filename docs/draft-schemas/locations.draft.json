@@ -229,7 +229,7 @@
         }
       ],
       "parser_version": "0.66.0",
-      "profile_sha256": "sha256:aae976458cdcac34b5636c80271b052810298cd332d6b5d975bf0256d75cf86a",
+      "profile_sha256": "sha256:47439562106b5c6ff49c5009939fb01e0f6ba0867b89b0a28eff71ed9249098f",
       "quote_scalars": 5,
       "representation_sha256": "sha256:b7b59db4a5761294556076ec7b928991120ac2522ea596cbfc3f5f3f7ec38755",
       "schema_version": "0.1.0",

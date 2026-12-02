@@ -52,7 +52,7 @@
       "minLength": 1,
       "description": "This projection's own rule: how it groups, labels and orders. A change to any of those is a new id, never a flag on this one; a change to a reader rule it reads moves `profile_sha256` instead.",
       "examples": [
-        "elements-units-v1"
+        "elements-units-v2"
       ]
     },
     "coordinate_system": {
@@ -413,7 +413,7 @@
           "text": "The first line of body text runs on to a second line and a third and a fourth before a fifth line closes the paragraph"
         }
       ],
-      "elements_rule": "elements-units-v1",
+      "elements_rule": "elements-units-v2",
       "omitted": [],
       "pages": [
         {
@@ -423,7 +423,7 @@
         }
       ],
       "parser_version": "0.66.0",
-      "profile_sha256": "sha256:aae976458cdcac34b5636c80271b052810298cd332d6b5d975bf0256d75cf86a",
+      "profile_sha256": "sha256:47439562106b5c6ff49c5009939fb01e0f6ba0867b89b0a28eff71ed9249098f",
       "representation_sha256": "sha256:62cd6f2a9f8e20825e785358ba086d55bafa64cc1d80b48dbf37a079c46d511d",
       "schema_version": "0.1.0",
       "source_sha256": "sha256:63dacd4e68465fb9fa955a67357fff611c53127849acfc118a346f623edf27c1"

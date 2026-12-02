@@ -108,14 +108,14 @@ pub use derivation::{DerivationClass, GeometryAbsence, GeometryPresence};
 pub use diagnostics::{Diagnostics, DiagnosticsRun, HostInfo, Stage, DIAGNOSTICS_VERSION};
 pub use elements::{
     to_elements, Element, ElementCell, ElementFormField, ElementLabel, ElementPage, ElementTable,
-    Elements, OmissionReason, Omitted, ELEMENTS_ARTIFACT_TYPE, ELEMENTS_RULE_V1,
+    Elements, OmissionReason, Omitted, ELEMENTS_ARTIFACT_TYPE, ELEMENTS_RULE_V2,
     ELEMENTS_SCHEMA_VERSION,
 };
 pub use error::EngineError;
 pub use figures::FigureRecord;
 pub use geom::{quantize, QRect, QRectError, QuantizeError, MAX_SAFE_INT, QUANTUM_PER_POINT};
 pub use html::{
-    to_html, to_html_with, HtmlArtifact, HTML_ARTIFACT_TYPE, HTML_RULE_BLOCKS_V14,
+    to_html, to_html_with, HtmlArtifact, HTML_ARTIFACT_TYPE, HTML_RULE_BLOCKS_V15,
     HTML_SCHEMA_VERSION,
 };
 pub use identity::{
@@ -135,7 +135,7 @@ pub use markdown::{
     GFM_CELL_RUN_CLAIMED_TWICE, GFM_LIST_ITEM_RUN_JOINS, GFM_ROW_ZERO_SEPARATOR,
     GFM_SPAN_SLOTS_UNREPRESENTABLE, GFM_TABLE_NOT_PROJECTED, HEADING_LEVEL_UNREPRESENTABLE,
     HEADING_LEVEL_UNRESOLVED, HEADING_NUMBER_JOINS, LAYOUT_UNIT_GAP_JOINS, LAYOUT_UNIT_LINE_JOINS,
-    MARKDOWN_ARTIFACT_TYPE, MARKDOWN_RULE_BLOCKS_V14, MARKDOWN_SCHEMA_VERSION, MCID_RUN_JOINS,
+    MARKDOWN_ARTIFACT_TYPE, MARKDOWN_RULE_BLOCKS_V15, MARKDOWN_SCHEMA_VERSION, MCID_RUN_JOINS,
 };
 pub use outlines::OutlineRecord;
 pub use profile::{

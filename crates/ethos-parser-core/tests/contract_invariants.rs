@@ -1054,11 +1054,11 @@ fn the_markdown_schema_pins_the_version_and_rule_the_code_emits() {
         .filter_map(serde_json::Value::as_str)
         .collect();
     assert!(
-        examples.contains(&ethos_parser_core::MARKDOWN_RULE_BLOCKS_V14),
+        examples.contains(&ethos_parser_core::MARKDOWN_RULE_BLOCKS_V15),
         "markdown.draft.json's `markdown_rule` examples are {examples:?}, none of which is the \
          rule this build emits ({}). A reader takes the example as the current answer, and the id \
          moved at v1.1-S2 and again at v1.1-S3.",
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V14
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V15
     );
 
     // The example artifact is a whole document, so its own `markdown_rule` has to agree too — an
@@ -1066,7 +1066,7 @@ fn the_markdown_schema_pins_the_version_and_rule_the_code_emits() {
     if let Some(example) = schema["examples"].as_array().and_then(|a| a.first()) {
         assert_eq!(
             example["markdown_rule"].as_str(),
-            Some(ethos_parser_core::MARKDOWN_RULE_BLOCKS_V14),
+            Some(ethos_parser_core::MARKDOWN_RULE_BLOCKS_V15),
             "the worked example names a different rule than the schema's own property does"
         );
         assert_eq!(
@@ -1118,16 +1118,16 @@ fn the_html_schema_pins_the_version_and_rule_the_code_emits() {
         .filter_map(serde_json::Value::as_str)
         .collect();
     assert!(
-        examples.contains(&ethos_parser_core::HTML_RULE_BLOCKS_V14),
+        examples.contains(&ethos_parser_core::HTML_RULE_BLOCKS_V15),
         "html.draft.json's `html_rule` examples are {examples:?}, none of which is the rule this \
          build emits ({}).",
-        ethos_parser_core::HTML_RULE_BLOCKS_V14
+        ethos_parser_core::HTML_RULE_BLOCKS_V15
     );
 
     if let Some(example) = schema["examples"].as_array().and_then(|a| a.first()) {
         assert_eq!(
             example["html_rule"].as_str(),
-            Some(ethos_parser_core::HTML_RULE_BLOCKS_V14),
+            Some(ethos_parser_core::HTML_RULE_BLOCKS_V15),
             "the worked example names a different rule than the schema's own property does"
         );
         assert_eq!(
@@ -1144,8 +1144,8 @@ fn the_html_schema_pins_the_version_and_rule_the_code_emits() {
     // artifact non-comparable each time either projection moved, which is the opposite of what a
     // rule id is for.
     assert_ne!(
-        ethos_parser_core::HTML_RULE_BLOCKS_V14,
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V14
+        ethos_parser_core::HTML_RULE_BLOCKS_V15,
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V15
     );
 }
 
@@ -1254,7 +1254,7 @@ fn the_elements_schema_pins_the_version_and_rule_the_code_emits() {
         .as_array()
         .expect("elements_rule carries examples");
     assert!(
-        examples.contains(&ethos_parser_core::ELEMENTS_RULE_V1.into()),
+        examples.contains(&ethos_parser_core::ELEMENTS_RULE_V2.into()),
         "elements.draft.json's `elements_rule` examples do not name the rule this build emits"
     );
 
@@ -1321,7 +1321,7 @@ fn the_elements_schema_pins_the_version_and_rule_the_code_emits() {
         .expect("the schema carries a worked example");
     assert_eq!(
         example["elements_rule"].as_str(),
-        Some(ethos_parser_core::ELEMENTS_RULE_V1)
+        Some(ethos_parser_core::ELEMENTS_RULE_V2)
     );
     assert_eq!(
         example["schema_version"].as_str(),

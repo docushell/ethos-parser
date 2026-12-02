@@ -148,6 +148,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// | 0.64.0 | `markdown-blocks-v12` | four joins that broke a word mid-line: declared pairs, the reach cap, fonts with no lone space, cells and list items |
 /// | 0.65.0 | `markdown-blocks-v13` | plain body lines of one layout unit are one block, keeping their line breaks (decision #109); a run painted over a copy of itself is written once (decision #110) |
 /// | decision #126 | `markdown-blocks-v14` | a tagged element's next line keeps its line break, except in a heading, on a line its column wrapped, from bold onto bold but a label, and before a line CommonMark reads as a block; two list bodies the file numbers are two items, and one body's join is no guess (decision #128); a DOCX paragraph's runs are one block, keeping its tabs and line breaks (decision #130); a raised or lowered mark stays on its line (decision #131); a DOCX heading, list item and table as the file declares them, a heading's line break one space and a list paragraph's runs one item, and a layout table — a cell of two paragraphs or more, or a nested table — written as its blocks in document order, counted as `layout-table-as-blocks-v1` (decision #136); a line's last hyphen drawn as a run of its own closes its word up (decision #160); a whole line in bold and underlined alone is `**<u>X</u>**` (decision #171) |
+/// | decision #184 | `markdown-blocks-v15` | a list item is read outward from the innermost role, past a `/NonStruct`, `/Span` or `/P` that states no structure of its own: before this a tagged list projected as a list only where the producer put text in the `/Lbl`, `/LBody` or `/LI` itself, so Chrome's lists and PDF 32000-1's own `/LBody` holding a `/P` projected as paragraphs |
 ///
 /// **The `slice` column above disagrees with the `value` column on two rows and did so before
 /// this slice** — `v1.1-S3` is listed against `-v4` and `v2.2-S0` against `-v3`. Left as found
@@ -306,7 +307,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// where decision #154 wrote `<u>**X**</u>`; a span on part of a line, struck, whose bold stops
 /// short of its underline or whose emphasis changes inside it, or whose text holds a `*` or closes
 /// with `\` keeps the underline outside.
-pub const MARKDOWN_RULE_BLOCKS_V14: &str = "markdown-blocks-v14";
+pub const MARKDOWN_RULE_BLOCKS_V15: &str = "markdown-blocks-v15";
 
 // -------------------------------------------------------------------------------------------
 // The structural erasures GFM causes, as codes
@@ -1753,12 +1754,33 @@ pub(crate) fn list_role(node: &crate::Node) -> Option<ListRole> {
         return None;
     };
     let path = t.standard_role_path.as_ref().unwrap_or(&t.role_path);
-    let (label, item) = match path.last()?.as_str() {
-        "Lbl" => (true, false),
-        "LBody" => (false, false),
-        "LI" => (false, true),
-        _ => return None,
-    };
+    // Decision #184: the list role is read **outward** from the innermost role, past a wrapper
+    // that states no structure of its own. Reading only the innermost role found a list item
+    // solely where the producer put text in the `/Lbl`, `/LBody` or `/LI` itself, which is the
+    // minority shape: Chrome wraps every block's content in a `/NonStruct`, and PDF 32000-1's own
+    // list example puts a `/P` inside the `/LBody`. Any other role stops the walk, because the run
+    // belongs to that structure and not to the item — a table cell or a figure inside a list item
+    // is not the item.
+    let mut found = None;
+    for role in path.iter().rev() {
+        match role.as_str() {
+            "Lbl" => {
+                found = Some((true, false));
+                break;
+            }
+            "LBody" => {
+                found = Some((false, false));
+                break;
+            }
+            "LI" => {
+                found = Some((false, true));
+                break;
+            }
+            "NonStruct" | "Span" | "P" => {}
+            _ => return None,
+        }
+    }
+    let (label, item) = found?;
     // Nesting comes from nested `/L`, which is how PDF spells a sub-list. Depth 0 is the
     // outermost list, and an `Lbl` with no `/L` above it is not a list item at all.
     let lists = path.iter().filter(|s| s.as_str() == "L").count();
@@ -1862,8 +1884,9 @@ pub(crate) struct ListRole {
     pub(crate) depth: usize,
     /// Whether this run is the item's `/Lbl` — the marker the document itself drew.
     pub(crate) label: bool,
-    /// Whether this run sits in the `/LI` itself, under no `/Lbl` or `/LBody` — a marker a
-    /// producer drew there, as Chromium does.
+    /// Whether the innermost list role holding this run is the `/LI` itself, with no `/Lbl` or
+    /// `/LBody` between — a marker a producer drew in the `/LI`, or (decision #184) the item's own
+    /// text under a wrapper that states no structure, as Chrome's `/NonStruct` does.
     pub(crate) item: bool,
     /// Whether the run's element reads on from the item before, where [`list_role_at`] read it.
     pub(crate) reads_on: bool,
@@ -4842,7 +4865,7 @@ fn separate(e: &mut Emit, last: &mut Option<Block>, next: Block) {
 
 /// Project a representation into Markdown plus its map.
 ///
-/// # The rule, in full — `markdown-blocks-v14`
+/// # The rule, in full — `markdown-blocks-v15`
 ///
 /// 1. **Text runs only.** Every other node kind is dropped into its own named bucket. **Page
 ///    artifacts are NOT dropped**: a running head is a `text_run` carrying

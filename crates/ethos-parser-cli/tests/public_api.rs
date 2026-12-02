@@ -381,11 +381,11 @@ const CORE: &[&str] = &[
     "HEADING_LEVEL_UNREPRESENTABLE",
     "HEADING_LEVEL_UNRESOLVED",
     "HTML_ARTIFACT_TYPE",
-    "HTML_RULE_BLOCKS_V14",
+    "HTML_RULE_BLOCKS_V15",
     "HTML_SCHEMA_VERSION",
     "HtmlArtifact",
     "MARKDOWN_ARTIFACT_TYPE",
-    "MARKDOWN_RULE_BLOCKS_V14",
+    "MARKDOWN_RULE_BLOCKS_V15",
     "MARKDOWN_SCHEMA_VERSION",
     "TABLE_DETECTION_CHARTS_V1",
     "TABLE_DETECTION_CHARTS_V2",
@@ -563,7 +563,7 @@ const CORE: &[&str] = &[
     "OmissionReason",
     "ELEMENTS_ARTIFACT_TYPE",
     "ELEMENTS_SCHEMA_VERSION",
-    "ELEMENTS_RULE_V1",
+    "ELEMENTS_RULE_V2",
 ];
 
 /// `ethos-parser-pdf` — narrowed at M7. The parsing machinery is `pub(crate)`; only `exit` and

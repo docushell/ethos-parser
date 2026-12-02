@@ -38,6 +38,98 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A tagged list item is read through a wrapper role (decision #184)
+
+**The engine read a tagged list only where the producer put the item's text in the `/Lbl`, `/LBody`
+or `/LI` itself.** `markdown::list_role` matched on the **innermost** role of a run's role path and
+nothing else, so any element between the `/LI` and the text made the item a plain paragraph — in
+Markdown, HTML and `elements` alike. Two shapes it missed are the common ones: **Chrome wraps every
+block's content in a `/NonStruct`**, and **PDF 32000-1's own list example puts a `/P` inside the
+`/LBody`**. The `item` field's own documentation named Chromium as the case it existed for, so the
+rule anticipated this producer and missed it by one level of the tree.
+
+The role path is now read **outward** from the innermost role: a `/Lbl`, `/LBody` or `/LI` settles
+it, a `/NonStruct`, `/Span` or `/P` is passed over as stating no structure of its own, and **any
+other role stops the walk**, because the run belongs to that structure rather than to the item — a
+table cell or a figure inside a list item is not the item. Decision #166's refusals are unchanged
+and are what keep this bounded: a list item still needs an `/L` above it, so a contents entry's
+`/Lbl`, a `/Note`'s `/Lbl` and a heading carrying a list role all stay text, wrapper or no wrapper.
+
+`elements` already walked the whole role path for `H1`–`H6` and for `/Caption`, which is why a
+Chrome-tagged document's headings and captions were never affected and only its lists were: the
+list case was the one delegated to `list_role`.
+
+**Measured, on every document of every corpus rather than a sample — and the sample was wrong.**
+Censuses of 300 documents each predicted that ParseBench-2 could not move, because all 313 of its
+sampled list nodes sat directly under an `/LBody`. The full corpus disproves it: **13 of 4,296
+ParseBench-2 documents change.** The prediction held for opendataloader-bench and nowhere else, so
+the numbers below are whole-corpus content comparisons against the pre-change engine, with the
+identity fields that moved by design (`profile_sha256` and the three rule ids) stripped, because
+comparing raw artifact bytes would report that every document had changed.
+
+| Corpus | Documents | Changed |
+| --- | --- | --- |
+| opendataloader-bench | 200 | **0** — none of them tags a list at all, so NID, TEDS and MHS cannot move |
+| ParseBench v1 | 2,049 | 36 |
+| ParseBench-2 | 4,296 | 13 |
+| DocuShell's own fixtures | 1,112 | 77 — the Chromium-rendered resumes |
+| The private corpus | 201 | 9 |
+
+1,699 of the public documents are refused, with the **same** refusal on both sides, so no document
+starts or stops being read. **No document loses a single character of its own text:** the engine's
+anchor map labels every byte `source` or `syntax`, and the concatenated `source` bytes are
+byte-identical on 124 of the 126 changed public documents and on 9 of 9 private ones, with
+`source_chars_emitted` never falling and `source_chars_dropped` never rising. What changes is
+syntax — the markers and the block spacing a list brings.
+
+**The two exceptions are the same document, and it gains a character.** `text_simple__color.pdf`
+emits one *more* source character and drops one *fewer*, because its `hyphenation-rejoin-dropped-v1`
+census entry disappears: decision #160's hyphen join refuses to join across a list-item boundary,
+and the engine could not see that boundary before. So the list defect was also deleting a hyphen
+the document drew, on a page where the two halves straddle a list item, and this fixes that too.
+
+`markdown-blocks-v14` → `markdown-blocks-v15`, `html-blocks-v14` → `html-blocks-v15`,
+**This change makes ParseBench v1 worse, and the owner landed it knowing that.** It is the one
+place in this repository where being right about a document and scoring well on a benchmark pull
+apart, so the numbers are here rather than in a side note.
+
+| Dimension | Metric | Before | After |
+| --- | --- | --- | --- |
+| `text_content` | `avg_rule_pass_rate` | 0.659096 | **0.658605** |
+| `text_content` | `avg_normalized_order` | 0.607002 | **0.603246** |
+| `text_content` | `avg_content_faithfulness` | 0.676481 | **0.675075** |
+| `text_formatting` | `avg_rule_pass_rate` | 0.454198 | **0.452635** |
+| `text_formatting` | `avg_rule_is_title_pass_rate` | 0.512607 | **0.511110** |
+| `text_formatting` | `avg_rule_is_underline_pass_rate` | 0.402902 | **0.397155** |
+
+`chart`, `layout` and `table` do not move. Sixteen examples moved in all, every one of them a
+document the content comparison had already flagged, so the scorer is deterministic here and the
+score ledger did its job; thirteen of eighteen example-dimension pairs fell.
+
+**The worst case cannot be engineered away, and it is worth understanding before anyone tries.**
+`text_simple__bamboo` — a restaurant menu — halves, `text_formatting` rule pass **1.0000 →
+0.5000**, because `**LUNCHTIME MENU**`, `**STARTERS**`, `**MAIN COURSE**` and `**DESSERTS**` become
+bullets. Its producer declares `Document > Part > L > LI > LBody > P` for every one of them, a
+glyph at a time: the whole menu is tagged as one list. Honouring that is exactly what decision #166
+requires — only roles the document declares, never read from a font or a prefix — so the engine is
+faithful and the document is wrong about itself, while the benchmark's ground truth records what a
+reader sees and is right about the menu.
+
+**The guard that looks obvious is a no-op.** Refusing to make a heading a list item does nothing
+here, because heading inference never runs on a document that declares its own structure, which is
+precisely the population this decision affects: no run on that menu page carries
+`inferred_heading`. Any discriminator that would save it must read boldness or shortness, which
+#166 forbids. It was built, measured, and reverted rather than left in as dead code.
+
+**One option remains unmeasured**, and `docs/OPEN-WORK.md` §4 carries it: refuse a list that spans
+a whole page, on the ground that a producer who wraps everything in one `/L` has declared nothing.
+That is structural rather than font-based, so it would be principled in form — but nobody has
+measured what it moves, and it is not in this change.
+
+`elements-units-v1` → `elements-units-v2`, and `profile_sha256` moves with the first two.
+`MARKDOWN_RULE_BLOCKS_V14`, `HTML_RULE_BLOCKS_V14` and `ELEMENTS_RULE_V1` are renamed to match,
+which is a breaking change to the library surface for a caller that named them.
+
 ### `--ocr` reads a scan stored as a CCITT Group 3 or Group 4 fax image (decision #178)
 
 **The recognizer's rule id moves to `ppocrv5-mobile-v2`, and with it the `--ocr`
