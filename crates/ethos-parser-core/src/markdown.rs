@@ -150,6 +150,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// | decision #126 | `markdown-blocks-v14` | a tagged element's next line keeps its line break, except in a heading, on a line its column wrapped, from bold onto bold but a label, and before a line CommonMark reads as a block; two list bodies the file numbers are two items, and one body's join is no guess (decision #128); a DOCX paragraph's runs are one block, keeping its tabs and line breaks (decision #130); a raised or lowered mark stays on its line (decision #131); a DOCX heading, list item and table as the file declares them, a heading's line break one space and a list paragraph's runs one item, and a layout table — a cell of two paragraphs or more, or a nested table — written as its blocks in document order, counted as `layout-table-as-blocks-v1` (decision #136); a line's last hyphen drawn as a run of its own closes its word up (decision #160); a whole line in bold and underlined alone is `**<u>X</u>**` (decision #171) |
 /// | decision #184 | `markdown-blocks-v15` | a list item is read outward from the innermost role, past a `/NonStruct`, `/Span` or `/P` that states no structure of its own: before this a tagged list projected as a list only where the producer put text in the `/Lbl`, `/LBody` or `/LI` itself, so Chrome's lists and PDF 32000-1's own `/LBody` holding a `/P` projected as paragraphs |
 /// | decision #185 | `markdown-blocks-v16` | a raised or lowered mark holds its line inside a tagged element, for the two reasons it did not: a mark set in a cut of the face the document draws **once** had no measure, so the branch refused before reading any geometry and stranded the rest of the line; and where the cut was measured, the mark's rise fell between `same_line`'s tenth of a glyph and `stepped`'s whole glyph, so the clause after it was read as a new line inside the element |
+/// | decision #186 | `markdown-blocks-v17` | a raised or lowered mark holds its line on a page that declares no structure too, where a run is **bold**: `script_continues` asked `body_line_continues`, whose unit filter excludes bold so that a bold line keeps its own block, and a mark off a bold line's baseline is no second line; and its own `glyph` read 0 where `pitch_reference` has no entry, collapsing the two-glyph bound, so an unmeasured run's glyph is measured from its own advance |
 ///
 /// **The `slice` column above disagrees with the `value` column on two rows and did so before
 /// this slice** — `v1.1-S3` is listed against `-v4` and `v2.2-S0` against `-v3`. Left as found
@@ -308,7 +309,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// where decision #154 wrote `<u>**X**</u>`; a span on part of a line, struck, whose bold stops
 /// short of its underline or whose emphasis changes inside it, or whose text holds a `*` or closes
 /// with `\` keeps the underline outside.
-pub const MARKDOWN_RULE_BLOCKS_V16: &str = "markdown-blocks-v16";
+pub const MARKDOWN_RULE_BLOCKS_V17: &str = "markdown-blocks-v17";
 
 // -------------------------------------------------------------------------------------------
 // The structural erasures GFM causes, as codes
@@ -2314,9 +2315,39 @@ pub(crate) fn body_line_continues(prev: &crate::Node, node: &crate::Node) -> boo
         && on_different_lines(prev, node)
 }
 
+/// The pair [`script_continues`] needs: one parent, one layout unit, different lines, and neither
+/// run read as a heading. [`body_line_continues`]'s test minus its **bold** clause, and decision
+/// #186 is that difference.
+///
+/// **Why the bold clause is the wrong test here.** `body_line_continues` decides whether two
+/// *lines* are one block, and excludes bold so that a bold line keeps its own block — a title or a
+/// label (decision #47) reads as one, and welding it onto the body around it is what that clause
+/// prevents. But the two runs here are **not two lines**: they are one line with a mark raised off
+/// its baseline, which is why `on_different_lines` is true of them at all. Asking whether a bold
+/// line may join the body says nothing about whether a mark may stay on the line it is drawn on,
+/// and answering the second question with the first stranded every mark on a bold line.
+///
+/// The heading exclusion stays, and for a reason the bold one does not share: a mark set beside a
+/// heading shares the heading's unit, and is no line of it (decision #131's own clause).
+///
+/// Measured: on an untagged page `12<sup>th</sup> from …` read as one line where nothing was bold
+/// and as two or three blocks as soon as any of the three runs was, the geometry being identical.
+fn mark_pair_shares_a_unit(prev: &crate::Node, node: &crate::Node) -> bool {
+    let unit = |n: &crate::Node| {
+        text_run_attributes(n)
+            .filter(|a| !a.inferred_heading)
+            .and_then(|a| a.layout_unit)
+    };
+    prev.parent == node.parent
+        && unit(prev).is_some()
+        && unit(prev) == unit(node)
+        && on_different_lines(prev, node)
+}
+
 /// Whether `node` goes on along `prev`'s line across a raised or lowered mark (decision #131),
 /// `Some(true)` with one space and `Some(false)` with none: either run set as a superscript or a
-/// subscript, the two of one block [`body_line_continues`] breaks between, and `node` drawn after
+/// subscript, the two sharing a parent, a layout unit and no heading ([`mark_pair_shares_a_unit`] —
+/// decision #186 dropped the bold clause this read through [`body_line_continues`]), and `node` drawn after
 /// `prev` — starting right of it, set back over its reach ([`ink_reach`]) by no more than one of its
 /// glyphs or, where `prev` has no measure to cap its advance by, past the whole of its advance — on
 /// a baseline less than two of the larger run's median glyphs from `prev`'s: about an em
@@ -2341,10 +2372,25 @@ pub(crate) fn script_continues(
     ) else {
         return None;
     };
+    // Decision #186's second half. [`pitch_reference`] measures a `(font_id, font_size)` pair only
+    // where two runs carry it, so a face the document draws **once** — a lone bold ordinal, a lone
+    // raised cut — had no entry and this read 0, collapsing the bound to 0 and refusing every
+    // pair. Where the reference has no measure the run's own glyph is measured from the run: its
+    // advance over the codes it draws, which is the single sample `pitch_reference` declined to
+    // take a median of. That bar is there so a document-wide figure is corroborated before a word
+    // gap or a line tolerance rests on it; this bound asks only how big the glyphs in *these two
+    // runs* are, and the answer is on the runs. Strictly a widening of 0, so no pair that joins
+    // today can stop joining.
     let glyph = |n: &crate::Node| {
-        text_run_attributes(n)
-            .and_then(|t| pitch.get(&(t.font_id.as_str(), t.font_size)))
-            .map_or(0, |m| m.pitch)
+        let a = text_run_attributes(n);
+        a.and_then(|t| pitch.get(&(t.font_id.as_str(), t.font_size)))
+            .map(|m| m.pitch)
+            .or_else(|| {
+                let codes = i64::try_from(a?.char_codes.len()).ok()?;
+                let advance = n.native_locator.run_locator()?.advance?;
+                (codes > 0 && advance > 0).then(|| advance / codes)
+            })
+            .unwrap_or(0)
     };
     let along = b.origin_x > a.origin_x
         && (a.origin_y - b.origin_y).abs() < 2 * glyph(prev).max(glyph(node))
@@ -2352,7 +2398,7 @@ pub(crate) fn script_continues(
             Some((reach, measure)) => b.origin_x - reach >= -measure.pitch,
             None => a.advance.is_some_and(|w| b.origin_x >= a.origin_x + w),
         };
-    ((script(prev) || script(node)) && along && body_line_continues(prev, node)).then(|| {
+    ((script(prev) || script(node)) && along && mark_pair_shares_a_unit(prev, node)).then(|| {
         prev.reading_text().ends_with(char::is_whitespace)
             || node.reading_text().starts_with(char::is_whitespace)
             || !ink_contiguous(prev, node, pitch)
@@ -4903,7 +4949,7 @@ fn separate(e: &mut Emit, last: &mut Option<Block>, next: Block) {
 
 /// Project a representation into Markdown plus its map.
 ///
-/// # The rule, in full — `markdown-blocks-v16`
+/// # The rule, in full — `markdown-blocks-v17`
 ///
 /// 1. **Text runs only.** Every other node kind is dropped into its own named bucket. **Page
 ///    artifacts are NOT dropped**: a running head is a `text_run` carrying
@@ -9869,6 +9915,109 @@ pub(crate) mod tests {
             .markdown,
             "S<sup>n</sup>\n<sub>i</sub>\n"
         );
+    }
+
+    /// **A raised mark holds its line on an untagged page even where a run is bold** (decision
+    /// #186). Decision #131 kept a mark on its line on a page that declares no structure, and
+    /// #185 did the same inside a tagged element; between them sat a page that declares no
+    /// structure *and* sets one of the three runs bold, where the mark still broke its line.
+    ///
+    /// Two causes, as in #185, and either alone still breaks it:
+    ///
+    /// 1. [`script_continues`] asked [`body_line_continues`], whose unit filter excludes **bold**,
+    ///    so a bold run could not be half of a mark pair. That filter is about whether two *lines*
+    ///    are one block — a bold line keeps its own, decision #47's label tier — and these two runs
+    ///    are one line with a mark off its baseline. [`mark_pair_shares_a_unit`] keeps the heading
+    ///    exclusion and drops the bold one.
+    /// 2. `script_continues`'s own `glyph` read **0** where [`pitch_reference`] had no entry, which
+    ///    collapsed the two-glyph bound to zero. Here *all three* runs can be the only one in their
+    ///    `(font, size)` pair — bold digits, a smaller raised cut, a plain clause — so unlike #185
+    ///    there is no measured neighbour to borrow from, and the glyph is measured from the run's
+    ///    own advance over the codes it draws.
+    ///
+    /// The last case below is the guard that this did not reach decision #109: two bold body lines
+    /// with no mark between them are still two blocks.
+    #[test]
+    fn a_raised_mark_on_an_untagged_page_holds_a_bold_line() {
+        let page = |specs: &[LineSpec<'static>],
+                    scripts: &[(usize, crate::Script)],
+                    fonts: &[(usize, &'static str, i64)],
+                    bold: &[usize]| {
+            let repr = with_scripts(
+                with_units(repr_of_placed(specs), &vec![Some(1); specs.len()]),
+                scripts,
+            );
+            let mut payload = repr.payload().clone();
+            for (i, node) in payload.nodes.iter_mut().enumerate() {
+                if let NodeAttributes::TextRun(a) = &mut node.attributes {
+                    a.bold = bold.contains(&i);
+                    if let Some((_, id, size)) = fonts.iter().find(|(k, _, _)| *k == i) {
+                        a.font_id = (*id).into();
+                        a.font_size = *size;
+                    }
+                }
+            }
+            artifact_of(DocumentRepresentation::seal(payload, repr.geometry().to_vec()).unwrap())
+        };
+        let clause = " from Example Board with 58% aggregate.";
+        let runs: &[LineSpec<'static>] = &[
+            ("12", None, 7200, 9200, Some(1223), None),
+            ("th", None, 8423, 8800, Some(584), None),
+            (clause, None, 9007, 9200, Some(20665), None),
+        ];
+        let sup = &[(1, crate::Script::Superscript)];
+
+        // Only the digits bold, and every run the only one in its own face: the shape that needed
+        // both causes closed.
+        let a = page(
+            runs,
+            sup,
+            &[(0, "F2", 1100), (1, "F3", 800), (2, "F1", 1100)],
+            &[0],
+        );
+        assert_eq!(
+            a.markdown, "**12**<sup>th</sup> from Example Board with 58% aggregate.\n",
+            "the mark and the clause after it were stranded on blocks of their own"
+        );
+        assert!(a.coverage.balances());
+
+        // All three bold, one face each.
+        let a = page(
+            runs,
+            sup,
+            &[(0, "F2", 1100), (1, "F2", 800), (2, "F2", 1100)],
+            &[0, 1, 2],
+        );
+        assert_eq!(
+            a.markdown, "**12<sup>th</sup>** **from Example Board with 58% aggregate.**\n",
+            "one line; the two spans are a cosmetic limit, not a break"
+        );
+
+        // Nothing bold — decision #131's own case, unchanged.
+        let a = page(
+            runs,
+            sup,
+            &[(0, "F1", 1100), (1, "F3", 800), (2, "F1", 1100)],
+            &[],
+        );
+        assert_eq!(
+            a.markdown,
+            "12<sup>th</sup> from Example Board with 58% aggregate.\n"
+        );
+
+        // **Decision #109 is untouched**: two bold body lines of one unit, no mark between them,
+        // are still two blocks. `body_line_continues` keeps its bold clause; only the mark pair
+        // stopped asking it.
+        let a = page(
+            &[
+                ("Loan terms", None, 7200, 9200, Some(4000), None),
+                ("Interest only", None, 7200, 8000, Some(5000), None),
+            ],
+            &[],
+            &[(0, "F2", 1100), (1, "F2", 1100)],
+            &[0, 1],
+        );
+        assert_eq!(a.markdown, "**Loan terms**\n\n**Interest only**\n");
     }
 
     /// **A raised mark holds its line where the page declares its own structure** (decision

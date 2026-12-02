@@ -38,6 +38,73 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A raised or lowered mark holds its line on an untagged page too (decision #186)
+
+**Decision #131 kept a mark on its line on a page that declares no structure, and #185 did the
+same inside a tagged element. Between them sat a page that declares no structure *and* sets one of
+the runs bold**, where the mark still broke its line: `12`, `<sup>th</sup>` and the clause after
+them came out as two or three blocks. Four hand-built reproductions isolate it — identical
+`layout_unit`, parent, heading flag and geometry, differing only in `bold`, and the one with no
+bold run was already correct. Two causes, either alone enough to break the line.
+
+**Cause 1 — the mark pair asked a question about lines.** `script_continues` ended with
+`&& body_line_continues(prev, node)`, whose unit filter is `!a.inferred_heading && !a.bold`, so a
+bold run could not be half of a mark pair. That bold clause is right where it stands: it decides
+whether two **lines** are one block, and keeps a bold line — a title, or a label at decision #47's
+level 7 — out of the body around it. But the two runs in a mark pair are **not two lines**; they
+are one line with a mark raised off its baseline, which is the only reason `on_different_lines` is
+true of them. `mark_pair_shares_a_unit` is that test minus the bold clause, and decision #186 is
+that difference. **`body_line_continues` is unchanged, so a bold line still keeps its own block**,
+pinned by a regression case. The heading exclusion stays, for a reason the bold one does not share:
+a mark beside a heading shares its unit and is no line of it (decision #131's own clause).
+
+**Cause 2 — an unmeasured face read as a glyph of zero.** The rise is bounded at two glyphs of the
+larger run, read from `pitch_reference`, which measures a `(font_id, font_size)` pair only where
+**two** runs carry it. A face drawn once had no entry, the glyph read 0, and `2 * max(0, 0)` is a
+bound nothing satisfies. Decision #185's remedy — borrow the other run's measure — does not
+transfer, because here all three runs can be the only one in their own pair: bold digits, a smaller
+raised cut, a plain clause. The glyph is measured from the run itself, its advance over the codes
+it draws, the single sample `pitch_reference` declined to take a median of; that two-run bar exists
+so a *document-wide* figure is corroborated before a word gap rests on it, and this bound asks only
+how big the glyphs in these two runs are. Strictly a widening of zero, so no pair that joins today
+can stop joining. `font_size` is not used, being the `Tf` operand that a matrix-scaling page sets
+to 1.
+
+**Measured.** 7,670 public documents in one list and 201 private. 131 public change and **`elements`
+changes on none of them**, which is why `elements-units-v3` keeps its id; 66 refuse identically
+either way. 2 private change — far fewer than #185's 22, because those documents arrive tagged.
+**No document loses a character of its own text:** for all 133 changed documents the anchor map's
+`source` bytes are byte-identical with `source_chars_emitted` and `source_chars_dropped` unchanged.
+Two runs are byte-identical across 230 documents and three artifacts. 125 of the 131 fit "a mark
+rejoining its line" mechanically and the other 6 were read: vector superscripts in a physics paper,
+`y＝ax<sup>2</sup>＋bx＋c(a≠0)` reassembled on a maths workbook (63 lines → 51),
+`NH<sub>4</sub>Cl＋NaOH` on a chemistry page (75 → 37), prime notation, a slide's footnote marker,
+and a catalogue's marked label beside its order number — checked against that page's GFM table,
+which is emitted separately. `script_continues`'s known vertical-text limit is widened by this
+change, so all 8 changed documents holding CJK were read individually: every one is a formula or a
+footnote marker, and none is vertical text.
+
+**ParseBench v1 loses five pages of 2,078 and the owner landed it knowing that.**
+`text_formatting`, `table`, `chart` and `layout` do not move at all and nothing anywhere rises;
+`avg_content_faithfulness` moves `0.6750724244 → 0.6750693766`, 0.0005%. Each of the five is a
+correct join: `May 14th @ 12:00 p.m.`, an author affiliation marker, a footnote caller before its
+full stop, `-55 °F`, and a garbled OCR page that goes 513 lines → 481. On four the ground truth is
+wrong in decision #185's way, writing a space either side of a raised digit the page does not draw.
+On the fifth, `text_ocr__pretest`, **the ground truth is right** — one correctly joined sentence
+with a degree sign — and the candidate's single line matches it structurally where three blocks did
+not; it still cannot string-match, because the glyph stream carries a superscript zero where the
+transcription carries `°`. The baseline's advantage there was a fragment that happened to match.
+Recorded as the honest exception rather than folded into the other four.
+
+`markdown-blocks-v16` → `markdown-blocks-v17`, `html-blocks-v16` → `html-blocks-v17`,
+`elements-units-v3` unchanged, and `profile_sha256` moves with the first two. The study is
+[`docs/measurements/raised-marks/186-2026-12-02.md`](docs/measurements/raised-marks/186-2026-12-02.md).
+
+**A known cosmetic limit, left alone:** where all three runs are bold the line comes out as two
+adjacent spans, `**12<sup>th</sup>** **from …**`, rather than one. CommonMark renders them
+identically and no text is lost; keeping the span open across the mark is decision #131's clause
+and widening into it was not part of this decision.
+
 ### A raised or lowered mark holds its line inside a tagged element (decision #185)
 
 **A tagged element holding a superscript or subscript broke mid-line.** `12`, `th` and the clause

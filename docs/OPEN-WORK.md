@@ -167,6 +167,17 @@ boxes, which doc 22 refused.
 
 ## 5. Ready now — no decision needed
 
+- ~~**On an untagged page a bold run breaks its line at a raised or lowered mark**~~ — **done
+  2026-12-02, decision #186.** Two causes, either alone enough to break it. `script_continues`
+  asked `body_line_continues`, whose unit filter excludes bold so that a bold line keeps its own
+  block (decision #47's label tier): but the two runs are one line with a mark off its baseline,
+  not two lines, so `mark_pair_shares_a_unit` keeps the heading exclusion and drops the bold one —
+  `body_line_continues` itself is unchanged, and a bold line still keeps its block. And
+  `script_continues`'s own `glyph` read 0 where `pitch_reference` has no entry for a face, which
+  collapsed its two-glyph bound to zero; all three runs can be the only one in their `(font, size)`
+  pair, so unlike decision #185 there is no measured neighbour to borrow from and the glyph is
+  measured from the run's own advance over the codes it draws.
+
 - ~~**A content stream cut short by a failed Adler-32 check says nothing**~~ — **done
   2026-12-01, decision #183.** `deflate_reaches_its_end` told two outcomes apart where there are
   three: data that does not reach its end (refused since #180), data that ends with its check
@@ -272,7 +283,6 @@ boxes, which doc 22 refused.
 
 | Defect | Where it is recorded |
 | --- | --- |
-| **On an untagged page a bold run still breaks its line at a raised or lowered mark.** Decision #185 closed the tagged path; the untagged path groups through `body_line_continues`, whose candidate filter is `!a.inferred_heading && !a.bold`, so a bold run is not a candidate to continue a line and the mark's line breaks exactly as it did before. Measured on four hand-built untagged reproductions: the one with no bold run anywhere projects correctly, and all three carrying a bold run break in the same three shapes the tagged path produced. A decision of its own rather than an extension of #185, because the `!a.bold` filter is load-bearing for the label tier (decision #47) and removing it would regroup documents that read correctly today | `markdown.rs::body_line_continues`, and `docs/measurements/raised-marks/185-2026-12-02.md` |
 | An ordinal with **no** following clause on an untagged page projects as a heading, `# 12 th`. Seen on one hand-built two-run reproduction and nowhere in 6,627 public or 201 private documents, so it may be an artefact of a page holding nothing else rather than a defect a reader meets. Recorded because it was seen, and uncounted because it was not measured | `docs/measurements/raised-marks/185-2026-12-02.md` |
 | The **linux:x64** build is unmeasured for raised-mark grouping. Decision #185's measurements are all darwin/arm64, as are the integration track's. The grouping path is `i64` throughout — `sequence_join`, `same_line`, `pitch_reference`, `ink_reach` and `on_one_baseline` hold no floating point — so a grouping decision cannot differ by platform by construction, and this row records an unrun check rather than a suspected defect. Closing it needs one run of the pinned linux:x64 build against the four reproductions | `docs/measurements/raised-marks/185-2026-12-02.md` |
 | A tagged list whose item text sits under a role **outside** decision #184's wrapper set reads as a paragraph. The set is `/NonStruct`, `/Span` and `/P`, and it is exactly what two censuses found: Chrome's `/NonStruct`, and `/P` and `/Span` on 300 sampled ParseBench v1 documents. **`/Div` is the obvious absentee** — a generic grouping element with no more semantics than `/NonStruct` — and it is left out because nothing measured here puts a list item's text under one, not because it was judged wrong. A producer that wraps in `/Div`, or in a custom type its `/RoleMap` maps to one, still loses its lists. Adding a role to the set is a rule-id move, so it wants a census first rather than a guess: the same count that justified these three | `markdown.rs::list_role` |
