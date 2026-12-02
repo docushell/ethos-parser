@@ -116,11 +116,17 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           key: deps-opt3
-          # The oracle builds into ethos-oracle/target, outside the default `.` workspace, so
-          # without this it is the one expensive step the cache never covers.
+          # The oracle, ci/ocr.sh and ci/assist.sh each build in a workspace of their own, outside
+          # the default `.`, and one missing from this list compiles every dependency from nothing
+          # on every run. ocr/ and assist/ were missing until 2026-12-02: 1m51s and 1m32s of run
+          # 45878886699, most of it compiling crates this cache would have held. Listing them makes
+          # this step run `cargo metadata` there, which selects their 1.98 pin; rustup fetches it
+          # on demand, as the `deny ocr` and `deny assist` steps below already rely on.
           workspaces: |
             .
             ethos-oracle
+            ocr
+            assist
 
       # Assert the pin rather than trusting it. If rust-toolchain.toml is ever moved or renamed,
       # cargo silently falls back to the rustup default and the "same compiler everywhere"
