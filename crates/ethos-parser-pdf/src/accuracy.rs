@@ -870,8 +870,9 @@ mod tests {
     /// One measurement, shared by the tests that only read it. `measure` is a pure function of
     /// the pinned corpus, so a fresh pass per test proved nothing a shared one does not, and each
     /// pass is the whole corpus: seven of them held CI's four test threads for 49s and made this
-    /// binary the slowest in the suite (100s of run 45878886699's `check`). Seven passes are now
-    /// two: this one, and the fresh one `the_measurement_is_stable_across_runs` compares it with.
+    /// binary the slowest in the suite (100s of `check` on main's run of 2026-11-26). Seven
+    /// passes are now two: this one, and the fresh one `the_measurement_is_stable_across_runs`
+    /// compares it with.
     fn measured() -> (Vec<(String, Score)>, Score) {
         static MEASURED: std::sync::OnceLock<(Vec<(String, Score)>, Score)> =
             std::sync::OnceLock::new();
