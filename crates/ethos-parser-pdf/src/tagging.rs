@@ -421,6 +421,14 @@ pub(crate) fn inflated_once(
 pub(crate) enum Inflation {
     /// The deflate data reaches its end.
     Ends,
+    /// The deflate data reaches its end, its Adler-32 check fails, and `lopdf` returns the stream
+    /// **short** because its reader had already returned bytes when the check failed (decision
+    /// #183). `kept` is what `lopdf` holds, `whole` what the data inflates to.
+    ///
+    /// Still an end rather than a loss of the data: the deflate stream is intact and every byte
+    /// of it is recoverable. What is lost is what `lopdf` chose to return, which is why this is
+    /// declared and not refused.
+    EndsCheckFailedShort { kept: usize, whole: usize },
     /// The output passed the limit before the end was reached.
     PastLimit,
 }
@@ -487,7 +495,16 @@ pub(crate) fn deflate_reaches_its_end(
             return Ok(Inflation::PastLimit);
         }
         match status {
-            Status::StreamEnd => return Ok(Inflation::Ends),
+            Status::StreamEnd => {
+                // Decision #183: the data ends, so this is not #180's class. The third outcome is
+                // the one the leniency above describes — the check over it fails and `lopdf`
+                // returns the stream short.
+                let whole = usize::try_from(inflater.total_out()).unwrap_or(usize::MAX);
+                return Ok(match zlib_keeps(input, max_output) {
+                    Some(kept) if kept < whole => Inflation::EndsCheckFailedShort { kept, whole },
+                    _ => Inflation::Ends,
+                });
+            }
             Status::Ok | Status::BufError => {
                 if inflater.total_in() == before_in && inflater.total_out() == before_out {
                     return Err(format!(
@@ -498,6 +515,42 @@ pub(crate) fn deflate_reaches_its_end(
                 }
             }
         }
+    }
+}
+
+/// How many bytes `lopdf` keeps of a stream whose Adler-32 check fails, or `None` where it keeps
+/// them all (decision #183).
+///
+/// **`lopdf`'s own two lines, with the same crate and the same calls**, because the answer is a
+/// property of how `flate2`'s reader chunks its output and not of anything a standard says:
+/// `decompress_zlib` (`object.rs:1031`) does `read_capped(ZlibDecoder::new(input), &mut output,
+/// limit)` and, on an error, retries raw deflate **only if `output` is empty**. So
+///
+/// * `Ok` — the check passed, and there is nothing to declare;
+/// * `Err` with nothing read — the retry runs and returns the whole stream, so nothing is lost
+///   either, which is why a small stream failing its check is not declared;
+/// * `Err` with bytes already read — no retry, and those bytes are what the page is read from.
+///
+/// Replicating the chunking by hand would be a guess at a buffer size; measured, the boundary on
+/// this build sits between 20,150 and 40,300 inflated bytes, which is `read_to_end`'s growth and
+/// not a number worth writing down. Calling the same reader cannot drift from it.
+///
+/// **This is the one branch that collects output**, bounded by `max_output` as `lopdf`'s own is,
+/// and it is reached only by a stream whose check has already failed — never on a sound document.
+fn zlib_keeps(input: &[u8], max_output: usize) -> Option<usize> {
+    use std::io::Read;
+
+    let mut kept: Vec<u8> = Vec::new();
+    let capped = u64::try_from(max_output)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    match flate2::read::ZlibDecoder::new(input)
+        .take(capped)
+        .read_to_end(&mut kept)
+    {
+        Ok(_) => None,
+        Err(_) if kept.is_empty() => None,
+        Err(_) => Some(kept.len()),
     }
 }
 
@@ -847,7 +900,12 @@ pub(crate) fn read_as_rendered(bytes: &[u8], t: &Tokenised, ends: &[usize]) -> R
             b"A85" | b"ASCII85Decode" => text.ends_with(b"~>"),
             b"Fl" | b"FlateDecode" => {
                 match deflate_reaches_its_end(raw, crate::budget::MAX_DECODED_BYTES) {
-                    Ok(Inflation::Ends) => true,
+                    // Decision #183's third outcome answers this question the same way the first
+                    // does: the question here is where the data ENDS, so that the `EI` window can
+                    // be trusted, and both outcomes found the same end. Whether the check over
+                    // that data passed is a different question, declared where the page's own
+                    // streams declare it and not a reason to distrust the window.
+                    Ok(Inflation::Ends | Inflation::EndsCheckFailedShort { .. }) => true,
                     // Past the ceiling the end is not shown, and a window not shown to be the
                     // data's end is not read (review 2026-09-25).
                     Ok(Inflation::PastLimit) => {

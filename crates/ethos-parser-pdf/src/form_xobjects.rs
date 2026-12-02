@@ -161,8 +161,13 @@ impl<'d> PageForms<'d> {
             return Ok(Lookup::NotRun);
         };
         let label = format!("page {}, form {} {} R", self.page_number, id.0, id.1);
-        let Some((operations, bytes)) =
-            crate::extract::content_operations(doc, &label, vec![id], self.ops_left.get())?
+        let Some((operations, bytes)) = crate::extract::content_operations(
+            doc,
+            &label,
+            vec![id],
+            self.ops_left.get(),
+            self.budget,
+        )?
         else {
             return Ok(Lookup::PastLimit);
         };

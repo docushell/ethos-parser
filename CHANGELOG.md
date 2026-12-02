@@ -124,6 +124,67 @@ not move: it pins no recognizer.
 - All eight lines of `ocr/tests/data/expected.jsonl` were re-blessed and the only difference on
   every one is the rule id, checked line by line. Four mutations, each caught.
 
+### A content stream cut short by a failed check says so (decision #183)
+
+`lopdf`'s zlib reader drops the output of the read that fails an Adler-32 check and retries raw
+deflate **only when no read before it returned bytes**. So a stream whose check fails early comes
+back whole, and one whose check fails later comes back cut — at exit 0, `complete`, with the page's
+tail simply absent and nothing on the artifact to say it. Measured on a probe: a 1,000-line page
+whose check fails read as **813 lines**, and said nothing.
+
+That is now declared: **`content-stream-check-failed-short`**, document-scoped, carrying how many
+content streams it happened to and how many bytes of decoded content the backend did not return.
+
+**Declared and not refused**, which is the difference between this and decision #180. #180 refuses
+a stream whose deflate data does not reach its end, because that data is gone. Here the data is
+intact and reaches its end — every byte of it is recoverable — and what is short is only the buffer
+`lopdf` chose to return. Refusing it would take away documents that read today; saying nothing hid
+a fault that cost one measured 70,054-byte stream its last 123 of 1,900 text operations. So the
+reader keeps `lopdf`'s bytes and the artifact carries the fact.
+
+**What the text says, and what it refuses to say.** Known and stated: the check failed, on how many
+streams, and how many bytes of decoded content did not come back — the deflate data inflates to a
+length this engine measures, and the backend returned fewer. Not known and therefore not claimed:
+what those bytes held. A content stream's bytes are operators, so a missing tail may be a page's
+last paragraph, a single ruling line, or nothing that draws at all. It is not a count of lost text
+and the detail says in as many words that it must not be read as one.
+
+**Three outcomes where there were two.** `tagging::deflate_reaches_its_end` already re-ran the
+decode to answer one question; it now answers the third as well, and the discrimination is
+`lopdf`'s own two lines called with the same crate rather than replicated: `Ok` means the check
+passed, an error with nothing read means the retry returns the whole stream, and an error with
+bytes already read means those bytes are what the page is read from. Where that boundary sits is a
+property of `flate2`'s buffering — measured on this build, between 20,150 and 40,300 inflated bytes
+— and writing that number into the engine would have been a guess that rots on a patch bump.
+
+The channel is two atomics on `ContentBudget` and one parameter on `content_operations`. All three
+of its callers already hold a budget, so a page's own streams and a form XObject's are both
+covered, and a classification's failed check cannot reach an extract artifact because `classify`
+holds its own.
+
+**Reach: zero documents, and that was checked rather than assumed.** An independent byte-level
+census of every corpus here — 11,994 PDFs across fixtures, opendataloader-bench, two private sets,
+the DocuShell eval samples and both ParseBench sets — finds **23 documents** holding a zlib stream
+whose check fails. On none of them is that stream a page content stream large enough for the
+backend to lose bytes: the one large instance, in the private 981, is an embedded **font program**,
+and the other 22 hold streams of a few hundred bytes, which the retry returns whole. The A/B run
+confirms 0 fires on all of them. A declaration that fires nowhere today is still worth having —
+the fault is real, the probe shows it, and the next document carrying it will say so instead of
+reading short in silence — but the owner should know the reach is zero and not guess at it.
+
+**Proved as a declaration must be.** On the six probes, the only place it fires: every projection
+byte-identical, every other limitation identical in content and order, nothing ever removed,
+`profile_sha256` unmoved, and the affected page's Markdown the same 8,943 characters from the same
+813 nodes, with its limitation list going from 13 entries to 14. Across fixtures (76),
+opendataloader-bench (200), the private table-refusal set (58) and the sample (20): nothing added,
+nothing removed, every other limitation identical, every projection the same.
+
+**Still open, and the row in `OPEN-WORK.md` §6 is amended rather than struck.** Declaring the fault
+does not fix it: the missing bytes are recoverable, because the deflate data inflates whole and
+this engine measures that length before reporting the shortfall. Recovering them means inflating
+the stream here instead of taking the backend's buffer, which is a reader change rather than a
+declaration, and nothing has measured what it would move.
+
 ### A content stream that decodes in part is refused under all three filters, not one (decision
 #180)
 

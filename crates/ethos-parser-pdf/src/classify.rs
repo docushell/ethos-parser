@@ -457,7 +457,7 @@ impl FormTally<'_> {
             };
             let label = format!("page {}, form {} {} R", self.page_number, id.0, id.1);
             let (form_operations, bytes) =
-                crate::extract::content_operations(doc, &label, vec![id], self.left)?
+                crate::extract::content_operations(doc, &label, vec![id], self.left, self.content)?
                     .ok_or_else(|| crate::budget::page_operations_past_ceiling(self.page_number))?;
             self.left -= form_operations.len();
             self.content.charge(bytes, form_operations.len())?;

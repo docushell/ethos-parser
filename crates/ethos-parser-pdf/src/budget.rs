@@ -110,9 +110,36 @@ pub(crate) fn page_operations_past_ceiling(page_number: u32) -> EngineError {
 pub(crate) struct ContentBudget {
     operations: AtomicU64,
     bytes: AtomicU64,
+    /// Content streams whose deflate data reached its end and whose Adler-32 check failed with
+    /// bytes already returned, so `lopdf` kept a short buffer (decision #183).
+    checks_failed: AtomicU64,
+    /// The bytes those streams lost between them: what the data inflates to, less what `lopdf`
+    /// kept.
+    bytes_lost: AtomicU64,
 }
 
 impl ContentBudget {
+    /// Record one content stream `lopdf` returned short of a failed check, losing `lost` bytes
+    /// (decision #183).
+    ///
+    /// **On the budget rather than threaded back through four return types**, because this is the
+    /// one thing the budget already is: a per-reading tally every content stream of every page and
+    /// form XObject can reach, whichever thread reads it. It charges nothing and refuses nothing —
+    /// a failed check is declared, never a refusal (`docs/OPEN-WORK.md` §6).
+    pub(crate) fn note_check_failed(&self, lost: usize) {
+        self.checks_failed.fetch_add(1, Ordering::Relaxed);
+        self.bytes_lost
+            .fetch_add(u64::try_from(lost).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// `(streams, bytes lost)` for [`Self::note_check_failed`], read once when the document's
+    /// limitations are built.
+    pub(crate) fn failed_checks(&self) -> (u64, u64) {
+        (
+            self.checks_failed.load(Ordering::Relaxed),
+            self.bytes_lost.load(Ordering::Relaxed),
+        )
+    }
     /// Charge one page read whole: its decoded content bytes and its operations.
     pub(crate) fn charge(&self, bytes: usize, operations: usize) -> Result<(), EngineError> {
         let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);

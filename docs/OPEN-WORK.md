@@ -166,6 +166,19 @@ boxes, which doc 22 refused.
 
 ## 5. Ready now — no decision needed
 
+- ~~**A content stream cut short by a failed Adler-32 check says nothing**~~ — **done
+  2026-12-01, decision #183.** `deflate_reaches_its_end` told two outcomes apart where there are
+  three: data that does not reach its end (refused since #180), data that ends with its check
+  passing, and data that ends with the check failing **and bytes already returned**, which is the
+  only one that loses content. The third declares `content-stream-check-failed-short`, document
+  -scoped, with the stream count and the bytes the backend did not return. The discrimination is
+  `lopdf`'s own retry condition, called with the same crate rather than replicated, so a stream
+  failing its check early — returned whole — is not declared. It fires on no document in any
+  corpus here, and the behaviour is shown on a probe instead: a 1,000-line page read as 813 lines
+  at exit 0 with no limitation before, and declares one after, with the same 813 lines. Nothing
+  else moves: every projection byte-identical, every other limitation identical in content and
+  order, nothing removed, no profile hash moved.
+
 - ~~**A `LZWDecode` or `ASCII85Decode` content stream corrupt part way is read in part and
   accepted**~~ — **done 2026-11-30, decision #180.** `content_operations` checked
   `FlateDecode` only; `lopdf` returns a partial decode as a success for all three filters it
@@ -264,7 +277,7 @@ boxes, which doc 22 refused.
 | A later string in the same text object as a run of no known advance — a font with no widths, or one under `/Identity-V`, which writes down the page (decision #80) — is reported where that run starts, with no new placement between them: the pen does not travel over codes of no known width | `font-widths-absent`'s detail for `/Identity-V`; doc 22's last update |
 | ~~An ODT or ODP heading is on the wire as a heading and projects as a **paragraph**~~ — **fixed 2026-09-20**, see §5 | [`28-HEADINGS-SCOPE.md`](28-HEADINGS-SCOPE.md) §6.2, amended |
 | On `nist-sp-800-53Ar5` page 47, 23 characters of a turned table header (`Assessor /`, `Assessment Team`) are absent from the extract | `docs/measurements/rotated-text/README.md` |
-| A `FlateDecode` content stream whose Adler-32 check fails on a later read is cut short as a success: `lopdf`'s zlib reader drops the output of the read that fails and retries raw deflate only when no read before it returned bytes, so a stream failing its check on its first read comes back whole and one failing later comes back short. Refusing it would change the output of documents that read today, so the reader keeps `lopdf`'s bytes. The tokeniser refuses the cut where it lands inside an operation; between two operations nothing does (one 70,054-byte stream lost its last 123 of 1,900 text operations). Decision #180 closed the truncation case for all three filters and left this one | `tagging.rs::deflate_reaches_its_end` |
+| A `FlateDecode` content stream whose Adler-32 check fails on a later read is cut short, and the artifact now **says so** without recovering it (decision #183): `lopdf`'s zlib reader drops the output of the read that fails and retries raw deflate only when no read before it returned bytes, so a stream failing its check on its first read comes back whole and one failing later comes back short. The reader keeps `lopdf`'s bytes — refusing would take away documents that read today — and declares `content-stream-check-failed-short` with the stream count and the bytes of decoded content that did not come back. **Still open, and this is what the declaration does not close:** the missing bytes are *recoverable*, because the deflate data reaches its end and inflates whole; the engine measures that length and then reports the shortfall rather than reading the stream itself. What those bytes held is also not knowable from the count — a content stream's bytes are operators, so a missing tail may be a paragraph, one ruling line, or nothing that draws. Recovering them is a reader change (inflate the stream here rather than take the backend's buffer), not a declaration, and nothing has measured what it would move. Measured reach: 0 documents in 11,994 PDFs across every corpus here; 23 hold a stream whose check fails and on none of them is it a page content stream large enough to lose bytes | `tagging.rs::deflate_reaches_its_end`, `limitations.rs::content_stream_check_failed_short` |
 | Five gate documents cite one `(page, mcid)` pair from two structure elements; the reader keeps the last binding it walked | `measurements/auto-tagging/README.md` §1 |
 | `docs/measurements/block-subdivision/structelem.py` drops every `/P` whose `/K` holds more than a bare integer (a paragraph with a link), so `probe3b.py`'s population is 314 of 407 paragraphs | `measurements/auto-tagging/README.md` §1 |
 | `page_heading_lines` keys a line by its `origin_y`, so on a page set in columns a heading is one line with the prose beside it: the line is neither all bold nor a label, and no heading clause reads it — `01030000000189`'s one heading scores MHS 0.0000 where the same style on `01030000000188` scores 0.9684. Repaired and measured (MHS 0.7146 -> 0.7320, 6 fewer false headings, every made-up probe byte-identical), **not landed**: the repair moves 3 of 107 documents down, which the standing zero-tolerance per-document bar refuses — and the same bar refuses the ground truth's own headings, 17 up and 2 down | [`measurements/headings/README.md`](measurements/headings/README.md), appendix 2026-11-27 |

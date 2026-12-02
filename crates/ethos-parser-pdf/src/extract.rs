@@ -3563,6 +3563,15 @@ fn extract_counted(
     if !tracks_refusals.is_empty() {
         limitations.push(lim::tracks_candidate_refused(&tracks_refusals));
     }
+    // Decision #183: content streams the backend returned short of a failed check, from every
+    // page and every form XObject of this reading. Read once, from the one tally they all reach.
+    let (checks_failed, bytes_lost) = content.failed_checks();
+    if checks_failed > 0 {
+        limitations.push(lim::content_stream_check_failed_short(
+            checks_failed,
+            bytes_lost,
+        ));
+    }
 
     // v1-S3. Four facts about the structure tree, each declared only where it is true. A
     // capability that says "this profile looks" is worth having only if the artifact also says
@@ -4425,7 +4434,7 @@ pub(crate) fn page_operations(
     budget.refusal()?;
     let label = format!("page {page_number}");
     let Some((operations, bytes)) =
-        content_operations(doc, &label, doc.get_page_contents(page_id), limit)?
+        content_operations(doc, &label, doc.get_page_contents(page_id), limit, budget)?
     else {
         return Ok(None);
     };
@@ -4471,6 +4480,7 @@ pub(crate) fn content_operations(
     label: &str,
     streams: Vec<lopdf::ObjectId>,
     limit: usize,
+    budget: &crate::budget::ContentBudget,
 ) -> Result<Option<(Vec<lopdf::content::Operation>, usize)>, EngineError> {
     use crate::budget::{NotDecoded, MAX_DECODED_BYTES};
     use crate::tagging::Inflation;
@@ -4553,8 +4563,14 @@ pub(crate) fn content_operations(
                 what: "content stream".into(),
                 detail: format!("{label}, stream {} {}: {detail}", id.0, id.1),
             })?;
-            if reach == Inflation::PastLimit {
-                return Err(past_ceiling());
+            match reach {
+                Inflation::PastLimit => return Err(past_ceiling()),
+                // Decision #183. Declared, not refused: the bytes `lopdf` returned are still what
+                // the page is read from, and refusing would take away a document that reads.
+                Inflation::EndsCheckFailedShort { kept, whole } => {
+                    budget.note_check_failed(whole.saturating_sub(kept));
+                }
+                Inflation::Ends => {}
             }
         }
         // Decoded here rather than through `get_page_content`, whose fallback for a filter it

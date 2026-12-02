@@ -65,6 +65,26 @@ pub const XREF_ENTRY_PADDED: &str = "xref-entry-padded";
 /// [`crate::xref::trim_after_eof`] for the repair and its preconditions.
 pub const TRAILING_BYTES_TRIMMED: &str = "trailing-bytes-trimmed";
 
+/// A content stream's deflate data reached its end, its Adler-32 check failed, and the backend
+/// returned the stream **short** (decision #183).
+///
+/// **Here and not in core's `codes`, on the merits.** Core's module holds the codes a capability
+/// or a *rule* partners — the four table-rule refusals among them. This one says what the backend
+/// did with a stream of this document, which is [`XREF_ENTRY_PADDED`]'s and
+/// [`TRAILING_BYTES_TRIMMED`]'s class exactly: a `lopdf` boundary, PDF-only, document-scoped,
+/// counted. It is the thirteenth code in this module and the count in
+/// `every_code_is_stable_kebab_case` moves with it.
+///
+/// **Declared, not refused, and that was the owner's call.** Decision #180 closed the three
+/// filters' *truncation* case by refusing it, because a stream whose data does not reach its end
+/// has lost data nobody can recover. This one is different in the way that matters: the deflate
+/// data is intact and reaches its end — every byte is recoverable — and what is short is only what
+/// `lopdf` chose to return. Refusing it would take away documents that read today, which the
+/// standing per-document bar forbids; saying nothing hid a fault that cost one measured
+/// 70,054-byte stream its last 123 of 1,900 text operations at exit 0. So the artifact says what
+/// happened and the reader keeps `lopdf`'s bytes.
+pub const CONTENT_STREAM_CHECK_FAILED_SHORT: &str = "content-stream-check-failed-short";
+
 /// `classify` reads no structure tree, so its exit 0 does not predict `extract`'s.
 ///
 /// Declared on every classification. `classify` counts operators and resources over the sampled
@@ -325,6 +345,40 @@ pub fn trailing_bytes_trimmed(bytes_trimmed: u32) -> Limitation {
     Limitation::document(
         TRAILING_BYTES_TRIMMED,
         crate::xref::trimmed_detail(bytes_trimmed),
+    )
+}
+
+/// Content streams the backend returned short of a failed Adler-32 check (decision #183).
+///
+/// **What it says is bounded by what is known**, which is the whole design of it. Known: the
+/// check failed, on how many streams, and how many bytes of decoded content the backend did not
+/// return — the deflate data inflates to a length this engine measures, and `lopdf` returned
+/// fewer. Not known, and therefore not claimed: what those bytes held. A content stream's bytes
+/// are operators, so a missing tail may be a page's last paragraph, one table rule, or nothing
+/// that draws at all, and the count of operations or characters lost is not derivable without
+/// reading a stream the backend has already decided not to return.
+///
+/// Document-scoped and counted, as [`trailing_bytes_trimmed`] is: the fact is about these bytes,
+/// not about the profile.
+pub fn content_stream_check_failed_short(streams: u64, bytes_lost: u64) -> Limitation {
+    Limitation::document(
+        CONTENT_STREAM_CHECK_FAILED_SHORT,
+        format!(
+            "{streams} content stream(s) of this document carry deflate data that reaches its end \
+             and FAILS ITS ADLER-32 CHECK, and the backend returned {bytes_lost} fewer byte(s) of \
+             decoded content than that data inflates to. The page is read from the bytes it \
+             returned, so the text, boxes and locators in this artifact are real and nothing is \
+             invented — but the tail of each affected stream is NOT in the artifact, and no \
+             limitation on a shorter read says so. WHAT THOSE BYTES HELD IS NOT STATED, because it \
+             is not known: a content stream's bytes are operators, so a missing tail may be the \
+             page's last paragraph, a single ruling line, or nothing that draws at all. It is not a \
+             count of lost text and must not be read as one. The check failing is the document's \
+             own integrity claim about those bytes failing; `lopdf`'s zlib reader drops the output \
+             of the read that fails and retries raw deflate only where no read before it returned \
+             bytes, so a stream failing early comes back whole and is not counted here. Nothing \
+             was refused and nothing was repaired: decision #180 refuses a stream whose data does \
+             NOT reach its end, where the data itself is gone, and this stream's data is intact.",
+        ),
     )
 }
 
@@ -1259,7 +1313,7 @@ mod tests {
     use ethos_parser_core::LimitationScope;
 
     /// Every code this module emits, in one place, so a rename is a visible event.
-    const PDF_CODES: [&str; 14] = [
+    const PDF_CODES: [&str; 15] = [
         TRAILING_BYTES_TRIMMED,
         CLASSIFY_SAMPLE_BOUND,
         BACKEND_XREF_STRICT_20_BYTE,
@@ -1271,6 +1325,8 @@ mod tests {
         // said *every code* over five of the seven `pub const` spellings in this file, and the
         // two it omitted are wire spellings a caller matches on exactly like the other five.
         XREF_ENTRY_PADDED,
+        // Decision #183's, the thirteenth.
+        CONTENT_STREAM_CHECK_FAILED_SHORT,
         BROKEN_FONT_ENCODING,
         UNMAPPED_CODES_READ_FROM_FONT,
         ENCRYPTED_EMPTY_USER_PASSWORD,
@@ -1298,11 +1354,14 @@ mod tests {
             .collect();
         assert_eq!(
             declared.len(),
-            12,
-            "this module declares {} `pub const` code(s): {declared:?}. Twelve is the number at \
-             decision #177, which added `trailing-bytes-trimmed` beside `xref-entry-padded` for \
-             the second bounded repair; eleven was the number at decision #43, which added \
-             `unmapped-codes-read-from-font`. A new one belongs in `PDF_CODES` too.",
+            13,
+            "this module declares {} `pub const` code(s): {declared:?}. Thirteen is the number at \
+             decision #183, which added `content-stream-check-failed-short` beside \
+             `trailing-bytes-trimmed` — the backend-boundary family, where a fact about what \
+             `lopdf` did with this document's bytes belongs; twelve was the number at decision \
+             #177, which added `trailing-bytes-trimmed` for the second bounded repair, and eleven \
+             at decision #43, which added `unmapped-codes-read-from-font`. A new one belongs in \
+             `PDF_CODES` too.",
             declared.len()
         );
         for code in &declared {

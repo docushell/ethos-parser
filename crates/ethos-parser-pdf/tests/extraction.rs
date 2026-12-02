@@ -9214,7 +9214,15 @@ fn a_flate_stream_after_another_filter_that_does_not_reach_its_end_is_refused() 
 /// Numbered lines, so a decode cut short is visibly short rather than empty or whole.
 fn numbered_lines(n: usize) -> Vec<u8> {
     (0..n)
-        .map(|i| format!("BT /F1 12 Tf 72 {} Td (Line {i:02}) Tj ET\n", 130 - 6 * i))
+        // The y coordinate wraps every twenty lines, so a page of hundreds — which decision #183
+        // needs, to reach the size where the backend returns a stream short — stays on the page
+        // and does not run the subtraction below zero. The first twenty are unchanged.
+        .map(|i| {
+            format!(
+                "BT /F1 12 Tf 72 {} Td (Line {i:02}) Tj ET\n",
+                130 - 6 * (i % 20)
+            )
+        })
         .collect::<String>()
         .into_bytes()
 }
@@ -9346,6 +9354,93 @@ fn the_lock_file_resolves_one_weezl_for_the_checker_and_the_decoder() {
         "Cargo.lock holds {} `weezl` entries ({versions:?}). The LZW check and `lopdf`'s LZW \
          decoder must be the same decoder, or a refusal is about a decode nobody performed.",
         versions.len()
+    );
+}
+
+// -------------------------------------------------------------------------------------------
+// A failed check that cuts the stream short is declared (decision #183)
+// -------------------------------------------------------------------------------------------
+
+/// `body` deflated with a zlib header and a **wrong** Adler-32 trailer.
+fn wrong_check(body: &[u8]) -> Vec<u8> {
+    let mut bad = zlib(body);
+    *bad.last_mut().expect("a zlib stream has a trailer") ^= 0xff;
+    bad
+}
+
+/// **A `FlateDecode` content stream the backend returns short of a failed Adler-32 check is
+/// declared** (decision #183), and one it returns whole is not.
+///
+/// `lopdf`'s zlib reader drops the output of the read that fails the check and retries raw deflate
+/// only where no read before it returned bytes, so a small stream failing its check comes back
+/// whole and a large one comes back cut — silently, at exit 0, `complete`, with the page's tail
+/// simply absent. Decision #180 refuses a stream whose data does not reach its end; this one's
+/// data does, so the bytes are kept and the artifact says what happened.
+///
+/// Both halves are asserted because the discrimination is the whole design: a declaration that
+/// fired on every failed check would be claiming a loss on documents that lost nothing.
+#[test]
+fn a_content_stream_cut_short_by_its_failed_check_is_declared() {
+    // Where `lopdf` stops returning the whole stream is a property of `flate2`'s buffering, so it
+    // is searched, not written down: the smallest page here whose runs come back short.
+    let short = (1..=40)
+        .map(|k| k * 50)
+        .find_map(|n| {
+            let body = numbered_lines(n);
+            let a = extracted(&under("FlateDecode", &wrong_check(&body))).ok()?;
+            (runs(&a).len() < n).then_some((n, a))
+        })
+        .expect("some page size comes back short of a failed check");
+    let (lines, artifact) = short;
+
+    let codes = codes_of(&artifact);
+    assert!(
+        codes.contains(&ethos_parser_pdf::limitations::CONTENT_STREAM_CHECK_FAILED_SHORT),
+        "a page read short of a failed check must say so: {codes:?}"
+    );
+    let detail = artifact
+        .assurance
+        .limitations
+        .iter()
+        .find(|l| l.code == ethos_parser_pdf::limitations::CONTENT_STREAM_CHECK_FAILED_SHORT)
+        .map(|l| l.detail.clone())
+        .expect("the limitation carries its detail");
+    assert!(
+        detail.starts_with("1 content stream(s)"),
+        "one stream, counted: {detail}"
+    );
+    assert!(
+        detail.contains("fewer byte(s) of decoded content"),
+        "and the bytes the backend did not return: {detail}"
+    );
+
+    // **The same page with a sound check reads whole and declares nothing**, so the declaration is
+    // about the check and not about the size.
+    let whole = extracted(&under("FlateDecode", &zlib(&numbered_lines(lines)))).expect("reads");
+    assert_eq!(runs(&whole).len(), lines, "the control, check passing");
+    assert!(
+        !codes_of(&whole)
+            .contains(&ethos_parser_pdf::limitations::CONTENT_STREAM_CHECK_FAILED_SHORT),
+        "a sound stream declares nothing: {:?}",
+        codes_of(&whole)
+    );
+
+    // **And a small stream whose check also fails is NOT declared**, because `lopdf`'s retry
+    // returns it whole: nothing was lost, so there is nothing to say.
+    let small = extracted(&under("FlateDecode", &wrong_check(MEASURED))).expect("reads");
+    assert_eq!(
+        runs(&small)
+            .iter()
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>(),
+        ["Measured"],
+        "the retry returned the whole stream"
+    );
+    assert!(
+        !codes_of(&small)
+            .contains(&ethos_parser_pdf::limitations::CONTENT_STREAM_CHECK_FAILED_SHORT),
+        "a failed check that lost nothing declares nothing: {:?}",
+        codes_of(&small)
     );
 }
 
