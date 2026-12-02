@@ -114,6 +114,7 @@ in its README table.
 | docling | 0.882 | 0.898 | 0.887 | 0.824 | 0.762 |
 | marker | 0.861 | 0.890 | 0.808 | 0.796 | 53.932 |
 | unstructured [hi_res] | 0.841 | 0.904 | 0.588 | 0.749 | 3.008 |
+| **ethos-parser + `--ocr`** | **0.839** | 0.901 | 0.667 | 0.717 | — |
 | **ethos-parser** | **0.837** | 0.899 | 0.667 | 0.715 | — |
 | edgeparse | 0.837 | 0.894 | 0.717 | 0.706 | 0.036 |
 | opendataloader | 0.831 | 0.902 | 0.489 | 0.739 | 0.015 |
@@ -123,9 +124,17 @@ in its README table.
 | markitdown | 0.589 | 0.844 | 0.273 | 0.000 | 0.114 |
 | liteparse | 0.576 | 0.866 | 0.000 | 0.000 | 1.061 |
 
-- ethos-parser places 6th of 13, above edgeparse (its 0.8373 to edgeparse's 0.8370, both printed
-  0.837), opendataloader and mineru (0.831). Two hybrid variants, whose results the benchmark's
-  repository carries but whose README does not list, also score above it: 0.877 and 0.845.
+- ethos-parser places 7th of 14 with the `--ocr` row beside it, and 6th of 13 without — above
+  edgeparse (its 0.8373 to edgeparse's 0.8370, both printed 0.837), opendataloader and mineru
+  (0.831). Two hybrid variants, whose results the benchmark's repository carries but whose README
+  does not list, also score above it: 0.877 and 0.845.
+- **The `--ocr` row, measured 2026-12-03 on decision #186.** Its whole margin over the default is
+  **one document of 200**: the corpus's single page carrying no drawn text, which goes overall
+  0.2191 → 0.6019 (NID 0.4381 → 0.9681, MHS 0.0 → 0.2357). On the other 199 the lane changes
+  nothing, because a recognizer has nothing to add to a page whose text is already drawn. **TEDS is
+  identical in both lanes** — a recognizer reads glyphs, not table structure — so the lane does not
+  narrow the table gap to the rows above. Measured per document as well as in the mean: 0 documents
+  score lower under `--ocr` than under the default.
 - Its adapter asks for `markdown --unstyled` (decision #158): the reading-order metric compares the
   Markdown's raw characters, and the benchmark's ground truth writes no bold or underline, so the
   marks for a run's style would count as wrong characters. The text is as without the flag.
