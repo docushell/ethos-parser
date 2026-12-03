@@ -292,6 +292,10 @@ Callers match on these, so they are named here rather than left to the implement
 | `assurance.page_states[]` | `{index, state}` for **every** authorized page, 1-based |
 | `assurance.terminal_state` | `complete` \| `partial` \| `refused` |
 
+Since decision #190 a page that draws text and kept no run of it is `unsupported`, and the run
+`partial`; a page that kept any run is `processed`, and its `lost` and `kept` say the rest, with no
+threshold.
+
 Four rules, each with a test rather than a convention behind it:
 
 1. **No capability `true` without a named proof test, and no capability `false` without a declared

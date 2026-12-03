@@ -966,8 +966,8 @@ fn coverage_reconciles_across_the_corpus() {
         );
         assert_eq!(
             e.pages.len() as u32,
-            e.assurance.coverage.pages_processed,
-            "{id}: the page list and the processed count must agree"
+            e.assurance.coverage.pages_processed + e.assurance.coverage.pages_unsupported,
+            "{id}: the page list is the pages read, one that kept no run among them"
         );
         assert!(e.assurance.every_gap_names_a_declared_limitation(), "{id}");
 

@@ -450,7 +450,8 @@ computed from either way.
 
 No page budget: a tag written under `--max-pages` would leave a tree that reaches some pages, and
 the document would then be refused by the first row above for the rest of its life. The writer
-reads the whole document or none of it.
+reads the whole document or none of it. Since decision #190 a page that draws text and kept no run
+of it is not `processed` either, and its document is refused by the same rule.
 
 ### 3.7 The writer checks its own output before emitting it
 

@@ -83,10 +83,11 @@ pub struct ExtractArtifact {
     pub reading_order_rule: String,
     /// Total pages.
     pub page_count: u32,
-    /// Per-page results for the **processed** pages, in page order.
+    /// Per-page results for the pages **read**, in page order.
     ///
     /// A page missing from this list was not read; [`Assurance::page_states`] says which of the
-    /// reasons applied. Its absence is never evidence that the page holds no text.
+    /// reasons applied. Its absence is never evidence that the page holds no text, and neither is
+    /// an empty run list on a page whose state is not `processed` (decision #190).
     pub pages: Vec<PageExtract>,
     /// The outline the catalog declares, in `/First`/`/Next` order (`outlines-v3`).
     ///
@@ -3475,6 +3476,7 @@ fn extract_counted(
         stroke_refusals.extend(y.stroke_refusals);
         unruled_refusals.extend(y.unruled_refusals);
         tracks_refusals.extend(y.tracks_refusals);
+        let mut state = PageState::Processed;
         if y.encoding_dropped_runs > 0 {
             if encoding_dropped_runs == 0 {
                 encoding_detail = y.encoding_detail;
@@ -3482,11 +3484,16 @@ fn extract_counted(
             encoding_dropped_runs = declare(encoding_dropped_runs, y.encoding_dropped_runs);
             let drawn = y.page.runs.iter();
             let kept = drawn.filter(|r| r.derivation != DerivationClass::Recognized);
+            let kept = declared_len(kept.count());
             limitations.push(lim::broken_font_encoding_on_page(
                 page_number,
                 y.encoding_dropped_runs,
-                declared_len(kept.count()),
+                kept,
             ));
+            // Decision #190. Its empty run list is this profile's gap, not the page's text.
+            if kept == 0 {
+                state = PageState::Unsupported(lim::BROKEN_FONT_ENCODING.to_string());
+            }
         }
         font_read_runs = declare(font_read_runs, y.font_read_runs);
         mcids_unbound = declare(mcids_unbound, y.mcids_unbound);
@@ -3544,7 +3551,7 @@ fn extract_counted(
         doc_em_tally.merge(&y.em_tally);
         page_states.push(PageStateEntry {
             index: page_number,
-            state: PageState::Processed,
+            state,
         });
     }
     limitations.extend(font_limitations);

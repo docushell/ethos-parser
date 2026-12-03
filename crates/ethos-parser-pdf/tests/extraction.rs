@@ -2197,21 +2197,26 @@ fn a_document_that_decodes_nothing_is_refused_rather_than_emptied() {
 /// are computed, so the document is genuinely well-formed and the only thing wrong with it is the
 /// encoding.
 fn pdf_with_only_unmappable_text() -> Vec<u8> {
-    let widths: String = std::iter::repeat_n("500", 95).collect::<Vec<_>>().join(" ");
-    let stream = b"BT /F1 24 Tf 1 0 0 1 72 40 Tm (\\310\\311\\312) Tj ET";
+    pdf_of_pages(&[UNMAPPABLE])
+}
 
-    let objects: Vec<Vec<u8>> = vec![
+/// A show no font here maps: three codes `/Differences` names after glyphs that do not exist.
+const UNMAPPABLE: &str = "BT /F1 24 Tf 1 0 0 1 72 40 Tm (\\310\\311\\312) Tj ET";
+
+/// One page per content stream, all drawn through the font [`UNMAPPABLE`] needs.
+fn pdf_of_pages(contents: &[&str]) -> Vec<u8> {
+    let widths = vec!["500"; 95].join(" ");
+    let kids: Vec<String> = (0..contents.len())
+        .map(|i| format!("{} 0 R", 4 + 2 * i))
+        .collect();
+    let mut objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] \
-           /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
-            .to_vec(),
-        format!("<< /Length {} >>\nstream\n", stream.len())
-            .into_bytes()
-            .into_iter()
-            .chain(stream.iter().copied())
-            .chain(b"\nendstream".iter().copied())
-            .collect(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            kids.len()
+        )
+        .into_bytes(),
         format!(
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding \
              /BaseEncoding /WinAnsiEncoding /Differences [200 /nonexistentglyphone \
@@ -2220,7 +2225,63 @@ fn pdf_with_only_unmappable_text() -> Vec<u8> {
         )
         .into_bytes(),
     ];
+    for (i, content) in contents.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                5 + 2 * i
+            )
+            .into_bytes(),
+        );
+        objects.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
+    }
     pdf_from_objects(&objects)
+}
+
+/// **A page that kept no run of its text is not `processed`, and the rest of the document is.**
+///
+/// Page 2 draws text and none of it could be mapped, so its empty run list says nothing about the
+/// page; `unsupported` says so in its state, and the run is partial. Page 1 lost a run and kept
+/// one: its counts say so and no threshold does, so it stays processed. Page 3 is blank, which is
+/// the page an emptied one must not be confused with.
+#[test]
+fn a_page_that_kept_no_run_is_unsupported() {
+    use ethos_parser_core::{PageState, ProcessingTerminalState};
+    let some = format!("BT /F1 24 Tf 1 0 0 1 72 110 Tm (Readable) Tj ET {UNMAPPABLE}");
+    let a = extract_bytes(&pdf_of_pages(&[&some, UNMAPPABLE, ""])).expect("two pages read");
+    let code = ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
+    let states: Vec<&PageState> = a.assurance.page_states.iter().map(|e| &e.state).collect();
+    assert_eq!(
+        states,
+        [
+            &PageState::Processed,
+            &PageState::Unsupported(code.into()),
+            &PageState::Processed
+        ]
+    );
+    assert!(
+        matches!(a.assurance.terminal_state, ProcessingTerminalState::Partial(g)
+            if g.pages_not_processed == 1 && g.first_gap_page == 2),
+        "{:?}",
+        a.assurance.terminal_state
+    );
+    assert!(a.assurance.every_gap_names_a_declared_limitation());
+    // The page keeps its record: only its state says its text is missing.
+    assert_eq!(a.pages.len(), 3);
+    let losses: Vec<(u32, u32, Option<u32>)> = a
+        .assurance
+        .source_losses()
+        .iter()
+        .map(|l| (l.page, l.lost, l.kept))
+        .collect();
+    assert_eq!(losses, [(1, 1, Some(1)), (2, 1, Some(0))]);
 }
 
 /// **A figure region and an image name the runs drawn inside them, and the runs stay text**

@@ -1442,6 +1442,34 @@ fn a_document_drawing_text_through_a_form_is_refused() {
     assert!(e.to_string().contains("through a form XObject"), "{e}");
 }
 
+/// **A page whose text was all lost is a page the writer cannot tag**, so the document is refused
+/// by the rule for a page that was not processed (§3.6): a tree that reaches only some of it.
+#[test]
+fn a_document_with_a_page_that_kept_no_run_is_refused() {
+    let mut doc =
+        lopdf::Document::load_mem(&engine_fixture("broken-font-encoding")).expect("loads");
+    let first = doc.get_pages()[&1];
+    let mut page = doc.get_dictionary(first).expect("a page").clone();
+    let pages = page.get(b"Parent").unwrap().as_reference().unwrap();
+    let only_lost = b"BT /F1 24 Tf 1 0 0 1 72 40 Tm (\\310\\311\\312) Tj ET".to_vec();
+    let content = doc.add_object(lopdf::Stream::new(lopdf::Dictionary::new(), only_lost));
+    page.set("Contents", content);
+    let second = doc.add_object(page);
+    let tree = doc.get_dictionary_mut(pages).expect("the page tree");
+    tree.set("Kids", vec![first.into(), second.into()]);
+    tree.set("Count", 2);
+    let mut bytes = Vec::new();
+    doc.save_to(&mut bytes).expect("saves");
+
+    let e = tag(&bytes).expect_err("a tree would reach only some of the document");
+    assert_eq!(e.code(), "unsupported", "got {e}");
+    assert!(
+        e.to_string().contains("page 2 was not processed")
+            && e.to_string().contains("broken-font-encoding"),
+        "{e}"
+    );
+}
+
 /// **A document the empty user password opened is refused by both writers, as encrypted.**
 /// `lopdf` decrypts such a document at load and removes `/Encrypt`, so a rewrite writes it back
 /// in the clear with its permissions gone: `overlay` did, exit 0, and `tag` refused only in its
