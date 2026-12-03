@@ -156,10 +156,21 @@ fn write_value(value: &Value, out: &mut Vec<u8>) -> Result<(), C14nError> {
 /// Minimal escaping. Non-ASCII is emitted literally and never normalized: extracted text is
 /// evidence, and NFC-folding it would silently change bytes a citation may quote.
 fn write_string(s: &str, out: &mut Vec<u8>) {
+    let bytes = s.as_bytes();
+    out.reserve(bytes.len() + 2);
     out.push(b'"');
+    // Nearly every string and key needs no escape and is copied whole. The fold has no early exit,
+    // so the check is not a branch per byte.
+    let escapes = bytes.iter().fold(false, |found, &b| {
+        found | (b < 0x20) | (b == b'"') | (b == b'\\')
+    });
+    if !escapes {
+        out.extend_from_slice(bytes);
+        out.push(b'"');
+        return;
+    }
     // Byte-wise: every byte of a multi-byte UTF-8 sequence is >= 0x80, so the only bytes that need
     // escaping are the ASCII ones below, and everything between two of them is copied as one run.
-    let bytes = s.as_bytes();
     let mut run = 0;
     for (i, &b) in bytes.iter().enumerate() {
         let short: &[u8] = match b {
@@ -1722,6 +1733,24 @@ mod tests {
                         .prop_map(Arriving::Object),
                 ]
             })
+    }
+
+    /// Every ASCII byte at every place in strings up to 70 long: an escape is seen wherever it
+    /// stands, and no other byte is taken for one.
+    #[test]
+    fn write_string_sees_an_escape_at_every_place() {
+        for len in 1..=70 {
+            for at in 0..len {
+                for b in 0..0x80u8 {
+                    let mut bytes = vec![b'x'; len];
+                    bytes[at] = b;
+                    let s = String::from_utf8(bytes).unwrap();
+                    let mut out = Vec::new();
+                    write_string(&s, &mut out);
+                    assert_eq!(out, serde_json::to_string(&s).unwrap().into_bytes());
+                }
+            }
+        }
     }
 
     /// Strings dense in what `write_string` escapes — every C0 control, the quote, the

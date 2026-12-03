@@ -1307,3 +1307,46 @@ p50 31.1 → 31.2 ms, p95 37.5 → 37.4 ms, 2.8% fewer instructions in all; 189 
   change for library users.
 - Skipping the overprint check's range query on rows no earlier run reaches: 0.26% fewer
   instructions, within noise.
+
+## 22. A string is checked for escapes before it is copied
+
+**Run 2026-12-03.** A = `72d9f0c`; B = A with the change below. Release builds on an Apple M4 Pro.
+Nine interleaved rounds, each side taking every place in the round, medians of the per-round change;
+A′ is a second copy of A's binary, so its column is the noise. B hashes the same as A, with the same
+exit code and stderr, on 1,581 documents — the engine, office and gate fixtures, opendataloader-bench's
+200 and every tenth ParseBench-2 document: `extract`, `markdown --source` and `elements --source` at
+one thread and at four, and `html`, `ground`, `markdown` and `elements` on the artifacts of the 1,574
+that `extract` reads.
+
+### Why
+
+`sample` on `extract` of `nist-sp-800-53Ar5` at one thread put 61% of the CPU in the canonical
+writer, and 22% in `write_string`: a branch on every byte of every string and key, nearly none of
+which needs an escape.
+
+### What changed
+
+`write_string` asks once whether any byte needs an escape, without a branch per byte, and copies the
+string whole where none does. The escaping loop is unchanged for the rest.
+
+### Readings
+
+| document | command | wall A′ vs A | wall B vs A | instructions B vs A |
+| --- | --- | ---: | ---: | ---: |
+| nist-sp-800-53Ar5 | extract, one thread | −0.5% | **−7.6%** (11.76 → 10.82 s) | −7.10% |
+| nist-sp-800-53Ar5 | extract, twelve threads | −1.5% | −2.7%, within noise | −7.11% |
+| nist-sp-800-53Ar5 | markdown --source | 0.0% | +1.3%, within noise | −4.13% |
+| nist-sp-800-37r2 | markdown artifact.json | 0.0% | **−4.7%** (1.94 → 1.85 s) | −4.92% |
+| nist-sp-800-37r2 | ground artifact.json | 0.0% | **−5.9%** (2.03 → 1.91 s) | −5.02% |
+| irs-fw9 | extract | — | too short to time | −3.72% |
+
+Instructions vary by 0.06% between A and A′. Peak RSS does not rise on any of the six.
+
+### Not done
+
+- The same check eight bytes at a time in a `u64`: 0.1 to 0.7 points fewer instructions in five
+  rounds, but a smaller gain on the clock than the plain fold's on every run long enough to time,
+  and more code.
+- No check at all on a struct's field names, which are literals: 1.0 to 1.6 points more off the
+  clock at one thread and on saved artifacts, but 27 MiB more peak RSS at one thread, and a
+  `#[serde(rename)]` holding a quote would then print a broken artifact.

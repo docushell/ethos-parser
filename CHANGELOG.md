@@ -38,6 +38,20 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A string is checked for escapes before it is copied
+
+**The canonical writer branched on every byte of every string and key**, and nearly none needs an
+escape: 22% of `extract`'s CPU on `nist-sp-800-53Ar5` at one thread. It now asks once, without a
+branch per byte, and copies the string whole where none does. **No byte moves**: over 1,581
+documents, `extract`, `markdown`, `html`, `elements` and `ground` hash the same before and after.
+
+- **Measured** against a second copy of the old binary as the noise (nine interleaved rounds): `extract`
+  of `53Ar5` at one thread −7.6% of the clock (noise −0.5%), `markdown` and `ground` on
+  `nist-sp-800-37r2`'s saved artifact −4.7% and −5.9% (noise 0.0%). At twelve threads `extract` runs
+  7.1% fewer instructions and its clock does not leave the noise, nor does `markdown --source`'s.
+  [`memory-ceiling` §22](docs/measurements/memory-ceiling/README.md) has the readings and the two
+  variants not taken.
+
 ### The Node SDK fingerprints an artifact of any size it accepts, and both SDKs do it faster
 
 **`nodeGet` on a 247 MB artifact threw `RangeError: Invalid array length`**, and so did `ground` and
