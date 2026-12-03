@@ -1033,7 +1033,33 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
         }),
         None => repr,
     };
-    emit_representation(repr.inspect(|r| hint_ocr(r, OCR_ON_SOURCE)))
+    emit_representation(repr.inspect(|r| {
+        hint_undecoded(r);
+        hint_ocr(r, OCR_ON_SOURCE);
+    }))
+}
+
+/// Name on stderr the text runs the reader could not decode and left out: one line, the count the
+/// record states. The Markdown, HTML and elements artifacts carry no limitation, so without this
+/// a document that lost text projects to the rest of it and says nothing; stdout stays the
+/// artifact.
+///
+/// A limitation has no field for the count: `broken_font_encoding`'s `detail` opens with it. A
+/// record whose detail does not is named without one.
+fn hint_undecoded(repr: &ethos_parser_core::DocumentRepresentation) {
+    use ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
+    let limitations = &repr.payload().assurance.limitations;
+    if let Some(l) = limitations.iter().find(|l| l.code == BROKEN_FONT_ENCODING) {
+        let runs = match l.detail.split(' ').next().map(str::parse::<u32>) {
+            Some(Ok(n)) => n.to_string(),
+            _ => "some".into(),
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "engine: {runs} text run(s) could not be decoded and are left out, so the text is \
+             incomplete [{BROKEN_FONT_ENCODING}]"
+        );
+    }
 }
 
 /// How [`hint_ocr`] asks for the recognizer on the command that read the source.
@@ -1422,6 +1448,7 @@ fn run_markdown(args: MarkdownArgs) -> ExitCode {
             Ok(r) => r,
             Err(e) => return fail(&e),
         };
+    hint_undecoded(&repr);
     hint_ocr(
         &repr,
         if args.source.is_some() {
@@ -1474,6 +1501,7 @@ fn run_elements(args: ElementsArgs) -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
+    hint_undecoded(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
     let artifact = match ethos_parser_core::to_elements(&repr, &Profile::default().parser_version) {
         Ok(a) => a,
@@ -1577,6 +1605,7 @@ fn run_html(args: HtmlArgs) -> ExitCode {
     if let Err(e) = repr.verify_fingerprint() {
         return fail(&e);
     }
+    hint_undecoded(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
 
     let profile = Profile::default();

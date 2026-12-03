@@ -2656,6 +2656,52 @@ fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
     }
 }
 
+/// **Text the reader could not decode is named on stderr, once, by every command that reads or
+/// projects it.** The record counts the runs under `broken-font-encoding`; no Markdown, HTML or
+/// elements artifact carries a limitation, so without the line a document that lost text projects
+/// to the rest of it and says nothing. A document that lost none gets no line.
+#[test]
+fn text_that_could_not_be_decoded_is_named_on_stderr() {
+    let dir = scratch("undecoded");
+    let lossy = engine_fixture("broken-font-encoding");
+    let lossy = lossy.to_str().unwrap();
+    let extracted = engine(&["extract", lossy]);
+    let record = dir.join("lossy.json");
+    std::fs::write(&record, &extracted.stdout).expect("write the record");
+    let record = record.to_str().unwrap();
+    let one_step = engine(&["markdown", "--source", lossy]);
+    let two_step = engine(&["markdown", record]);
+    assert_eq!(one_step.stdout, two_step.stdout, "stdout is the artifact");
+    for (what, out) in [
+        ("extract", extracted),
+        ("markdown --source", one_step),
+        ("markdown", two_step),
+        ("html", engine(&["html", record])),
+        ("elements", engine(&["elements", record])),
+        (
+            "elements --source",
+            engine(&["elements", "--source", lossy]),
+        ),
+    ] {
+        assert_eq!(out.status.code(), Some(0), "{what}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{what}: one line: {stderr}");
+        assert!(
+            stderr.contains("1 text run(s)") && stderr.contains("[broken-font-encoding]"),
+            "{what}: {stderr}"
+        );
+    }
+
+    let whole = engine_fixture("leading-gap-two-blocks");
+    for args in [
+        vec!["extract", whole.to_str().unwrap()],
+        vec!["elements", "--source", whole.to_str().unwrap()],
+    ] {
+        let out = engine(&args);
+        assert!(out.stderr.is_empty(), "{args:?}: {:?}", out.stderr);
+    }
+}
+
 /// **A scan `--ocr` does not read names its reason on stderr** (decision #132): the Markdown
 /// artifact carries no limitation, so without this line `markdown --source --ocr` on a CCITT scan
 /// exits 0 with empty Markdown and says nothing. stdout is unchanged. The recognizer is
