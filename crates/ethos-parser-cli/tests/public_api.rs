@@ -339,6 +339,7 @@ const CORE: &[&str] = &[
     "HEADING_INFERENCE_RULE_V6",
     "HEADING_INFERENCE_RULE_V7",
     "HEADING_INFERENCE_RULE_V8",
+    "HEADING_INFERENCE_RULE_V9",
     // Decision #38. The layout-unit rule id.
     "LAYOUT_UNIT_RULE_V1",
     "LAYOUT_UNIT_RULE_V2",

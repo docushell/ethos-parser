@@ -659,14 +659,36 @@ fn page_heading_lines(
         .collect();
 
     let mut tally = EmTally::default();
-    let mut by_line: std::collections::BTreeMap<(Option<u32>, bool, i64), Vec<usize>> =
+    // **The key is read against the run before it in reading order, never across the page**
+    // (`type-size-v9`, decision #187). `markdown.rs`'s `LineKey` is consulted that way — its
+    // `same_line` asks it of the *next* node — and this keyed a map instead, so every run a page
+    // drew at one `origin_y` was one line however far apart they stood. On a two-column page the
+    // reading-order cut found no column for, a heading in one column was joined to the other
+    // column's prose, the joined line was not all bold and ran to twice a column's width, and
+    // neither the bold clause nor the label tier could read it
+    // (`docs/measurements/headings/README.md` §18).
+    let mut ordered: Vec<Vec<usize>> = Vec::new();
+    let mut previous: Option<(Option<u32>, bool, i64)> = None;
+    // The body em's own line count stays keyed by the baseline, which is what `BODY_MIN_LINES`
+    // was measured against: splitting a two-column baseline in two doubles the lines a size runs
+    // on, and moving the reference the ranks are read against is a decision of its own, not a
+    // consequence of reading a candidate line correctly. On `01030000000185` the two counts
+    // disagree — at the split count 11.96pt reaches ten lines and becomes the body, which demotes
+    // a 14.35pt title to a label.
+    let mut baselines: std::collections::BTreeMap<(Option<u32>, bool, i64), Vec<usize>> =
         std::collections::BTreeMap::new();
     for (i, (run, t)) in runs.iter().zip(&typed).enumerate() {
         tally.add(t);
-        by_line
-            .entry((run.region, t.artifact, run.locator.origin_y))
-            .or_default()
-            .push(i);
+        let key = (run.region, t.artifact, run.locator.origin_y);
+        baselines.entry(key).or_default().push(i);
+        match ordered.last_mut() {
+            Some(line) if previous == Some(key) => line.push(i),
+            _ => ordered.push(vec![i]),
+        }
+        previous = Some(key);
+    }
+    for indices in baselines.values() {
+        tally.add_line(&indices.iter().map(|&i| typed[i]).collect::<Vec<_>>());
     }
     // Decision #38. The lines in reading order — `runs` is in its final order, so a line's first
     // run places it — because the bold clause reads whether a line stands apart: where the
@@ -674,9 +696,8 @@ fn page_heading_lines(
     // not one, a caption as often as a heading), or, opening with a section number, where the
     // nearest measured line above it does not continue it by the layout-unit rule's own geometry
     // (`-v4`): a numbered heading is often set tight over its text. A line with no measured box
-    // stands apart from nothing.
-    let mut ordered: Vec<Vec<usize>> = by_line.into_values().collect();
-    ordered.sort_unstable_by_key(|indices| indices.first().copied());
+    // stands apart from nothing. The lines are already in that order, because they were built by
+    // walking `runs` in it; the sort a map's key order needed is gone with the map.
     let members: Vec<Vec<Typed>> = ordered
         .iter()
         .map(|indices| indices.iter().map(|&i| typed[i]).collect())
@@ -701,7 +722,6 @@ fn page_heading_lines(
     // on many lines); only a line that could be a heading is kept for the verdict.
     let mut lines = Vec::new();
     for (n, indices) in ordered.iter().enumerate() {
-        tally.add_line(&members[n]);
         // Each run as read (decision #54), so a line read right to left opens where its reader
         // starts it: its section number is the one it opens with, its full stop the one it ends at.
         let text: String = indices.iter().map(|&i| runs[i].reading_text()).collect();
@@ -985,7 +1005,7 @@ fn extract_page(
     // decision #94, its tree tags no heading — and the profile names the rule; any other id,
     // `not-run-for-this-format` included, runs nothing.
     let infer_headings = profile.heading_inference_rule
-        == ethos_parser_core::HEADING_INFERENCE_RULE_V8
+        == ethos_parser_core::HEADING_INFERENCE_RULE_V9
         && (no_author_structure(structure.as_ref())
             || structure.as_ref().is_some_and(|t| !t.declares_headings()));
     let mut heading_lines: HeadingLines = Vec::new();
@@ -5090,6 +5110,82 @@ pub(crate) fn page_resources(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One run of a made-up page, for [`page_heading_lines`]: its reading-order position is its
+    /// position in the slice, as the production caller's is.
+    fn heading_run(x: i64, y: i64, text: &str, bold: bool) -> TextRun {
+        TextRun {
+            read_beside: None,
+            id: ethos_parser_core::NodeId::from_parts(IdKind::Span, 1),
+            region: None,
+            block: None,
+            layout_unit: None,
+            inferred_heading: false,
+            inferred_heading_level: None,
+            bold,
+            italic: false,
+            weight: None,
+            script: None,
+            strikeout: false,
+            underline: false,
+            furniture: None,
+            reading: None,
+            text: text.to_string(),
+            char_codes: text.chars().map(|c| c as u32).collect(),
+            scalar_code_mismatch: false,
+            synthesized: Vec::new(),
+            font_id: "F1".into(),
+            font_size: 1_000,
+            locator: PdfLocator {
+                page: 1,
+                origin_x: x,
+                origin_y: y,
+                advance: None,
+            },
+            geometry: ethos_parser_core::GeometryPresence::Absent(
+                ethos_parser_core::GeometryAbsence::NotReportedByReader,
+            ),
+            mcid: None,
+            structural: None,
+            derivation: DerivationClass::Extracted,
+            findings: Vec::new(),
+            recognized: None,
+        }
+    }
+
+    /// **A line is the runs sharing a baseline that reading order puts together** — not every run
+    /// of the page drawn at that height (`type-size-v9`, decision #187).
+    ///
+    /// [`page_heading_lines`]'s own doc says a line is `markdown.rs`'s `LineKey`, and that key is
+    /// consulted there against the *next* node in reading order. Here it keyed a map, so every run
+    /// of a page at one `origin_y` was one line however far apart they were drawn. On a two-column
+    /// page the reading-order cut found no column for — 17 of the 19 opendataloader-bench documents
+    /// whose heading this engine writes as a bold line carry no region at all — a section heading in
+    /// the right column was joined to the left column's prose: the line was not all bold, so
+    /// neither the bold clause nor the label tier read it, and `01030000000189`'s one heading,
+    /// `4.3.2 Alignment Tuning`, was never a candidate while `01030000000188`'s siblings were.
+    #[test]
+    fn a_line_is_the_runs_reading_order_puts_on_one_baseline() {
+        // Two columns at one baseline: prose on the left, a bold heading on the right. Reading
+        // order reads the left column, then the right, so the two are not adjacent by accident.
+        let runs = vec![
+            heading_run(5_000, 20_000, "the left column's prose runs on", false),
+            heading_run(5_000, 19_000, "and goes on below it", false),
+            heading_run(30_000, 20_000, "Alignment Tuning", true),
+            heading_run(30_000, 19_000, "the right column's own prose", false),
+        ];
+        let ems: Vec<Option<i64>> = vec![Some(1_000); runs.len()];
+        let (lines, _) = page_heading_lines(&runs, &ems, &[]);
+        let groups: Vec<&Vec<usize>> = lines.iter().map(|(indices, _)| indices).collect();
+        assert!(
+            groups.iter().any(|g| g.as_slice() == [2]),
+            "the heading is its own line, not the left column's: {groups:?}"
+        );
+        assert!(
+            !groups.iter().any(|g| g.contains(&0) && g.contains(&2)),
+            "no line holds both columns: {groups:?}"
+        );
+    }
 
     /// Decision #161 (PR 58's review): the images' area is their union inside the visible box — what
     /// two paint over the same place counts once, what lies outside the box not at all, and parts

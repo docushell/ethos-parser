@@ -1762,6 +1762,44 @@ pub const HEADING_INFERENCE_RULE_V7: &str = "type-size-v7";
 /// `B.2`, a heading.
 pub const HEADING_INFERENCE_RULE_V8: &str = "type-size-v8";
 
+/// [`HEADING_INFERENCE_RULE_V8`] **with a line read as the runs reading order puts on one
+/// baseline, and a one-character line read by its type** (decision #187).
+///
+/// **A line is the runs reading order puts on one baseline**, never every run a page drew at that
+/// height. `page_heading_lines` says a line is `markdown.rs`'s `LineKey`, and that key is asked of
+/// the *next* node in reading order; it keyed a map instead. On a two-column page the
+/// reading-order cut found no column for — 17 of the 19 opendataloader-bench documents whose
+/// heading this engine writes as a bold line carry no `region` at all — a heading in one column
+/// was joined to the other column's prose: the joined line was not all bold and ran to twice a
+/// column's width, so neither the bold clause nor the label tier could read it.
+/// `01030000000189`'s one heading, `4.3.2 Alignment Tuning`, was never a candidate while
+/// `01030000000188`'s siblings, set the same way on a page whose columns the cut did find, were.
+///
+/// **And the size clause reads a one-character line by its type.** The two travel together because
+/// the repair makes the second necessary: the minimum em holds a drop cap down only while the body
+/// text beside it shares its line, so a drop cap at the head of a column becomes a line of its own
+/// and one letter would be the document's level 1. A **digit** reads at any size —
+/// `01030000000021` opens `# 2` over `# The Lost Homeland`, a chapter's number alone. A **letter**
+/// reads unless the line is set at twice the body em or more, which is a drop cap by its own
+/// definition: it is sunk into the lines it opens, so its type spans two or more of them. **Any
+/// other single character reads at no size** — a folio's rule, a bullet, an ampersand between two
+/// halves of a title, a dingbat.
+///
+/// A flat two-character floor was built first and is **refused**: it deleted five headings whose
+/// ground truth names them, the section letters of two alphabetical indexes — ParseBench-2's
+/// `text_misc__overlapping` heads its sections `# M`, `# O`, `# P` and
+/// `text_multicolumns__3collist` heads two with `# U` and `# V`. A single letter heading an
+/// index's section is a section of the document, so counting characters was the wrong question.
+///
+/// Measured on opendataloader-bench (`docs/measurements/headings/README.md` §18): overall
+/// 0.837265 -> 0.839213, MHS 0.714550 -> 0.725587, NID 0.898662 -> 0.898677, TEDS identical; eight
+/// dimensions up on five documents and one down, `01030000000007`, where the engine now writes the
+/// ground truth's own heading at the ground truth's own level.
+/// `type-size-v9` deliberately leaves out the third narrowing measured beside it — a caption
+/// ranking nowhere — which raised the mean further and cost `01030000000036` its only ranked
+/// line, which the standing bar on this work forbids.
+pub const HEADING_INFERENCE_RULE_V9: &str = "type-size-v9";
+
 /// The layout-unit rule decision #38 ships: **lines joined by their own spacing**.
 ///
 /// On a document that declares no author structure, each page's lines — the runs sharing one
@@ -3050,7 +3088,7 @@ pub struct Profile {
     pub text_box_rule: String,
     /// Version id of the heading-inference rule in force (decision #29).
     ///
-    /// See [`HEADING_INFERENCE_RULE_V8`]. Its own field and not a fold into `struct_tree_rule`,
+    /// See [`HEADING_INFERENCE_RULE_V9`]. Its own field and not a fold into `struct_tree_rule`,
     /// which names the reading of the document's own tree: this rule runs exactly where that one
     /// found nothing, and one id covering both would make every *tagged* document's artifact
     /// non-comparable across a change to a rule that never ran on it — `html_rule`'s argument
@@ -3285,7 +3323,7 @@ impl Default for Profile {
             struct_tree_rule: STRUCT_TREE_RULE_V3.to_string(),
             outline_rule: OUTLINE_RULE_V3.to_string(),
             text_box_rule: TEXT_BOX_RULE_V2.to_string(),
-            heading_inference_rule: HEADING_INFERENCE_RULE_V8.to_string(),
+            heading_inference_rule: HEADING_INFERENCE_RULE_V9.to_string(),
             layout_unit_rule: LAYOUT_UNIT_RULE_V7.to_string(),
             furniture_rule: FURNITURE_RULE_V1.to_string(),
             figure_rule: FIGURE_RULE_V1.to_string(),
@@ -4705,7 +4743,7 @@ mod tests {
         let bytes = Profile::default().canonical_bytes().unwrap();
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
-            r#"{"backend":{"components":{"flate2":"1.1.9","read-fonts":"0.36.0","skrifa":"0.39.0","unicode-bidi":"0.3.18"},"name":"lopdf","version":"0.44.0"},"capabilities":{"annotations":true,"char_offsets":true,"figures":true,"form_fields":true,"html":true,"images":true,"markdown":true,"measured_ink_boxes":true,"multi_column_reading_order":true,"outlines":true,"page_screenshots":false,"spans":true,"structural_locators":true,"tables":true},"classify_sample_pages":8,"cmap_data_version":"annex-d-encodings-5","coordinate_system":{"origin":"top-left","unit":"centipoint"},"drawn_box_rule":"drawn-boxes-v1","figure_rule":"figure-regions-v1","font_metrics_data_version":"core14-afm-2","form_annotation_rule":"form-annotations-v3","furniture_rule":"margin-bands-v1","heading_inference_rule":"type-size-v8","html_rule":"html-blocks-v17","layout_unit_rule":"line-units-v7","locate_rule":"locate-scalar-exact-v1","markdown_rule":"markdown-blocks-v17","observation_rule":"page-observations-v5","outline_rule":"outlines-v3","page_budget":{"mode":"unlimited"},"parser_version":"0.67.0-dev.1","quantum_per_point":100,"raster_dpi":{"mode":"not_emitted"},"reading_order_rule":"gutter-columns-v5","recognizer":{"mode":"not_pinned"},"right_to_left_rule":"right-to-left-lines-v1","struct_tree_rule":"struct-tree-v3","table_detection":{"charts":"bar-labels-v3","lines":"point-labels-v1","pies":"slice-labels-v1","ruled":"ruled-rects-v14","stroke_ruled":"stroke-ruled-v2","tagged":"tagged-tables-v2","tracks":"whitespace-tracks-v16","unruled":"unruled-align-v1"},"text_box_rule":"advance-over-font-envelope-v2","text_code_rule":"declared-font-codes-v5","unicode_data_version":"std-unicode-16.0.0","verifier":{"mode":"not_pinned"},"xref_repair":{"mode":"pad-19-to-20-and-trim-after-eof-v1"}}"#,
+            r#"{"backend":{"components":{"flate2":"1.1.9","read-fonts":"0.36.0","skrifa":"0.39.0","unicode-bidi":"0.3.18"},"name":"lopdf","version":"0.44.0"},"capabilities":{"annotations":true,"char_offsets":true,"figures":true,"form_fields":true,"html":true,"images":true,"markdown":true,"measured_ink_boxes":true,"multi_column_reading_order":true,"outlines":true,"page_screenshots":false,"spans":true,"structural_locators":true,"tables":true},"classify_sample_pages":8,"cmap_data_version":"annex-d-encodings-5","coordinate_system":{"origin":"top-left","unit":"centipoint"},"drawn_box_rule":"drawn-boxes-v1","figure_rule":"figure-regions-v1","font_metrics_data_version":"core14-afm-2","form_annotation_rule":"form-annotations-v3","furniture_rule":"margin-bands-v1","heading_inference_rule":"type-size-v9","html_rule":"html-blocks-v17","layout_unit_rule":"line-units-v7","locate_rule":"locate-scalar-exact-v1","markdown_rule":"markdown-blocks-v17","observation_rule":"page-observations-v5","outline_rule":"outlines-v3","page_budget":{"mode":"unlimited"},"parser_version":"0.67.0-dev.1","quantum_per_point":100,"raster_dpi":{"mode":"not_emitted"},"reading_order_rule":"gutter-columns-v5","recognizer":{"mode":"not_pinned"},"right_to_left_rule":"right-to-left-lines-v1","struct_tree_rule":"struct-tree-v3","table_detection":{"charts":"bar-labels-v3","lines":"point-labels-v1","pies":"slice-labels-v1","ruled":"ruled-rects-v14","stroke_ruled":"stroke-ruled-v2","tagged":"tagged-tables-v2","tracks":"whitespace-tracks-v16","unruled":"unruled-align-v1"},"text_box_rule":"advance-over-font-envelope-v2","text_code_rule":"declared-font-codes-v5","unicode_data_version":"std-unicode-16.0.0","verifier":{"mode":"not_pinned"},"xref_repair":{"mode":"pad-19-to-20-and-trim-after-eof-v1"}}"#,
             "the v0 profile changed. Expected causes: a crate version bump (parser_version is \
              part of identity, so a new build IS a new profile — that is by design), or a new \
              field or rule id. Update this vector and the hash below from this test's own output \
@@ -4715,7 +4753,7 @@ mod tests {
         );
         assert_eq!(
             Profile::default().profile_sha256().unwrap().to_string(),
-            "sha256:48abc1c9a1243668f5a487bdbc2846139e6a04b74b8872e73fed8b1fb38d2588"
+            "sha256:72e0a9cd7fa7aa060a19b8840a365bb360a896f28b4474c1a1d959becbba49c1"
         );
     }
 
