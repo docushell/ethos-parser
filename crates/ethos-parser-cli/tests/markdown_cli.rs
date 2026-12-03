@@ -2687,7 +2687,9 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         assert_eq!(stderr.lines().count(), 1, "{what}: one line: {stderr}");
         assert!(
-            stderr.contains("1 text run(s)") && stderr.contains("[broken-font-encoding]"),
+            stderr.contains("1 text run(s)")
+                && stderr.contains("page 1 (1 text run(s) lost, 1 kept)")
+                && stderr.contains("[broken-font-encoding]"),
             "{what}: {stderr}"
         );
     }
@@ -2700,6 +2702,36 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
         let out = engine(&args);
         assert!(out.stderr.is_empty(), "{args:?}: {:?}", out.stderr);
     }
+}
+
+/// The line names ten pages and counts the rest, so a long damaged document does not write a line
+/// a log cannot hold. The record still names every page.
+#[test]
+fn the_undecoded_line_names_ten_pages_and_counts_the_rest() {
+    use lopdf::Object;
+    let mut doc = lopdf::Document::load(engine_fixture("broken-font-encoding")).expect("loads");
+    let first = doc.get_pages()[&1];
+    let page = doc.get_dictionary(first).expect("a page").clone();
+    let pages = page.get(b"Parent").unwrap().as_reference().unwrap();
+    let mut kids = vec![Object::Reference(first)];
+    kids.extend((0..11).map(|_| Object::Reference(doc.add_object(page.clone()))));
+    let tree = doc.get_dictionary_mut(pages).expect("the page tree");
+    tree.set("Kids", kids);
+    tree.set("Count", 12);
+    let twelve = scratch("undecoded-pages").join("twelve.pdf");
+    doc.save(&twelve).expect("saves");
+
+    let out = engine(&["markdown", "--source", twelve.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("12 text run(s)")
+            && stderr.contains("page 2 (1 text run(s) lost, 1 kept)")
+            && stderr.contains("page 10 (")
+            && stderr.contains(", 2 more page(s) [")
+            && !stderr.contains("page 11 ("),
+        "{stderr}"
+    );
 }
 
 /// **A scan `--ocr` does not read names its reason on stderr** (decision #132): the Markdown

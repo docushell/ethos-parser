@@ -2739,7 +2739,7 @@ pub(crate) struct PageTrace {
 /// The per-page counters docs/23-AUTO-TAGGING-SCOPE.md §3.7 names, taken from `PageYield` before
 /// the fold sums them.
 ///
-/// Each reaches the artifact only as a document total inside one limitation —
+/// Each reaches the artifact as a document total inside one limitation —
 /// `inline-images-not-emitted(n)`, `xobject-name-unresolved(n)`,
 /// `form-xobject-text-not-descended(n)`, `mcid-property-list-by-name(n)`,
 /// `broken-font-encoding(n)` — so two pages that drift in opposite directions read back with
@@ -3479,6 +3479,13 @@ fn extract_counted(
                 encoding_detail = y.encoding_detail;
             }
             encoding_dropped_runs = declare(encoding_dropped_runs, y.encoding_dropped_runs);
+            let drawn = y.page.runs.iter();
+            let kept = drawn.filter(|r| r.derivation != DerivationClass::Recognized);
+            limitations.push(lim::broken_font_encoding_on_page(
+                page_number,
+                y.encoding_dropped_runs,
+                declared_len(kept.count()),
+            ));
         }
         font_read_runs = declare(font_read_runs, y.font_read_runs);
         mcids_unbound = declare(mcids_unbound, y.mcids_unbound);

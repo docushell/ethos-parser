@@ -1039,27 +1039,62 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
     }))
 }
 
-/// Name on stderr the text runs the reader could not decode and left out: one line, the count the
-/// record states. The Markdown, HTML and elements artifacts carry no limitation, so without this
-/// a document that lost text projects to the rest of it and says nothing; stdout stays the
-/// artifact.
+/// The pages [`hint_undecoded`] names before it counts the rest: the line stays one a log can hold.
+const UNDECODED_PAGES_NAMED: usize = 10;
+
+/// Name on stderr the text runs the reader could not decode and left out: one line, the document's
+/// count and each page with what it lost and kept. The Markdown, HTML and elements artifacts carry
+/// no limitation, so without this a document that lost text projects to the rest of it and says
+/// nothing; stdout stays the artifact.
 ///
-/// A limitation has no field for the count: `broken_font_encoding`'s `detail` opens with it. A
-/// record whose detail does not is named without one.
+/// A limitation has no field for a count: each `detail` opens with it, the document's as its first
+/// word and a page's up to its colon. A record written before the pages were counted has no page
+/// entry and is named by its total alone; one whose detail opens otherwise, without a number. A
+/// record is its author's text, so a control character in it is written as a space.
 fn hint_undecoded(repr: &ethos_parser_core::DocumentRepresentation) {
+    use ethos_parser_core::LimitationScope::{Document, Page};
     use ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
-    let limitations = &repr.payload().assurance.limitations;
-    if let Some(l) = limitations.iter().find(|l| l.code == BROKEN_FONT_ENCODING) {
-        let runs = match l.detail.split(' ').next().map(str::parse::<u32>) {
-            Some(Ok(n)) => n.to_string(),
-            _ => "some".into(),
-        };
-        let _ = writeln!(
-            std::io::stderr(),
-            "engine: {runs} text run(s) could not be decoded and are left out, so the text is \
-             incomplete [{BROKEN_FONT_ENCODING}]"
-        );
+    let mut runs = None;
+    let mut pages = Vec::new();
+    for l in &repr.payload().assurance.limitations {
+        if l.code != BROKEN_FONT_ENCODING {
+            continue;
+        }
+        match l.scope {
+            Document => runs = l.detail.split(' ').next().map(str::parse::<u32>),
+            Page(n) => pages.push((n, l.detail.split(':').next().unwrap_or_default())),
+            _ => {}
+        }
     }
+    if runs.is_none() && pages.is_empty() {
+        return;
+    }
+    let runs = match runs {
+        Some(Ok(n)) => n.to_string(),
+        _ => "some".into(),
+    };
+    pages.sort_unstable();
+    let mut named: Vec<String> = pages
+        .iter()
+        .take(UNDECODED_PAGES_NAMED)
+        .map(|(n, counts)| format!("page {n} ({})", counts.replace(char::is_control, " ")))
+        .collect();
+    if pages.len() > UNDECODED_PAGES_NAMED {
+        named.push(format!(
+            "{} more page(s)",
+            pages.len() - UNDECODED_PAGES_NAMED
+        ));
+    }
+    let at = if named.is_empty() {
+        String::new()
+    } else {
+        format!(": {}", named.join(", "))
+    };
+    let _ = writeln!(
+        std::io::stderr(),
+        "engine: {runs} text run(s) could not be decoded and are left out, so the text is \
+         incomplete{at} [{BROKEN_FONT_ENCODING}]"
+    );
 }
 
 /// How [`hint_ocr`] asks for the recognizer on the command that read the source.

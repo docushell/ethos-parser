@@ -434,6 +434,25 @@ pub fn broken_font_encoding(runs_dropped: u32, detail: &str) -> Limitation {
     )
 }
 
+/// The same gap as [`broken_font_encoding`], stated on the page it cost: how many runs the page
+/// lost and how many it kept. The document total names no page, so a page that kept 2 of its 317
+/// runs read as whole, and `page_binding_status` called a negative search over it a real
+/// observation. Two counts and no ratio: the reader judges.
+///
+/// `kept` counts runs read from the page's own text, not recognized ones. The detail opens with
+/// both counts, up to the colon, which the CLI's stderr line repeats.
+pub fn broken_font_encoding_on_page(page: u32, lost: u32, kept: u32) -> Limitation {
+    Limitation::page(
+        page,
+        BROKEN_FONT_ENCODING,
+        format!(
+            "{lost} text run(s) lost, {kept} kept: this profile could not map the lost runs' \
+             character codes, so they are omitted and this page's text is incomplete. A short or \
+             empty run list on this page is a declared gap, not a sparse page."
+        ),
+    )
+}
+
 /// The document-scoped limitation for pages where the alignment rule refused a candidate grid.
 ///
 /// **The near-miss disclosure** (`docs/history/09-V1-MILESTONES.md` S2, decision 7). Columns that almost

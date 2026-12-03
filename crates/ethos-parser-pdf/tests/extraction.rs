@@ -2089,7 +2089,10 @@ fn a_broken_font_encoding_drops_its_run_and_declares_it() {
         .assurance
         .limitations
         .iter()
-        .find(|l| l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING)
+        .find(|l| {
+            l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING
+                && l.scope == ethos_parser_core::LimitationScope::Document
+        })
         .expect("a dropped run must be declared, not silently absent");
     assert!(
         lim.detail.contains("1 text run"),
@@ -2109,6 +2112,39 @@ fn a_broken_font_encoding_drops_its_run_and_declares_it() {
         lim.detail.contains("must not infer"),
         "the declaration must warn against reading absence as blankness: {}",
         lim.detail
+    );
+}
+
+/// **A page that lost runs says which page it is, how many it lost and how many it kept.**
+///
+/// The document total names no page, so a page that kept 6 of its 7 runs read as whole. Page 2 of
+/// this fixture draws the same seven runs as page 1 through a font that maps all but one; page 1
+/// must get no entry, and a query bound to page 2 is no longer a real observation.
+#[test]
+fn a_page_that_lost_runs_names_itself_and_both_counts() {
+    use ethos_parser_core::{LimitationScope, PageBindingResult};
+    let a = extract_ok(engine_fx("shared-content-stream"));
+    let code = ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
+    let pages: Vec<(LimitationScope, &str)> = a
+        .assurance
+        .limitations
+        .iter()
+        .filter(|l| l.code == code && l.scope != LimitationScope::Document)
+        .map(|l| (l.scope, l.detail.as_str()))
+        .collect();
+    assert_eq!(pages.len(), 1, "only the page that lost a run: {pages:?}");
+    assert_eq!(pages[0].0, LimitationScope::Page(2));
+    assert!(
+        pages[0].1.starts_with("1 text run(s) lost, 6 kept:"),
+        "{}",
+        pages[0].1
+    );
+    assert_eq!(a.assurance.page_binding_status(1), PageBindingResult::Ok);
+    assert_eq!(
+        a.assurance.page_binding_status(2),
+        PageBindingResult::CapabilityLimited {
+            limitation_code: code.to_string()
+        }
     );
 }
 
@@ -9914,7 +9950,10 @@ fn a_dropped_run_still_advances_the_pen() {
             a.assurance
                 .limitations
                 .iter()
-                .filter(|l| l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING)
+                .filter(|l| {
+                    l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING
+                        && l.scope == ethos_parser_core::LimitationScope::Document
+                })
                 .count()
                 .to_string(),
             box_of,
