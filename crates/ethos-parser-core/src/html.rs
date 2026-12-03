@@ -114,7 +114,9 @@ use crate::{sha256_hex_bytes, ArtifactIdentity, DocumentRepresentation, EngineEr
 pub const HTML_ARTIFACT_TYPE: &str = "ethos.html.v1";
 
 /// Semantic version of the artifact *shape*, independent of the parser build.
-pub const HTML_SCHEMA_VERSION: &str = "1.0.0";
+///
+/// `1.1.0` at decision #189: the artifact gained `source_losses`, always written.
+pub const HTML_SCHEMA_VERSION: &str = "1.1.0";
 
 /// The projection rule v1.1-S4 ships.
 ///
@@ -217,6 +219,8 @@ pub struct HtmlArtifact {
     pub anchor_map: AnchorMap,
     /// The census of what reached the HTML and what did not.
     pub coverage: Coverage,
+    /// What the source lost before the record, as [`crate::MarkdownArtifact::source_losses`].
+    pub source_losses: Vec<crate::SourceLoss>,
     /// What of a drafting model's blocks this artifact writes and leaves out, page by page, as
     /// [`crate::MarkdownArtifact::proposed`] (decision #147).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1145,6 +1149,7 @@ pub fn to_html_with(
         html,
         anchor_map,
         coverage,
+        source_losses: payload.assurance.source_losses(),
         proposed: cursor.map(crate::proposed::Cursor::finish),
     };
     artifact.validate()?;

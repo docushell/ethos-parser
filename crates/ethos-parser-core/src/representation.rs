@@ -89,7 +89,11 @@ pub const REPRESENTATION_ARTIFACT_TYPE: &str = "ethos.parser.representation.v0";
 /// (decision #84), absent under `struct-tree-v2` and wherever no numbered element holds a block;
 /// and a figure region and an image's attributes name the runs whose origin their box holds
 /// (decision #97), [`crate::FigureRecord::runs_inside`] and [`ImageAttributes::runs_inside`].
-pub const REPRESENTATION_SCHEMA_VERSION: &str = "0.8.0";
+///
+/// `0.9.0` at decision #189: [`crate::Limitation`] gained `lost` and `kept`, which a projection
+/// copies as its `source_losses`. A page that lost text under `0.8.0` carries neither, so a
+/// projection of that record would say nothing was lost; this build refuses it instead.
+pub const REPRESENTATION_SCHEMA_VERSION: &str = "0.9.0";
 
 /// What was read: the media type and the digest of the exact source bytes.
 ///

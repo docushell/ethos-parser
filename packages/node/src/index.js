@@ -114,7 +114,7 @@ export const REPRESENTATION_ARTIFACT_TYPE = "ethos.parser.representation.v0";
  * The one representation shape this package reads, beside `REPRESENTATION_ARTIFACT_TYPE`.
  * `crates/ethos-parser-cli/tests/sdk_versions.rs` pins both to the engine's.
  */
-const REPRESENTATION_SCHEMA_VERSION = "0.8.0";
+const REPRESENTATION_SCHEMA_VERSION = "0.9.0";
 
 // -------------------------------------------------------------------------------------------
 // The public surface — four functions, and not one of them names a coordinate
@@ -126,6 +126,9 @@ const REPRESENTATION_SCHEMA_VERSION = "0.8.0";
  *
  * Every locator a later call needs is minted here. Pass this object back to {@link ground} or
  * {@link nodeGet} rather than composing one.
+ *
+ * A page that lost text says so in the artifact: an entry of its `assurance.limitations` holding
+ * `lost`, with the page in `scope` and `kept` beside it.
  *
  * @param {string} pdfPath Path to the document, in any of those formats.
  * @returns {object} The parsed canonical artifact.

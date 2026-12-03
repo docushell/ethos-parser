@@ -16,7 +16,8 @@
     "markdown_rule",
     "markdown",
     "anchor_map",
-    "coverage"
+    "coverage",
+    "source_losses"
   ],
   "properties": {
     "artifact_type": {
@@ -24,7 +25,7 @@
     },
     "schema_version": {
       "type": "string",
-      "const": "1.1.0"
+      "const": "1.2.0"
     },
     "parser_version": {
       "type": "string",
@@ -223,6 +224,9 @@
         }
       }
     },
+    "source_losses": {
+      "$ref": "urn:ethos-parser:draft-schema:limitation:0#/$defs/source_losses"
+    },
     "proposed": {
       "type": "object",
       "additionalProperties": false,
@@ -367,10 +371,11 @@
       },
       "markdown": "Hello Ethos\n",
       "markdown_rule": "markdown-blocks-v17",
-      "parser_version": "0.66.0",
+      "parser_version": "0.67.0-dev.1",
       "profile_sha256": "sha256:48abc1c9a1243668f5a487bdbc2846139e6a04b74b8872e73fed8b1fb38d2588",
-      "representation_sha256": "sha256:691e381e54f0bb418c382c212372cdffad608ddbcb89ce7ffc90d7c3381acbb6",
-      "schema_version": "1.1.0",
+      "representation_sha256": "sha256:c8ae484995f66323cf4148c1a3d3f3f17f37d50d22d8f005c0de9768313ef2ac",
+      "schema_version": "1.2.0",
+      "source_losses": [],
       "source_sha256": "sha256:f2f6ab91c696a4dffd96512456184451634fda22e19face9f636f3b69c6286f3"
     }
   ]

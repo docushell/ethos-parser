@@ -624,33 +624,38 @@ pub struct Limitation {
     pub detail: String,
     /// How far the limitation reaches.
     pub scope: LimitationScope,
+    /// How many of what `code` counts this page lost. Absent where the limitation counts no loss
+    /// (decision #189).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<u32>,
+    /// How many of the same this page kept, where that is counted too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<u32>,
 }
 
 impl Limitation {
     /// A limitation of the profile itself.
     pub fn profile(code: &str, detail: impl Into<String>) -> Self {
-        Self {
-            code: code.to_string(),
-            detail: detail.into(),
-            scope: LimitationScope::Profile,
-        }
+        Self::new(code, detail, LimitationScope::Profile)
     }
 
     /// A limitation of this document under this profile.
     pub fn document(code: &str, detail: impl Into<String>) -> Self {
-        Self {
-            code: code.to_string(),
-            detail: detail.into(),
-            scope: LimitationScope::Document,
-        }
+        Self::new(code, detail, LimitationScope::Document)
     }
 
     /// A limitation of one 1-based page.
     pub fn page(index: u32, code: &str, detail: impl Into<String>) -> Self {
+        Self::new(code, detail, LimitationScope::Page(index))
+    }
+
+    fn new(code: &str, detail: impl Into<String>, scope: LimitationScope) -> Self {
         Self {
             code: code.to_string(),
             detail: detail.into(),
-            scope: LimitationScope::Page(index),
+            scope,
+            lost: None,
+            kept: None,
         }
     }
 
@@ -663,6 +668,25 @@ impl Limitation {
         list.sort();
         list.dedup();
     }
+}
+
+/// What one page of the source lost before the record, as every projection carries it (decision
+/// #189): a [`Limitation`] that counts a loss, without its prose.
+///
+/// **A fact the record states, not a census of its own.** [`crate::Coverage`] counts what a
+/// projection left out of the record; this is what the record never held.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceLoss {
+    /// The limitation's code, which says what is counted.
+    pub code: String,
+    /// The **1-based** page.
+    pub page: u32,
+    /// How many the page lost.
+    pub lost: u32,
+    /// How many it kept, where that is counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<u32>,
 }
 
 impl Capabilities {
@@ -1448,6 +1472,29 @@ impl Assurance {
         }
     }
 
+    /// What the source lost before the record: every page-scoped limitation that counts a loss, by
+    /// code and then page. Empty where nothing counted was lost.
+    ///
+    /// A document-scoped limitation is not one: a document's total is the sum of its pages', and
+    /// listing both would count each loss twice.
+    pub fn source_losses(&self) -> Vec<SourceLoss> {
+        let mut losses: Vec<SourceLoss> = self
+            .limitations
+            .iter()
+            .filter_map(|l| match (l.scope, l.lost) {
+                (LimitationScope::Page(page), Some(lost)) => Some(SourceLoss {
+                    code: l.code.clone(),
+                    page,
+                    lost,
+                    kept: l.kept,
+                }),
+                _ => None,
+            })
+            .collect();
+        losses.sort();
+        losses
+    }
+
     /// Whether every gap names a limitation this artifact actually declares.
     ///
     /// The cross-check that keeps page states and limitations from drifting: a page pointing at
@@ -1591,6 +1638,61 @@ mod tests {
     }
     use super::*;
     use crate::c14n::c14n_bytes;
+
+    /// **A loss is a page's count, in page order, and a limitation without one is none.** The list
+    /// of limitations sorts by `detail`, where page 2's `10 text run(s)` precedes page 1's `3`.
+    #[test]
+    fn source_losses_are_the_counted_pages_in_page_order() {
+        let counted = |page, lost, kept| Limitation {
+            lost: Some(lost),
+            kept,
+            ..Limitation::page(page, "b-code", format!("{lost} text run(s)"))
+        };
+        let mut limitations = vec![
+            Limitation {
+                lost: Some(13),
+                ..Limitation::document("b-code", "the document's total, which the pages state")
+            },
+            counted(1, 3, Some(4)),
+            counted(2, 10, None),
+            Limitation {
+                code: "a-code".into(),
+                ..counted(9, 1, None)
+            },
+            Limitation::page(3, "c-code", "a gap nobody counted"),
+        ];
+        Limitation::normalize(&mut limitations);
+        let state = |index| PageStateEntry {
+            index,
+            state: PageState::Processed,
+        };
+        let a = Assurance::new(
+            Capabilities::default(),
+            9,
+            (1..=9).map(state).collect(),
+            limitations,
+        )
+        .expect("nine processed pages reconcile");
+        let losses = serde_json::to_value(a.source_losses()).expect("serializes");
+        assert_eq!(
+            losses,
+            serde_json::json!([
+                { "code": "a-code", "page": 9, "lost": 1 },
+                { "code": "b-code", "page": 1, "lost": 3, "kept": 4 },
+                { "code": "b-code", "page": 2, "lost": 10 },
+            ])
+        );
+    }
+
+    /// The counts are keys only where something was counted, so a limitation that states none has
+    /// the bytes it always had.
+    #[test]
+    fn a_limitation_without_counts_writes_no_count_keys() {
+        let wire = serde_json::to_value(Limitation::page(1, "a-code", "nothing counted"))
+            .expect("serializes");
+        let keys: Vec<&String> = wire.as_object().expect("an object").keys().collect();
+        assert_eq!(keys, ["code", "detail", "scope"]);
+    }
 
     fn states(v: &[(u32, PageState)]) -> Vec<PageStateEntry> {
         v.iter()

@@ -101,7 +101,7 @@ pub use assist::{
 pub use assurance::{
     codes, page_binding_status, Assurance, CoverageSummary, Limitation, LimitationScope,
     PageBindingResult, PageState, PageStateEntry, ProcessingGaps, ProcessingTerminalState,
-    RefusalCode,
+    RefusalCode, SourceLoss,
 };
 pub use c14n::{c14n_bytes, sha256_hex, sha256_hex_bytes, C14nError};
 pub use derivation::{DerivationClass, GeometryAbsence, GeometryPresence};

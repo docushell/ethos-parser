@@ -117,7 +117,9 @@ pub const MARKDOWN_ARTIFACT_TYPE: &str = "ethos.markdown.v1";
 /// that ignores unknown keys still reads every field it knew — but a reader that *needs* to know
 /// whether a merge was flattened can tell the two shapes apart, which is the only reason a shape
 /// version exists.
-pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
+///
+/// `1.2.0` at decision #189: the artifact gained `source_losses`, always written.
+pub const MARKDOWN_SCHEMA_VERSION: &str = "1.2.0";
 
 /// The projection rule in force: block structure — GFM tables and tagged lists — with headings
 /// from what the document declares **or, since decision #29, from the type an untagged page
@@ -1249,6 +1251,10 @@ pub struct MarkdownArtifact {
     pub anchor_map: AnchorMap,
     /// The census of what reached the Markdown and what did not.
     pub coverage: Coverage,
+    /// What the source lost before the record, by page (decision #189):
+    /// [`crate::Assurance::source_losses`]. **An empty array rather than an absent key**, as
+    /// [`Coverage::structural_erasures`] is.
+    pub source_losses: Vec<crate::SourceLoss>,
     /// What of a drafting model's blocks this artifact writes and leaves out, page by page
     /// (decision #147). Present exactly where the record holds an `assist` key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -5792,6 +5798,7 @@ pub(crate) fn markdown_of(
         markdown,
         anchor_map,
         coverage,
+        source_losses: payload.assurance.source_losses(),
         proposed: cursor.map(crate::proposed::Cursor::finish),
     };
     artifact.validate()?;

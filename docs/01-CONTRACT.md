@@ -287,7 +287,7 @@ Callers match on these, so they are named here rather than left to the implement
 | --- | --- |
 | `assurance` | The envelope, on every classification and representation |
 | `assurance.capabilities` | The producing profile's capability set |
-| `assurance.limitations[]` | `{code, detail, scope}`, where `scope` is `{kind: profile\|document\|page, value?}` |
+| `assurance.limitations[]` | `{code, detail, scope, lost?, kept?}`, where `scope` is `{kind: profile\|document\|page, value?}`, and `lost` and `kept` are counts in the unit `code` names, on a page whose loss was counted (decision #189) |
 | `assurance.coverage` | `pages_authorized` plus five disposition buckets |
 | `assurance.page_states[]` | `{index, state}` for **every** authorized page, 1-based |
 | `assurance.terminal_state` | `complete` \| `partial` \| `refused` |

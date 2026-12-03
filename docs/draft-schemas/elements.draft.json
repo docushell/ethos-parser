@@ -17,7 +17,8 @@
     "coordinate_system",
     "pages",
     "elements",
-    "omitted"
+    "omitted",
+    "source_losses"
   ],
   "properties": {
     "artifact_type": {
@@ -25,7 +26,7 @@
     },
     "schema_version": {
       "type": "string",
-      "const": "0.1.0"
+      "const": "0.2.0"
     },
     "parser_version": {
       "type": "string",
@@ -104,6 +105,9 @@
       "items": {
         "$ref": "#/$defs/element"
       }
+    },
+    "source_losses": {
+      "$ref": "urn:ethos-parser:draft-schema:limitation:0#/$defs/source_losses"
     },
     "omitted": {
       "type": "array",
@@ -422,10 +426,11 @@
           "width": 30000
         }
       ],
-      "parser_version": "0.66.0",
+      "parser_version": "0.67.0-dev.1",
       "profile_sha256": "sha256:48abc1c9a1243668f5a487bdbc2846139e6a04b74b8872e73fed8b1fb38d2588",
-      "representation_sha256": "sha256:62cd6f2a9f8e20825e785358ba086d55bafa64cc1d80b48dbf37a079c46d511d",
-      "schema_version": "0.1.0",
+      "representation_sha256": "sha256:02eeb78474d962de6daae4fefa653f1259d13501bcc3efc1c5e7e3be835ca508",
+      "schema_version": "0.2.0",
+      "source_losses": [],
       "source_sha256": "sha256:63dacd4e68465fb9fa955a67357fff611c53127849acfc118a346f623edf27c1"
     }
   ]

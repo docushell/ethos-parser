@@ -88,8 +88,9 @@ use crate::{
 /// The artifact type this emits.
 pub const ELEMENTS_ARTIFACT_TYPE: &str = "ethos.parser.elements.v0";
 
-/// Its schema version.
-pub const ELEMENTS_SCHEMA_VERSION: &str = "0.1.0";
+/// Its schema version. `0.2.0` at decision #189: the artifact gained `source_losses`, always
+/// written.
+pub const ELEMENTS_SCHEMA_VERSION: &str = "0.2.0";
 
 /// The rule that groups, labels and orders the elements, carried on the artifact.
 ///
@@ -123,6 +124,8 @@ pub struct Elements {
     pub elements: Vec<Element>,
     /// What no element carries, by reason, in [`OmissionReason`] order. Empty when nothing is.
     pub omitted: Vec<Omitted>,
+    /// What the source lost before the record, as [`crate::MarkdownArtifact::source_losses`].
+    pub source_losses: Vec<crate::SourceLoss>,
 }
 
 /// One page, as the representation declares it.
@@ -851,6 +854,7 @@ pub fn to_elements(
             .collect(),
         elements: out,
         omitted: omissions,
+        source_losses: payload.assurance.source_losses(),
     })
 }
 

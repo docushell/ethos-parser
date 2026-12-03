@@ -167,7 +167,7 @@ fn markdown_on_simple_text_is_the_artifact_the_scope_document_describes() {
     let a = markdown_of(&repr);
 
     assert_eq!(a["artifact_type"], "ethos.markdown.v1");
-    assert_eq!(a["schema_version"], "1.1.0");
+    assert_eq!(a["schema_version"], "1.2.0");
     assert_eq!(a["markdown_rule"], "markdown-blocks-v17");
     assert_eq!(a["markdown"], "Hello Ethos\n");
 
@@ -2657,9 +2657,8 @@ fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
 }
 
 /// **Text the reader could not decode is named on stderr, once, by every command that reads or
-/// projects it.** The record counts the runs under `broken-font-encoding`; no Markdown, HTML or
-/// elements artifact carries a limitation, so without the line a document that lost text projects
-/// to the rest of it and says nothing. A document that lost none gets no line.
+/// projects it.** The record counts the runs under `broken-font-encoding`, and a document that
+/// lost none gets no line.
 #[test]
 fn text_that_could_not_be_decoded_is_named_on_stderr() {
     let dir = scratch("undecoded");
@@ -2688,7 +2687,7 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
         assert_eq!(stderr.lines().count(), 1, "{what}: one line: {stderr}");
         assert!(
             stderr.contains("1 text run(s)")
-                && stderr.contains("page 1 (1 text run(s) lost, 1 kept)")
+                && stderr.contains("page 1 (1 lost, 1 kept)")
                 && stderr.contains("[broken-font-encoding]"),
             "{what}: {stderr}"
         );
@@ -2701,6 +2700,44 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
     ] {
         let out = engine(&args);
         assert!(out.stderr.is_empty(), "{args:?}: {:?}", out.stderr);
+    }
+}
+
+/// **Every projection carries what the record says the source lost**: the code, the page and both
+/// counts, in the artifact and not only on stderr, which neither SDK keeps. Page 2 of this fixture
+/// loses one run of seven and page 1 none. A document that lost nothing carries an empty list, so
+/// "nothing was lost" is a statement and not an absent key.
+#[test]
+fn every_projection_carries_what_the_source_lost() {
+    let dir = scratch("source-losses");
+    let carried = |name: &str| {
+        let pdf = engine_fixture(name);
+        let record = extract_to(&dir, &pdf);
+        let (pdf, record) = (pdf.to_str().unwrap(), record.to_str().unwrap());
+        [
+            vec!["markdown", "--source", pdf],
+            vec!["markdown", record],
+            vec!["html", record],
+            vec!["elements", "--source", pdf],
+            vec!["elements", record],
+        ]
+        .map(|args| {
+            let out = engine(&args);
+            assert_eq!(out.status.code(), Some(0), "{args:?}");
+            let artifact: Value = serde_json::from_slice(&out.stdout).expect("canonical JSON");
+            artifact["source_losses"].clone()
+        })
+    };
+    for losses in carried("shared-content-stream") {
+        assert_eq!(
+            losses,
+            serde_json::json!([
+                { "code": "broken-font-encoding", "page": 2, "lost": 1, "kept": 6 }
+            ])
+        );
+    }
+    for losses in carried("leading-gap-two-blocks") {
+        assert_eq!(losses, serde_json::json!([]));
     }
 }
 
@@ -2726,7 +2763,7 @@ fn the_undecoded_line_names_ten_pages_and_counts_the_rest() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         stderr.contains("12 text run(s)")
-            && stderr.contains("page 2 (1 text run(s) lost, 1 kept)")
+            && stderr.contains("page 2 (1 lost, 1 kept)")
             && stderr.contains("page 10 (")
             && stderr.contains(", 2 more page(s) [")
             && !stderr.contains("page 11 ("),

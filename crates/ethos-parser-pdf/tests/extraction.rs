@@ -2125,20 +2125,23 @@ fn a_page_that_lost_runs_names_itself_and_both_counts() {
     use ethos_parser_core::{LimitationScope, PageBindingResult};
     let a = extract_ok(engine_fx("shared-content-stream"));
     let code = ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
-    let pages: Vec<(LimitationScope, &str)> = a
+    let (pages, document): (Vec<_>, Vec<_>) = a
         .assurance
         .limitations
         .iter()
-        .filter(|l| l.code == code && l.scope != LimitationScope::Document)
-        .map(|l| (l.scope, l.detail.as_str()))
-        .collect();
+        .filter(|l| l.code == code)
+        .partition(|l| l.scope != LimitationScope::Document);
     assert_eq!(pages.len(), 1, "only the page that lost a run: {pages:?}");
-    assert_eq!(pages[0].0, LimitationScope::Page(2));
+    assert_eq!(pages[0].scope, LimitationScope::Page(2));
     assert!(
-        pages[0].1.starts_with("1 text run(s) lost, 6 kept:"),
+        pages[0].detail.starts_with("1 text run(s) lost, 6 kept:"),
         "{}",
-        pages[0].1
+        pages[0].detail
     );
+    // The counts are fields, so no consumer reads a number out of prose; and the document's entry
+    // carries none, being the sum of the pages'.
+    assert_eq!((pages[0].lost, pages[0].kept), (Some(1), Some(6)));
+    assert_eq!((document[0].lost, document[0].kept), (None, None));
     assert_eq!(a.assurance.page_binding_status(1), PageBindingResult::Ok);
     assert_eq!(
         a.assurance.page_binding_status(2),

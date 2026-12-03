@@ -359,6 +359,8 @@ const CORE: &[&str] = &[
     "RIGHT_TO_LEFT_RULE_V1",
     "Reading",
     "SourceIdentity",
+    // Decision #189. What a page lost before the record, as the projections carry it.
+    "SourceLoss",
     "Stage",
     "StructuralLocator",
     "SynthesizedAt",

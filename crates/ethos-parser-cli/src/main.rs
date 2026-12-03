@@ -1039,61 +1039,42 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
     }))
 }
 
-/// The pages [`hint_undecoded`] names before it counts the rest: the line stays one a log can hold.
-const UNDECODED_PAGES_NAMED: usize = 10;
+/// The pages [`lost_pages`] names before it counts the rest, so a line stays one a log can hold.
+const LOST_PAGES_NAMED: usize = 10;
+
+/// `losses`' pages with what each lost and kept, as [`hint_undecoded`] and the MCP `markdown`
+/// summary say them.
+fn lost_pages(losses: &[ethos_parser_core::SourceLoss]) -> String {
+    let mut named: Vec<String> = losses
+        .iter()
+        .take(LOST_PAGES_NAMED)
+        .map(|l| match l.kept {
+            Some(kept) => format!("page {} ({} lost, {kept} kept)", l.page, l.lost),
+            None => format!("page {} ({} lost)", l.page, l.lost),
+        })
+        .collect();
+    if losses.len() > LOST_PAGES_NAMED {
+        named.push(format!("{} more page(s)", losses.len() - LOST_PAGES_NAMED));
+    }
+    named.join(", ")
+}
 
 /// Name on stderr the text runs the reader could not decode and left out: one line, the document's
-/// count and each page with what it lost and kept. The Markdown, HTML and elements artifacts carry
-/// no limitation, so without this a document that lost text projects to the rest of it and says
-/// nothing; stdout stays the artifact.
-///
-/// A limitation has no field for a count: each `detail` opens with it, the document's as its first
-/// word and a page's up to its colon. A record written before the pages were counted has no page
-/// entry and is named by its total alone; one whose detail opens otherwise, without a number. A
-/// record is its author's text, so a control character in it is written as a space.
+/// count and each page with what it lost and kept. The projections carry the same counts as
+/// `source_losses`; stdout stays the artifact.
 fn hint_undecoded(repr: &ethos_parser_core::DocumentRepresentation) {
-    use ethos_parser_core::LimitationScope::{Document, Page};
     use ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
-    let mut runs = None;
-    let mut pages = Vec::new();
-    for l in &repr.payload().assurance.limitations {
-        if l.code != BROKEN_FONT_ENCODING {
-            continue;
-        }
-        match l.scope {
-            Document => runs = l.detail.split(' ').next().map(str::parse::<u32>),
-            Page(n) => pages.push((n, l.detail.split(':').next().unwrap_or_default())),
-            _ => {}
-        }
-    }
-    if runs.is_none() && pages.is_empty() {
+    let mut losses = repr.payload().assurance.source_losses();
+    losses.retain(|l| l.code == BROKEN_FONT_ENCODING);
+    if losses.is_empty() {
         return;
     }
-    let runs = match runs {
-        Some(Ok(n)) => n.to_string(),
-        _ => "some".into(),
-    };
-    pages.sort_unstable();
-    let mut named: Vec<String> = pages
-        .iter()
-        .take(UNDECODED_PAGES_NAMED)
-        .map(|(n, counts)| format!("page {n} ({})", counts.replace(char::is_control, " ")))
-        .collect();
-    if pages.len() > UNDECODED_PAGES_NAMED {
-        named.push(format!(
-            "{} more page(s)",
-            pages.len() - UNDECODED_PAGES_NAMED
-        ));
-    }
-    let at = if named.is_empty() {
-        String::new()
-    } else {
-        format!(": {}", named.join(", "))
-    };
+    let runs: u64 = losses.iter().map(|l| u64::from(l.lost)).sum();
     let _ = writeln!(
         std::io::stderr(),
         "engine: {runs} text run(s) could not be decoded and are left out, so the text is \
-         incomplete{at} [{BROKEN_FONT_ENCODING}]"
+         incomplete: {} [{BROKEN_FONT_ENCODING}]",
+        lost_pages(&losses)
     );
 }
 
