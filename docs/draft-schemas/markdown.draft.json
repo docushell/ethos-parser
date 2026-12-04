@@ -51,7 +51,8 @@
       "minLength": 1,
       "description": "Version id of the projection rule. `markdown-blocks-v2` (v1.1-S3) emits block structure: a GFM table for every table on the representation, a list item for every run the structure tree places in an `/L`, and headings taken only from the tree — never from a font size, a bullet glyph or a hanging indent (checklist L29 is REFUSE) — plus one export-only cosmetic, closing up a word the page broke across a line. It supersedes `markdown-blocks-v1`, which left the hyphen and the paragraph break where they were, and `markdown-linear-v1`, which emitted a table's cell runs as consecutive paragraphs with no grid around them. A document comes out differently under each, which is what a rule id on the profile is for. The cosmetic never touches the representation: both halves stay in the record with the hyphen verbatim, the joined bytes are one `source` segment naming both runs, and the removed hyphen is counted in `coverage.dropped` under `hyphenation-rejoin-dropped-v1`.",
       "examples": [
-        "markdown-blocks-v17"
+        "markdown-blocks-v17",
+        "markdown-blocks-v18"
       ]
     },
     "markdown": {
@@ -366,9 +367,9 @@
         "structural_erasures": []
       },
       "markdown": "Hello Ethos\n",
-      "markdown_rule": "markdown-blocks-v17",
+      "markdown_rule": "markdown-blocks-v18",
       "parser_version": "0.66.0",
-      "profile_sha256": "sha256:72e0a9cd7fa7aa060a19b8840a365bb360a896f28b4474c1a1d959becbba49c1",
+      "profile_sha256": "sha256:f6ce9066e963c0860d44be1f998397b891bc677cf4546e911154dbb4af0c83e3",
       "representation_sha256": "sha256:691e381e54f0bb418c382c212372cdffad608ddbcb89ce7ffc90d7c3381acbb6",
       "schema_version": "1.1.0",
       "source_sha256": "sha256:f2f6ab91c696a4dffd96512456184451634fda22e19face9f636f3b69c6286f3"

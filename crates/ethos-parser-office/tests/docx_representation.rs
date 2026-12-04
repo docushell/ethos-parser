@@ -360,14 +360,14 @@ fn projected(paragraphs: &[&str]) -> (String, String) {
         &repr,
         "test",
         &profile,
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V17,
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V18,
     )
     .expect("projects");
     let html = ethos_parser_core::to_html(
         &repr,
         "test",
         &profile,
-        ethos_parser_core::HTML_RULE_BLOCKS_V17,
+        ethos_parser_core::HTML_RULE_BLOCKS_V18,
     )
     .expect("projects");
     (md.markdown, html.html)
@@ -560,7 +560,7 @@ fn project(repr: &ethos_parser_core::DocumentRepresentation, drop: bool) -> (Str
         repr,
         "test",
         &profile,
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V17,
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V18,
         options,
     )
     .expect("projects");
@@ -568,7 +568,7 @@ fn project(repr: &ethos_parser_core::DocumentRepresentation, drop: bool) -> (Str
         repr,
         "test",
         &profile,
-        ethos_parser_core::HTML_RULE_BLOCKS_V17,
+        ethos_parser_core::HTML_RULE_BLOCKS_V18,
         options,
     )
     .expect("projects");
@@ -711,7 +711,7 @@ fn a_replaced_or_unrepresentable_level_projects_as_a_paragraph() {
         &repr,
         "test",
         &profile,
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V17,
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V18,
     )
     .expect("projects");
     assert!(
@@ -983,7 +983,7 @@ fn a_headers_table_goes_with_it_on_request() {
         &repr,
         "test",
         &profile,
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V17,
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V18,
         options,
     )
     .expect("projects");
@@ -1019,7 +1019,7 @@ fn an_empty_table_is_counted_and_a_cells_paragraphs_are_two_words() {
         &repr,
         "test",
         &profile,
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V17,
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V18,
     )
     .expect("projects");
     assert!(artifact
@@ -1036,7 +1036,7 @@ fn erasures(repr: &ethos_parser_core::DocumentRepresentation) -> Vec<(String, us
         repr,
         "test",
         &profile,
-        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V17,
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V18,
     )
     .expect("projects")
     .coverage

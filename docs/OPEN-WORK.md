@@ -178,6 +178,9 @@ boxes, which doc 22 refused.
   collapsed its two-glyph bound to zero; all three runs can be the only one in their `(font, size)`
   pair, so unlike decision #185 there is no measured neighbour to borrow from and the glyph is
   measured from the run's own advance over the codes it draws.
+  **The heading exclusion this entry records as kept was dropped later, by decision #200**, once the
+  documents showed what it was doing: it never held a mark off a heading — it cut the heading in
+  two, and the lone caller could rank as a heading of its own.
 
 - ~~**A content stream cut short by a failed Adler-32 check says nothing**~~ — **done
   2026-12-01, decision #183.** `deflate_reaches_its_end` told two outcomes apart where there are

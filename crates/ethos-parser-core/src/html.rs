@@ -190,6 +190,12 @@ pub const HTML_SCHEMA_VERSION: &str = "1.0.0";
 /// `<thead>` ([`header_rows`]).
 pub const HTML_RULE_BLOCKS_V17: &str = "html-blocks-v17";
 
+/// [`HTML_RULE_BLOCKS_V17`] with decision #200's change: a raised or lowered mark stays on its
+/// line inside an inferred heading too, as in Markdown. Both ids move together, for the reason
+/// `-v5` gives — the two projections call one `script_continues`, so a change to it is a change to
+/// both.
+pub const HTML_RULE_BLOCKS_V18: &str = "html-blocks-v18";
+
 // -------------------------------------------------------------------------------------------
 // The artifact
 // -------------------------------------------------------------------------------------------

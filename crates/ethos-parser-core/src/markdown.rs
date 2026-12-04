@@ -151,6 +151,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// | decision #184 | `markdown-blocks-v15` | a list item is read outward from the innermost role, past a `/NonStruct`, `/Span` or `/P` that states no structure of its own: before this a tagged list projected as a list only where the producer put text in the `/Lbl`, `/LBody` or `/LI` itself, so Chrome's lists and PDF 32000-1's own `/LBody` holding a `/P` projected as paragraphs |
 /// | decision #185 | `markdown-blocks-v16` | a raised or lowered mark holds its line inside a tagged element, for the two reasons it did not: a mark set in a cut of the face the document draws **once** had no measure, so the branch refused before reading any geometry and stranded the rest of the line; and where the cut was measured, the mark's rise fell between `same_line`'s tenth of a glyph and `stepped`'s whole glyph, so the clause after it was read as a new line inside the element |
 /// | decision #186 | `markdown-blocks-v17` | a raised or lowered mark holds its line on a page that declares no structure too, where a run is **bold**: `script_continues` asked `body_line_continues`, whose unit filter excludes bold so that a bold line keeps its own block, and a mark off a bold line's baseline is no second line; and its own `glyph` read 0 where `pitch_reference` has no entry, collapsing the two-glyph bound, so an unmeasured run's glyph is measured from its own advance |
+/// | decision #200 | `markdown-blocks-v18` | a raised or lowered mark holds its line inside an **inferred heading** too: `mark_pair_shares_a_unit` excluded a heading run, so a footnote caller inside a heading left it written as two headings, `# Results` over `# and Discussion`, where the ground truth joins the caller to the heading's own text |
 ///
 /// **The `slice` column above disagrees with the `value` column on two rows and did so before
 /// this slice** — `v1.1-S3` is listed against `-v4` and `v2.2-S0` against `-v3`. Left as found
@@ -310,6 +311,22 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
 /// short of its underline or whose emphasis changes inside it, or whose text holds a `*` or closes
 /// with `\` keeps the underline outside.
 pub const MARKDOWN_RULE_BLOCKS_V17: &str = "markdown-blocks-v17";
+
+/// [`MARKDOWN_RULE_BLOCKS_V17`] **with a mark holding its line inside an inferred heading too**
+/// (decision #200).
+///
+/// `mark_pair_shares_a_unit` read a heading run as no part of a mark pair, on decision #131's
+/// clause that a mark set beside a heading is no line of it. The effect was not that the mark
+/// stayed off the heading: the heading was **cut in two**. A bold heading carrying a footnote
+/// caller after its first word projected as `# Results` and then `# and Discussion`, and a lone
+/// caller became a heading of its own. The ground truth joins the caller to the heading's text, so
+/// the exclusion was wrong about the documents and not only about the shape.
+///
+/// Nothing else moves. One parent, one layout unit, different lines and
+/// [`script_continues`]'s own geometry all still hold, so a mark cannot join two different lines;
+/// and `body_line_continues` — which decides whether two *lines* are one block, and which keeps a
+/// bold line's own block — is untouched.
+pub const MARKDOWN_RULE_BLOCKS_V18: &str = "markdown-blocks-v18";
 
 // -------------------------------------------------------------------------------------------
 // The structural erasures GFM causes, as codes
@@ -2315,9 +2332,9 @@ pub(crate) fn body_line_continues(prev: &crate::Node, node: &crate::Node) -> boo
         && on_different_lines(prev, node)
 }
 
-/// The pair [`script_continues`] needs: one parent, one layout unit, different lines, and neither
-/// run read as a heading. [`body_line_continues`]'s test minus its **bold** clause, and decision
-/// #186 is that difference.
+/// The pair [`script_continues`] needs: one parent, one layout unit and different lines.
+/// [`body_line_continues`]'s test minus its **bold** clause (decision #186) and minus its
+/// **heading** clause (decision #200).
 ///
 /// **Why the bold clause is the wrong test here.** `body_line_continues` decides whether two
 /// *lines* are one block, and excludes bold so that a bold line keeps its own block — a title or a
@@ -2327,17 +2344,28 @@ pub(crate) fn body_line_continues(prev: &crate::Node, node: &crate::Node) -> boo
 /// line may join the body says nothing about whether a mark may stay on the line it is drawn on,
 /// and answering the second question with the first stranded every mark on a bold line.
 ///
-/// The heading exclusion stays, and for a reason the bold one does not share: a mark set beside a
-/// heading shares the heading's unit, and is no line of it (decision #131's own clause).
+/// **The heading exclusion went the same way, and for the same kind of reason** (decision #200).
+/// It stood on the reading that a mark set beside a heading shares the heading's unit and is no
+/// line of it — decision #131's own clause, which decision #186 looked at and kept deliberately.
+/// The documents say otherwise. Excluding the heading did not keep a mark off it: it cut the
+/// heading in half. A bold heading carrying a footnote caller after its first word was written as
+/// **two headings**, `# Results` over `# and Discussion`, and the ground truth joins the caller to
+/// the heading's text — opendataloader-bench `01030000000199` heads a section
+/// `Upstage universal OCR model E2E performance evaluation1`, caller and all, where this engine
+/// wrote `## evaluation` and then a spurious `### 1`. Four of those 200 documents carry the shape,
+/// and on `01030000000185` an author list came out as seventeen lines, split by its own `∗†`
+/// affiliation markers.
+///
+/// A heading's mark now pairs, so a mark stays on the line it was drawn on whether or not that
+/// line is a heading. What a mark still cannot do is join two *different* lines:
+/// `on_different_lines` is true of a mark pair only because the mark sits off its own line's
+/// baseline, and every other clause here — one parent, one layout unit, and
+/// [`script_continues`]'s own geometry — is untouched.
 ///
 /// Measured: on an untagged page `12<sup>th</sup> from …` read as one line where nothing was bold
 /// and as two or three blocks as soon as any of the three runs was, the geometry being identical.
 fn mark_pair_shares_a_unit(prev: &crate::Node, node: &crate::Node) -> bool {
-    let unit = |n: &crate::Node| {
-        text_run_attributes(n)
-            .filter(|a| !a.inferred_heading)
-            .and_then(|a| a.layout_unit)
-    };
+    let unit = |n: &crate::Node| text_run_attributes(n).and_then(|a| a.layout_unit);
     prev.parent == node.parent
         && unit(prev).is_some()
         && unit(prev) == unit(node)
@@ -9927,8 +9955,8 @@ pub(crate) mod tests {
     /// 1. [`script_continues`] asked [`body_line_continues`], whose unit filter excludes **bold**,
     ///    so a bold run could not be half of a mark pair. That filter is about whether two *lines*
     ///    are one block — a bold line keeps its own, decision #47's label tier — and these two runs
-    ///    are one line with a mark off its baseline. [`mark_pair_shares_a_unit`] keeps the heading
-    ///    exclusion and drops the bold one.
+    ///    are one line with a mark off its baseline. [`mark_pair_shares_a_unit`] dropped the bold
+    ///    clause here; decision #200 dropped the heading one too, for the same kind of reason.
     /// 2. `script_continues`'s own `glyph` read **0** where [`pitch_reference`] had no entry, which
     ///    collapsed the two-glyph bound to zero. Here *all three* runs can be the only one in their
     ///    `(font, size)` pair — bold digits, a smaller raised cut, a plain clause — so unlike #185
@@ -10018,6 +10046,73 @@ pub(crate) mod tests {
             &[0, 1],
         );
         assert_eq!(a.markdown, "**Loan terms**\n\n**Interest only**\n");
+    }
+
+    /// **A mark holds its line inside an inferred heading too** (decision #200).
+    ///
+    /// Decision #131 excluded a heading run from a mark pair, on the reading that a mark set
+    /// beside a heading shares the heading's unit and is no line of it, and decision #186 kept that
+    /// exclusion while dropping the bold one. The effect was never a mark kept off a heading: the
+    /// **heading was cut in two**, and the lone caller became a heading of its own.
+    ///
+    /// The ground truth joins the caller to the heading's own text — opendataloader-bench
+    /// `01030000000199` heads a section `Upstage universal OCR model E2E performance evaluation1`,
+    /// caller and all, where this engine wrote `## evaluation` and then a spurious `### 1`.
+    ///
+    /// The caller reads as a bare `1` rather than `<sup>1</sup>` because **a heading opens no
+    /// span** — `emphasis_stops_at_headings_cells_and_blocks` has pinned that since decision #154,
+    /// and nothing here changes it. Which is also the shape the ground truth writes: `evaluation1`,
+    /// not `evaluation<sup>1</sup>`.
+    ///
+    /// The second case is the guard: two heading lines with no mark between them are still two
+    /// headings, so this did not weld a heading onto the one below it.
+    #[test]
+    fn a_raised_mark_holds_an_inferred_headings_line() {
+        let page = |specs: &[LineSpec<'static>],
+                    scripts: &[(usize, crate::Script)],
+                    headings: &[usize],
+                    units: &[Option<u32>]| {
+            let repr = with_scripts(with_units(repr_of_placed(specs), units), scripts);
+            let mut payload = repr.payload().clone();
+            for (i, node) in payload.nodes.iter_mut().enumerate() {
+                if let NodeAttributes::TextRun(a) = &mut node.attributes {
+                    a.inferred_heading = headings.contains(&i);
+                    a.bold = headings.contains(&i);
+                }
+            }
+            artifact_of(DocumentRepresentation::seal(payload, repr.geometry().to_vec()).unwrap())
+        };
+
+        // `Results` / a raised `1` / ` and Discussion`, the caller inside the heading.
+        let one: &[LineSpec<'static>] = &[
+            ("Results", None, 7200, 9200, Some(5057), None),
+            ("1", None, 12257, 9600, Some(389), None),
+            (" and Discussion", None, 12646, 9200, Some(10400), None),
+        ];
+        let a = page(
+            one,
+            &[(1, crate::Script::Superscript)],
+            &[0, 2],
+            &[Some(1), Some(1), Some(1)],
+        );
+        assert_eq!(
+            a.markdown, "# Results1 and Discussion\n",
+            "the caller cut the heading in two"
+        );
+        assert!(a.coverage.balances());
+
+        // The guard: two heading lines in **units of their own** and no mark between them are
+        // still two headings. Two headings in ONE unit are a wrapped heading and do join, which is
+        // decision #38's layout unit doing its job and is not what this test is about.
+        let two: &[LineSpec<'static>] = &[
+            ("Results", None, 7200, 9200, Some(5057), None),
+            ("Discussion", None, 7200, 8800, Some(7000), None),
+        ];
+        let b = page(two, &[], &[0, 1], &[Some(1), Some(2)]);
+        assert_eq!(
+            b.markdown, "# Results\n\n# Discussion\n",
+            "two heading lines were welded into one"
+        );
     }
 
     /// **A raised mark holds its line where the page declares its own structure** (decision

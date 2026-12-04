@@ -38,6 +38,57 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A raised or lowered mark holds its line inside an inferred heading too (decision #200)
+
+**`mark_pair_shares_a_unit` filtered out any run carrying `inferred_heading`**, on decision #131's
+clause that a mark set beside a heading shares the heading's unit and is no line of it — a clause
+decision #186 looked at, kept deliberately, and dropped the **bold** one beside. **The effect was
+never a mark held off a heading: the heading was cut in two.** A heading carrying a footnote caller
+after its first word — `Results`, a raised `1`, ` and Discussion` — came out as `# Results` over
+`# and Discussion`, and the lone caller could rank as a heading of its own, a one-character digit
+line reading at any size under `type-size-v9`. The ground truth joins the caller to the heading's own
+text, so the exclusion was wrong about the documents and not only about the shape.
+
+**This is not a regression.** Binaries built before decision #187, at #187, and from a rejected
+grouping candidate all write those two headings. The narrow case — a heading whose first large letter
+is followed by a mark — came from CodeRabbit's review of PR 80; the general case is wider.
+
+**A grouping repair was built, measured and refused beside it.** `page_heading_lines` keys a
+candidate line by adjacency in reading order, so a mark splits the candidate line three ways where
+the older map had grouped the runs either side of it. Holding the open line per stream repairs that
+asymmetry — and produced **byte-identical Markdown on all 200 opendataloader-bench documents**.
+Candidacy is not what splits the output, so the change bought nothing and would have moved
+`profile_sha256`, which drags the npm pin. It is out of this commit.
+
+**Measured** in
+[`docs/measurements/raised-marks/200-2026-12-04.md`](docs/measurements/raised-marks/200-2026-12-04.md).
+opendataloader-bench: overall 0.839213 → 0.839276, MHS 0.725587 → 0.725806, NID 0.898677 →
+0.898684, TEDS identical, 7 document-metrics up and 1 down with none from a perfect 1.0000 and every
+mover read against its ground truth. ParseBench v1 and ParseBench-2, both lanes each, every side
+running its own inference: chart up on both benches, **nothing falls on ParseBench-2 at all**, and
+ParseBench v1's layout, table and text_formatting are bit-identical. The private corpus changes
+**0 of 250** outputs with no new refusal, crash or timeout; the made-up resume and financial sets
+move none of 1,074 and 992 scored fields; DocuShell's 214 made-up documents move 4, all of them this
+repair removing an orphan caller block. Determinism: 214 documents, two runs byte-identical over the
+whole artifact envelope. Peak RSS is flat; the time bars are bounded rather than resolved, because
+another worktree compiled throughout and the run-to-run spread exceeded the 5% bar.
+
+**Two ParseBench text_content examples dip, and the owner accepted both on 2026-12-04.** On both,
+the benchmark's own expected Markdown holds the line whole exactly as the candidate now does — an
+ordinal suffix and an affiliation marker, each torn in two before this change. Resolved to exact
+fractions, 35/38 → 34/37 and 106/110 → 105/109: the count of sentences the benchmark did not expect
+is **unchanged**, and only the denominator falls, by the one boundary the repair removed. Aggregate
+effect −0.0000003. Accepted on decision #184's grounds — the engine is right about the document
+and the metric is measuring its own denominator.
+
+**What does not move.** `heading_inference_rule` stays `type-size-v9` — heading candidacy is
+untouched — and `elements_rule` does not move. `body_line_continues` is untouched, so a bold line
+still keeps its own block and decision #186's regression case still passes. A mark still cannot join
+two *different* lines. `inferred_heading` is set in exactly one production place in the workspace, in
+the PDF crate, so the legacy `.doc` occurrences of the same visible symptom are out of this change's
+reach and stay open. `markdown-blocks-v18` and `html-blocks-v18` move together, because both
+projections call one `script_continues`.
+
 ### The Node SDK's stdout ceiling is Node's own string limit (decision #188)
 
 **`MAX_ARTIFACT_BYTES` was the literal `512 * 1024 * 1024` — 536,870,912 — which is 24 bytes above
