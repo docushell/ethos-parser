@@ -196,8 +196,10 @@ pub fn classify_limitations(sample_pages: u32) -> Vec<Limitation> {
 
     out.push(Limitation::profile(
         CLASSIFY_READS_NO_STRUCTURE_TREE,
-        "Classification reads no structure tree and interprets no text: it counts operators, \
-         images, paths and annotations over the sampled pages. A malformed structure tree — one \
+        "Classification reads no structure tree, and interprets text only to count the runs a \
+         sampled page loses to its fonts and keeps: the rest is operators, images, paths and \
+         annotations, counted. Where it cannot interpret a page's text that page's two run counts \
+         are null, and `extract` refuses the document. A malformed structure tree — one \
          whose elements cite each other in a cycle, say — is found by `extract`, which refuses \
          the document for it. **So exit 0 here is not a prediction that `extract` will succeed**, \
          and a caller that needs one must run `extract`. Measured over 297 PDFs: 1 classifies \

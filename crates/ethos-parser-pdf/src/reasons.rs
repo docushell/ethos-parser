@@ -60,6 +60,12 @@ pub enum OcrNeedReason {
     /// the move. It is the same defect v2-S13.3 repaired across five `not_decoded` sites, on the
     /// sibling list nobody swept.
     Garbled,
+    /// The page shows text whose codes its fonts map to no character this profile can read, so
+    /// `extract` omits it. Spelled as the limitation `extract` declares for it (decision #191).
+    ///
+    /// Nothing is said about the characters a font does map: one that maps them wrongly is
+    /// [`Self::Garbled`]'s, and not detected.
+    BrokenFontEncoding,
     /// Substantial vector drawing with no text — glyphs may have been converted to curves.
     VectorText,
     /// The page carries annotations, whose text is not page content and must not be confused
@@ -76,18 +82,20 @@ impl OcrNeedReason {
             Self::SparseText => "sparse-text",
             Self::EmbeddedImages => "embedded-images",
             Self::Garbled => "garbled",
+            Self::BrokenFontEncoding => crate::limitations::BROKEN_FONT_ENCODING,
             Self::VectorText => "vector-text",
             Self::AnnotationText => "annotation-text",
         }
     }
 
     /// Every member of the vocabulary, in wire order.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Scanned,
         Self::NoText,
         Self::SparseText,
         Self::EmbeddedImages,
         Self::Garbled,
+        Self::BrokenFontEncoding,
         Self::VectorText,
         Self::AnnotationText,
     ];
@@ -165,6 +173,7 @@ mod tests {
                 "sparse-text",
                 "embedded-images",
                 "garbled",
+                "broken-font-encoding",
                 "vector-text",
                 "annotation-text"
             ]

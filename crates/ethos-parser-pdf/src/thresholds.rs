@@ -111,7 +111,9 @@ pub const NOT_DETECTED: [(&str, &str); 2] = [
     (
         "garbled",
         "No sound detector exists. The known approach — a vowel-frequency floor — reports \
-         acronym-dense text as garbled, so this profile emits nothing rather than emit that.",
+         acronym-dense text as garbled, so this profile emits nothing rather than emit that. Codes \
+         a font maps to no character are a different fact, and are counted under \
+         `broken-font-encoding`; text it maps to the wrong characters is not detected.",
     ),
     (
         "multi-column",

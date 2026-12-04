@@ -101,10 +101,11 @@
         "sparse-text",
         "embedded-images",
         "garbled",
+        "broken-font-encoding",
         "vector-text",
         "annotation-text"
       ],
-      "$comment": "`sparse-text` requires short text ALONGSIDE imagery. Short text on its own is a short page, not a sparse one — LiteParse uses text_length < 20 unconditionally and compounds it with a vowel-frequency garble heuristic that strips items from the tally first, so an acronym-dense page (a NIST control table of AC-2/SC-7) can be reported as no-text when its text extracted perfectly (memo §18.3). Neither the vowel heuristic nor the unconditional length test exists here. `garbled` is never emitted by this profile. This said — see not_detected until v2-S14.1, which sent a reader to a list M4 absorbed and this schema's own `assurance` comment says no longer exists on the wire; the reason it names is carried by the profile-scope limitation `garbled-reason-not-detected` in `assurance.limitations`."
+      "$comment": "`sparse-text` requires short text ALONGSIDE imagery. Short text on its own is a short page, not a sparse one — LiteParse uses text_length < 20 unconditionally and compounds it with a vowel-frequency garble heuristic that strips items from the tally first, so an acronym-dense page (a NIST control table of AC-2/SC-7) can be reported as no-text when its text extracted perfectly (memo §18.3). Neither the vowel heuristic nor the unconditional length test exists here. `garbled` is never emitted by this profile. This said — see not_detected until v2-S14.1, which sent a reader to a list M4 absorbed and this schema's own `assurance` comment says no longer exists on the wire; the reason it names is carried by the profile-scope limitation `garbled-reason-not-detected` in `assurance.limitations`. `broken-font-encoding` (decision #191) is the code `extract` declares for the same fact: the page shows text holding codes its fonts map to no character. It fires on any lost run, and `text_runs_lost` and `text_runs_kept` on the same row are the counts a caller sets a policy by."
     },
     "layout_complexity_reason": {
       "title": "Layout-hard axis",
@@ -127,6 +128,8 @@
         "path_operators",
         "rectangles",
         "annotations",
+        "text_runs_lost",
+        "text_runs_kept",
         "ocr_reasons",
         "layout_reasons"
       ],
@@ -161,6 +164,16 @@
         "annotations": {
           "type": "integer",
           "minimum": 0
+        },
+        "text_runs_lost": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "$comment": "Text runs holding a code this profile maps to no character, which `extract` omits (decision #191): its own count, by its own interpreter. NULL, never 0, where the page's text cannot be interpreted, which is where `extract` refuses the document."
+        },
+        "text_runs_kept": {
+          "type": ["integer", "null"],
+          "minimum": 0,
+          "$comment": "Text runs `extract` keeps, read from the page's own text and not recognized. Null with text_runs_lost."
         },
         "ocr_reasons": {
           "type": "array",
