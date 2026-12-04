@@ -309,6 +309,14 @@ pub mod codes {
     /// profile that pins none, a page `--ocr` would read is counted here as `ocr-not-requested`
     /// (decision #132).
     pub const SCANNED_PAGE_NOT_RECOGNIZED: &str = "scanned-page-not-recognized";
+    /// A page its fonts left text undecoded on, read from its drawing instead under a profile that
+    /// pins a renderer (decision #199). Page-scoped. Its extracted runs stay in the record, in no
+    /// line, block or table, and Markdown, HTML and the element view write its recognized runs in
+    /// their place.
+    pub const BROKEN_FONT_PAGE_RECOGNIZED: &str = "broken-font-page-recognized";
+    /// Such a page not read from its drawing, its reason named in the detail (decision #199). It
+    /// keeps its extracted runs as they were.
+    pub const BROKEN_FONT_PAGE_NOT_RECOGNIZED: &str = "broken-font-page-not-recognized";
     /// Recognized words left unwritten because the page's visible box does not show where they lie.
     pub const RECOGNIZED_WORDS_OUTSIDE_VISIBLE_BOX: &str = "recognized-words-outside-visible-box";
     /// Recognized words left unwritten because a drawn run's box lies where they would, on a page

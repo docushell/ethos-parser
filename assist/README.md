@@ -11,7 +11,7 @@ start (below). On Windows `ask` and `check` are refused `curl-not-run`, because 
 see the last section.
 
 ```text
-ethos-parser-assist identity                             one JSON line: {"assist","version","renderer","request"}
+ethos-parser-assist identity                             one JSON line: {"assist","version","renderer","request","renderer_without_images"}
 ethos-parser-assist ask SERVER FILE PAGES [MODEL] <PDF   asks for pages PAGES (`1,3,7`); writes the replies to FILE
 ethos-parser-assist check SERVER [MODEL]                 is SERVER ready for the lane?
 ethos-parser-assist render PDF PAGE OUT.png              page PAGE (from 1) as a PNG; prints "dpi width height"
@@ -19,9 +19,14 @@ ethos-parser-assist render --without-images PDF PAGE OUT.png
                                                          the same, with every image left out
 ```
 
+A PDF of `-` is read from stdin, and an OUT of `-` writes the PNG to stdout and nothing else. That
+is how `ethos-parser extract --ocr-undecoded` draws a page whose fonts left text undecoded
+(decision #199): `render --without-images - PAGE -`.
+
 `render` exits 1 on a refusal and 2 on bad usage. The refusals are an unreadable file, no such
 page and a page with no pixel size. `--without-images` also refuses a page whose Type3 glyphs
-draw images: those glyphs are text, often a bitmap font, that the render would leave out.
+draw images, with exit 4: those glyphs are text, often a bitmap font, that the render would leave
+out. The engine names that page `type3-glyph-images`, and any other refusal `render-failed`.
 
 ## `ask`
 

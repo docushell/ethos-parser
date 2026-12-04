@@ -1297,10 +1297,16 @@ fn the_elements_schema_pins_the_version_and_rule_the_code_emits() {
         Annotation,
         ImageNotPainted,
         FigureNotMeasured,
+        ReplacedByRecognizedPage,
     ];
     for reason in reasons {
         match reason {
-            NoMeasuredBox | WhitespaceOnly | Annotation | ImageNotPainted | FigureNotMeasured => {}
+            NoMeasuredBox
+            | WhitespaceOnly
+            | Annotation
+            | ImageNotPainted
+            | FigureNotMeasured
+            | ReplacedByRecognizedPage => {}
         }
     }
     let written: Vec<serde_json::Value> = reasons

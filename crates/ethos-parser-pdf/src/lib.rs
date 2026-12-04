@@ -123,8 +123,8 @@ pub use classify::{
 };
 pub use document::Document;
 pub use extract::{
-    extract, extract_image, extract_recognized, ExtractArtifact, EXTRACT_ARTIFACT_TYPE,
-    EXTRACT_SCHEMA_VERSION,
+    extract, extract_image, extract_recognized, extract_rendered, ExtractArtifact,
+    EXTRACT_ARTIFACT_TYPE, EXTRACT_SCHEMA_VERSION,
 };
 pub use magic::{aims_at_the_pdf_reader, check_pdf_magic};
 pub use nodes::{
@@ -135,7 +135,7 @@ pub use overlay::{build_overlay, OVERLAY_ARTIFACT_TYPE};
 pub use reasons::{LayoutComplexityReason, OcrNeedReason};
 pub use recognize::{
     image_media_type, Base, CcittParms, Colour, FlateParms, ImageSpec, PdfImageSpec, Recognition,
-    RecognitionRequest, Recognize, RecognizedLine, RecognizedWord,
+    RecognitionRequest, Recognize, RecognizedLine, RecognizedWord, RenderPage,
 };
 pub use represent::{into_representation, to_representation, PROCESSOR_NAME};
 pub use tagging::{write_tags, TAGS_ARTIFACT_TYPE};

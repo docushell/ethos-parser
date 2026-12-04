@@ -324,6 +324,9 @@ pub enum OmissionReason {
     /// A figure region with no measured box. A region is no node: `count` counts regions and
     /// `node_ids` is empty.
     FigureNotMeasured,
+    /// An extracted run on a page read from its drawing in its place (decision #199): the page's
+    /// recognized runs are its elements.
+    ReplacedByRecognizedPage,
 }
 
 /// What no element carries, for one reason.
@@ -535,9 +538,17 @@ pub fn to_elements(
         .map(NodeId::as_str)
         .collect();
 
+    // Decision #199: the extracted runs of a page read from its drawing, each a block of its own
+    // so no unit mixes them with the recognized runs written in their place.
+    let read_instead = repr.runs_read_instead();
+    let standalone: BTreeSet<&str> = tabled.union(&read_instead).copied().collect();
     let mut units: Vec<Unit> = Vec::new();
-    for block in geometric_blocks(nodes, &tabled) {
+    for block in geometric_blocks(nodes, &standalone) {
         let first = &nodes[block.members[0]];
+        if read_instead.contains(first.id.as_str()) {
+            omit(OmissionReason::ReplacedByRecognizedPage, &block.members);
+            continue;
+        }
         match first.kind {
             NodeKind::TextRun => {}
             // Decision #163: an element each, below.

@@ -570,6 +570,9 @@ pub fn to_html_with(
         .collect();
     furniture.extend(&repeated);
     furniture.extend(replaced.into_iter().flatten());
+    // Decision #199, as in `crate::markdown`.
+    let read_instead = repr.runs_read_instead();
+    furniture.extend(&read_instead);
     let mut cursor = plan.as_ref().map(crate::proposed::Plan::cursor);
     // Decision #138, as in `crate::markdown`.
     let items = if options.infer_lists {
@@ -599,6 +602,8 @@ pub fn to_html_with(
                 crate::markdown::REPEATED_TABLE_HEADER_NOT_PROJECTED
             } else if replaced.is_some_and(|r| r.contains(id)) {
                 crate::proposed::REPLACED_BY_PROPOSED_PAGE
+            } else if read_instead.contains(id) {
+                crate::markdown::REPLACED_BY_RECOGNIZED_PAGE
             } else {
                 crate::markdown::PAGE_FURNITURE_NOT_PROJECTED
             })
@@ -617,6 +622,7 @@ pub fn to_html_with(
             // paragraph closed it.
             if code == crate::markdown::PAGE_FURNITURE_NOT_PROJECTED
                 || code == crate::proposed::REPLACED_BY_PROPOSED_PAGE
+                || code == crate::markdown::REPLACED_BY_RECOGNIZED_PAGE
             {
                 list.close_to(&mut e, 0);
                 open_item = None;

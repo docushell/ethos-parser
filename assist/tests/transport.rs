@@ -390,6 +390,11 @@ fn pdf(pages: &[(u32, u32)]) -> Vec<u8> {
         kids.join(" "),
         pages.len()
     );
+    serialize(&objs)
+}
+
+/// `objs` as a PDF, object `i + 1` the `i`th, with its cross-reference table.
+fn serialize(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.4\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -413,6 +418,73 @@ fn pdf(pages: &[(u32, u32)]) -> Vec<u8> {
 
 fn three_pages() -> Vec<u8> {
     pdf(&[(144, 72), (72, 144), (100, 100)])
+}
+
+// ---- render, as the engine runs it ----------------------------------------------------------
+
+/// The binary with `stdin`, its stdout kept as bytes: a PNG is no text.
+fn raw(dir: &Path, args: &[&str], stdin: &[u8]) -> std::process::Output {
+    let mut child = Command::new(BIN)
+        .args(args)
+        .env_clear()
+        .env("TMPDIR", dir)
+        .current_dir(dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let _ = child.stdin.take().unwrap().write_all(stdin);
+    child.wait_with_output().unwrap()
+}
+
+/// **`render --without-images - PAGE -` is how the engine draws a page** (decision #199): the PDF
+/// on stdin, the PNG alone on stdout, the same bytes as to a file. A page whose Type3 glyphs draw
+/// images exits 4, which the engine names `type3-glyph-images`; any other refusal exits 1.
+#[test]
+fn render_reads_stdin_and_writes_only_the_png_to_stdout() {
+    let dir = scratch("render-stdio");
+    let doc = three_pages();
+    std::fs::write(dir.join("doc.pdf"), &doc).unwrap();
+    let to_file = raw(
+        &dir,
+        &["render", "--without-images", "doc.pdf", "2", "page.png"],
+        b"",
+    );
+    assert_eq!(to_file.status.code(), Some(0));
+    let piped = raw(&dir, &["render", "--without-images", "-", "2", "-"], &doc);
+    assert_eq!(piped.status.code(), Some(0));
+    assert!(piped.stderr.is_empty());
+    assert_eq!(piped.stdout, std::fs::read(dir.join("page.png")).unwrap());
+
+    let past = raw(&dir, &["render", "--without-images", "-", "4", "-"], &doc);
+    assert_eq!(past.status.code(), Some(1));
+    assert!(past.stdout.is_empty());
+
+    let glyph = "1.2 0 0 0 1 1 d1 BI /W 2 /H 2 /IM true /BPC 1 /F /AHx ID 0000> EI";
+    let type3 = serialize(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] \
+         /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+         /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> \
+         /FirstChar 97 /LastChar 97 /Widths [1.2] >>"
+            .into(),
+        "<< /Length 31 >>\nstream\nBT /F1 40 Tf 20 30 Td (a) Tj ET\nendstream".into(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+    ]);
+    let refused = raw(&dir, &["render", "--without-images", "-", "1", "-"], &type3);
+    assert_eq!(
+        refused.status.code(),
+        Some(4),
+        "{}",
+        String::from_utf8_lossy(&refused.stderr)
+    );
+    assert!(refused.stdout.is_empty());
+    let drawn = raw(&dir, &["render", "-", "1", "-"], &type3);
+    assert_eq!(drawn.status.code(), Some(0), "the full render draws it");
 }
 
 // ---- ask ------------------------------------------------------------------------------------

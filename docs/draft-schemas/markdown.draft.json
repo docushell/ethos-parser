@@ -162,7 +162,8 @@
                   "page-furniture-not-projected-v1",
                   "repeated-table-header-not-projected-v1",
                   "null-characters-not-projected-v1",
-                  "replaced-by-proposed-page-v1"
+                  "replaced-by-proposed-page-v1",
+                  "replaced-by-recognized-page-v1"
                 ]
               },
               "chars": {

@@ -218,7 +218,8 @@ pub struct TextRun {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecognizedSource {
-    /// The image XObject; `None` for an image file, whose page is the image.
+    /// The image XObject; `None` for an image file, whose page is the image, for a composed page
+    /// (decision #156), and for a page drawn whole (decision #199).
     pub image: Option<ethos_parser_core::PdfObjectNumber>,
     /// The word's corners in the image's own pixel grid.
     pub pixels: [[i32; 2]; 4],

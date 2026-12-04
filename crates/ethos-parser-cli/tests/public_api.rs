@@ -453,6 +453,11 @@ const CORE: &[&str] = &[
     "RecognizedLocator",
     "RecognizerIdentity",
     "RecognizerPin",
+    // Decision #199: the profile's pin naming the rule and renderer that read a page whole from
+    // its pixels where its text did not decode.
+    "RenderedPin",
+    "RENDERED_PAGES_RULE_V1",
+    "RENDERED_PAGE_RENDERER",
     "XrefRepair",
     // Decision #145: a drafting model's replies, read into `Proposed` blocks beside the record,
     // and the profile's pin naming the model; decision #146: the guard's verdict on each block,
@@ -635,6 +640,11 @@ const PDF: &[&str] = &[
     "Base",
     "CcittParms",
     "FlateParms",
+    // Decision #199, `--ocr-undecoded`: the stage that reads a page whose text did not decode
+    // from its drawing, and the trait a renderer implements (the CLI's over
+    // `ethos-parser-assist render`, a test's as a function).
+    "extract_rendered",
+    "RenderPage",
     "limitations",
     "to_representation",
     // `to_representation` taking the extract, so its runs move rather than copy.

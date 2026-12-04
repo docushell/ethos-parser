@@ -462,6 +462,40 @@ pub fn broken_font_encoding_on_page(page: u32, lost: u32, kept: u32) -> Limitati
     }
 }
 
+/// A page its fonts left text undecoded on, read from its drawing instead (decision #199): drawn
+/// whole without its images and read by the recognizer the profile pins. Its `words` recognized
+/// runs are arranged as the page's text and written in Markdown, HTML and the element view; its
+/// `kept` extracted runs stay in the record, after them, in no line, block or table, and those
+/// views leave them out. No `lost`: [`broken_font_encoding_on_page`] counts what the fonts lost.
+pub fn broken_font_page_recognized(page: u32, words: u32, kept: u32) -> Limitation {
+    Limitation::page(
+        page,
+        ethos_parser_core::codes::BROKEN_FONT_PAGE_RECOGNIZED,
+        format!(
+            "This page's fonts left text undecoded, so the page was drawn without its images and \
+             read by the recognizer: its {words} recognized run(s) are the page's text in Markdown, \
+             HTML and the element view. Its {kept} extracted run(s) stay in this record, after \
+             them and in no line, block or table, and those views leave them out: text a font did \
+             decode may still not be the text the page shows."
+        ),
+    )
+}
+
+/// A page its fonts left text undecoded on that was not read from its drawing, and why (decision
+/// #199): the renderer would not draw it — `type3-glyph-images` where its Type3 glyphs draw images
+/// a drawing without images leaves out — or the recognizer did not read it. The page keeps its
+/// extracted runs as they were. The reason stays the first code in backticks of the detail.
+pub fn broken_font_page_not_recognized(page: u32, reason: &str) -> Limitation {
+    Limitation::page(
+        page,
+        ethos_parser_core::codes::BROKEN_FONT_PAGE_NOT_RECOGNIZED,
+        format!(
+            "This page's fonts left text undecoded, and the page was NOT read from its drawing: \
+             `{reason}`. Its text is its extracted runs, as without `--ocr-undecoded`."
+        ),
+    )
+}
+
 /// The document-scoped limitation for pages where the alignment rule refused a candidate grid.
 ///
 /// **The near-miss disclosure** (`docs/history/09-V1-MILESTONES.md` S2, decision 7). Columns that almost

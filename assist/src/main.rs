@@ -54,6 +54,11 @@ use image::{imageops, ImageFormat, RgbImage};
 /// What renders the pages a model reads: this binary, hayro, and the page rule. It moves whenever
 /// any of the three would change a page's pixels.
 pub const RENDERER: &str = "ethos-parser-assist 0.1.0; hayro 0.7.1; pages-400dpi-5mp-v1";
+/// What renders a page `render --without-images` draws, which the engine reads whole when its text
+/// did not decode (decision #199): this binary, the vendored hayro's image-free render, and the
+/// page rule. It moves whenever any of them would change a page's pixels.
+pub const RENDERER_WITHOUT_IMAGES: &str =
+    "ethos-parser-assist 0.1.0; hayro 0.7.1 without images; pages-400dpi-5mp-v1";
 /// The one request and reply format this build sends and reads.
 pub const REQUEST: &str = "lightonocr-3-grounding-v1";
 
@@ -62,7 +67,7 @@ const MAX_PIXELS: f64 = 5_000_000.0;
 
 fn identity() -> String {
     format!(
-        "{{\"assist\":\"ethos-parser-assist\",\"version\":\"{}\",\"renderer\":\"{RENDERER}\",\"request\":\"{REQUEST}\"}}",
+        "{{\"assist\":\"ethos-parser-assist\",\"version\":\"{}\",\"renderer\":\"{RENDERER}\",\"request\":\"{REQUEST}\",\"renderer_without_images\":\"{RENDERER_WITHOUT_IMAGES}\"}}",
         env!("CARGO_PKG_VERSION")
     )
 }
@@ -107,8 +112,48 @@ pub struct Rendered {
 /// Page `number` (from 1) of `pdf`, by the page rule. A panic inside the renderer (hayro's
 /// JPEG 2000 decoder divides by zero on one ParseBench page) is this page's failure, not the
 /// run's: it comes back as an error naming the page.
-fn render_page(pdf: &Pdf, number: usize, draw: Draw) -> Result<Rendered, String> {
-    unpanicked(number, || render_unguarded(pdf, number, draw))
+fn render_page(pdf: &Pdf, number: usize, draw: Draw) -> Result<Rendered, Unrendered> {
+    match unpanicked(number, || render_unguarded(pdf, number, draw)) {
+        Ok(Ok(page)) => Ok(page),
+        Ok(Err(images)) => Err(Unrendered {
+            message: format!(
+                "page {number}: its Type3 glyphs draw {images} image(s), which a render without \
+                 images leaves out, so text on the page would be missing"
+            ),
+            type3_images: true,
+        }),
+        Err(message) => Err(message.into()),
+    }
+}
+
+/// Why a page was not drawn.
+#[derive(Debug, PartialEq)]
+pub struct Unrendered {
+    pub message: String,
+    /// A render without images refused the page because its Type3 glyphs draw images, which it
+    /// would leave out: `render` exits 4 on it (decision #199).
+    pub type3_images: bool,
+}
+
+impl From<Unrendered> for String {
+    fn from(u: Unrendered) -> Self {
+        u.message
+    }
+}
+
+impl From<String> for Unrendered {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            type3_images: false,
+        }
+    }
+}
+
+impl std::fmt::Display for Unrendered {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
 }
 
 /// `f`'s result, or an error naming page `number` where `f` panicked.
@@ -117,7 +162,9 @@ fn unpanicked<T>(number: usize, f: impl FnOnce() -> Result<T, String>) -> Result
         .unwrap_or_else(|_| Err(format!("page {number}: the renderer failed on this page")))
 }
 
-fn render_unguarded(pdf: &Pdf, number: usize, draw: Draw) -> Result<Rendered, String> {
+/// The page drawn, or the images its Type3 glyphs draw where a render without images would leave
+/// them out.
+fn render_unguarded(pdf: &Pdf, number: usize, draw: Draw) -> Result<Result<Rendered, u32>, String> {
     let pages = pdf.pages();
     let page = number
         .checked_sub(1)
@@ -138,12 +185,7 @@ fn render_unguarded(pdf: &Pdf, number: usize, draw: Draw) -> Result<Rendered, St
         Draw::Everything => render(page, &cache, &interpreter, &settings),
         Draw::WithoutImages => match render_without_images(page, &cache, &interpreter, &settings) {
             (pixmap, 0) => pixmap,
-            (_, n) => {
-                return Err(format!(
-                    "page {number}: its Type3 glyphs draw {n} image(s), which a render without \
-                     images leaves out, so text on the page would be missing"
-                ))
-            }
+            (_, n) => return Ok(Err(n)),
         },
     };
     let (pw, ph) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
@@ -165,22 +207,23 @@ fn render_unguarded(pdf: &Pdf, number: usize, draw: Draw) -> Result<Rendered, St
     img.write_to(&mut std::io::Cursor::new(&mut png), ImageFormat::Png)
         .map_err(|e| format!("page {number}: {e}"))?;
     let centi = |v: f32| (f64::from(v) * 100.0).round() as i64;
-    Ok(Rendered {
+    Ok(Ok(Rendered {
         dpi,
         points: [centi(w), centi(h)],
         width: img.width(),
         height: img.height(),
         png,
-    })
+    }))
 }
 
 const USAGE: &str = "usage: ethos-parser-assist identity | ask SERVER FILE PAGES [MODEL] <PDF \
-                     | check SERVER [MODEL] | render [--without-images] PDF PAGE OUT.png";
+                     | check SERVER [MODEL] | render [--without-images] PDF PAGE OUT.png (PDF or \
+                     OUT.png `-`: stdin, stdout)";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let argv: Vec<&str> = args.iter().skip(1).map(String::as_str).collect();
-    let result = match argv.as_slice() {
+    let result: Result<(), String> = match argv.as_slice() {
         ["identity"] => {
             println!("{}", identity());
             Ok(())
@@ -199,14 +242,26 @@ fn main() -> ExitCode {
         ["check", server, model @ ..] if model.len() <= 1 => {
             return ExitCode::from(check::check(server, model.first().copied()));
         }
-        ["render", rest @ ..] => match rest {
-            [pdf, page, out] => render_to(pdf, page, out, Draw::Everything),
-            ["--without-images", pdf, page, out] => render_to(pdf, page, out, Draw::WithoutImages),
-            _ => {
-                eprintln!("{USAGE}");
-                return ExitCode::from(2);
-            }
-        },
+        ["render", rest @ ..] => {
+            let done = match rest {
+                [pdf, page, out] => render_to(pdf, page, out, Draw::Everything),
+                ["--without-images", pdf, page, out] => {
+                    render_to(pdf, page, out, Draw::WithoutImages)
+                }
+                _ => {
+                    eprintln!("{USAGE}");
+                    return ExitCode::from(2);
+                }
+            };
+            return match done {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(e) => {
+                    eprintln!("ethos-parser-assist: {e}");
+                    // Decision #199: the engine reads this one refusal by its code.
+                    ExitCode::from(if e.type3_images { 4 } else { 1 })
+                }
+            };
+        }
         _ => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -221,20 +276,33 @@ fn main() -> ExitCode {
     }
 }
 
-/// `render`: page `page` of `pdf`, drawn as `draw` says, written to `out`.
-fn render_to(pdf: &str, page: &str, out: &str, draw: Draw) -> Result<(), String> {
-    match page.parse::<usize>() {
-        Ok(number) => std::fs::read(pdf)
-            .map_err(|e| format!("{pdf}: {e}"))
-            .and_then(|data| Pdf::new(data).map_err(|e| format!("not read as a PDF: {e:?}")))
-            .and_then(|doc| render_page(&doc, number, draw))
-            .and_then(|page| {
-                std::fs::write(out, &page.png).map_err(|e| format!("{out}: {e}"))?;
-                println!("{} {} {}", page.dpi, page.width, page.height);
-                Ok(())
-            }),
-        Err(_) => Err(format!("PAGE is a page number from 1, not `{page}`")),
+/// `render`: page `page` of `pdf`, drawn as `draw` says, written to `out`. A PDF `-` is read from
+/// stdin, and an OUT `-` is the PNG on stdout and nothing else, as the engine reads a page it draws
+/// (decision #199).
+fn render_to(pdf: &str, page: &str, out: &str, draw: Draw) -> Result<(), Unrendered> {
+    let number = page
+        .parse::<usize>()
+        .map_err(|_| format!("PAGE is a page number from 1, not `{page}`"))?;
+    let data = if pdf == "-" {
+        let mut data = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::stdin(), &mut data)
+            .map_err(|e| format!("stdin: {e}"))?;
+        data
+    } else {
+        std::fs::read(pdf).map_err(|e| format!("{pdf}: {e}"))?
+    };
+    let doc = Pdf::new(data).map_err(|e| format!("not read as a PDF: {e:?}"))?;
+    let page = render_page(&doc, number, draw)?;
+    if out == "-" {
+        let mut stdout = std::io::stdout().lock();
+        std::io::Write::write_all(&mut stdout, &page.png)
+            .and_then(|()| std::io::Write::flush(&mut stdout))
+            .map_err(|e| format!("stdout: {e}"))?;
+    } else {
+        std::fs::write(out, &page.png).map_err(|e| format!("{out}: {e}"))?;
+        println!("{} {} {}", page.dpi, page.width, page.height);
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -273,6 +341,16 @@ mod tests {
             )
         );
         assert!(identity().contains(&format!("\"renderer\":\"{RENDERER}\"")));
+        assert_eq!(
+            RENDERER_WITHOUT_IMAGES,
+            format!(
+                "ethos-parser-assist {}; hayro {hayro} without images; pages-400dpi-5mp-v1",
+                env!("CARGO_PKG_VERSION")
+            )
+        );
+        assert!(identity().contains(&format!(
+            "\"renderer_without_images\":\"{RENDERER_WITHOUT_IMAGES}\""
+        )));
     }
 
     /// NOTICE, which every release archive carries, lists exactly the crates `Cargo.lock` locks.
@@ -320,7 +398,7 @@ mod tests {
             let got = std::fs::read(root.join(file))
                 .map_err(|e| e.to_string())
                 .and_then(|d| Pdf::new(d).map_err(|e| format!("{e:?}")))
-                .and_then(|pdf| render_page(&pdf, page, Draw::WithoutImages));
+                .and_then(|pdf| render_page(&pdf, page, Draw::WithoutImages).map_err(String::from));
             match got {
                 Ok(r) => format!(
                     "{} {page} {} {}x{} {file}",
@@ -440,11 +518,13 @@ mod tests {
             let pdf = Pdf::new(type3_pdf(glyph)).unwrap();
             let refused = render_page(&pdf, 1, Draw::WithoutImages).err();
             assert_eq!(
-                refused.as_deref(),
-                Some(
-                    "page 1: its Type3 glyphs draw 3 image(s), which a render without images \
-                     leaves out, so text on the page would be missing"
-                ),
+                refused,
+                Some(Unrendered {
+                    message: "page 1: its Type3 glyphs draw 3 image(s), which a render without \
+                              images leaves out, so text on the page would be missing"
+                        .into(),
+                    type3_images: true,
+                }),
                 "{glyph}"
             );
             let full = render_page(&pdf, 1, Draw::Everything).unwrap();

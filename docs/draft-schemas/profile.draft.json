@@ -421,7 +421,7 @@
     },
     "assist": {
       "type": "object",
-      "description": "Decision #145. The drafting model whose replies an assisted record holds as `proposed` blocks, and how they were asked for and read. The one optional top-level key: absent means no model's reply is in the record, which is true of every engine-only profile and of every profile written before it, so their bytes and hashes do not move. Pinned by `extract --assist-answers`, on the base or the OCR profile.",
+      "description": "Decision #145. The drafting model whose replies an assisted record holds as `proposed` blocks, and how they were asked for and read. An optional top-level key: absent means no model's reply is in the record, which is true of every engine-only profile and of every profile written before it, so their bytes and hashes do not move. Pinned by `extract --assist-answers`, on the base or the OCR profile.",
       "required": [
         "rule",
         "guard",
@@ -459,6 +459,24 @@
         "model_version": {
           "type": "string",
           "description": "The model's version as the caller named it, or `not-reported`."
+        }
+      }
+    },
+    "rendered": {
+      "type": "object",
+      "description": "Decision #199. What reads a page whole from its pixels where its text did not decode: the rule that picks the pages and puts their recognized text in place of their extracted runs, and the renderer that drew them for the pinned recognizer. An optional top-level key: absent means no page was read from a render, which is true of every profile written before it, so their bytes and hashes do not move. Pinned by `--ocr-undecoded`, on the OCR profile.",
+      "required": ["rule", "renderer"],
+      "additionalProperties": false,
+      "properties": {
+        "rule": {
+          "type": "string",
+          "examples": ["rendered-pages-v1"],
+          "description": "A page counted under `broken-font-encoding` is rendered without images and read whole; its recognized text stands in the projections in place of its extracted runs, which stay in the record."
+        },
+        "renderer": {
+          "type": "string",
+          "examples": ["ethos-parser-assist 0.1.0; hayro 0.7.1 without images; pages-400dpi-5mp-v1"],
+          "description": "The program and page rule that drew each page, with every image left out."
         }
       }
     }

@@ -127,9 +127,10 @@
               "whitespace-only",
               "annotation",
               "image-not-painted",
-              "figure-not-measured"
+              "figure-not-measured",
+              "replaced-by-recognized-page"
             ],
-            "description": "`no-measured-box`: text runs on a page none of whose block has a measured box, as `ground` omits them. `whitespace-only`: a DOCX paragraph holding nothing but whitespace. `annotation`: an annotation's text, markup over the page. `image-not-painted`: an image whose placement is not an axis-aligned rectangle the record states. `figure-not-measured`: a figure region with no measured box; a region is no node, so `count` counts regions and `node_ids` is empty."
+            "description": "`no-measured-box`: text runs on a page none of whose block has a measured box, as `ground` omits them. `whitespace-only`: a DOCX paragraph holding nothing but whitespace. `annotation`: an annotation's text, markup over the page. `image-not-painted`: an image whose placement is not an axis-aligned rectangle the record states. `figure-not-measured`: a figure region with no measured box; a region is no node, so `count` counts regions and `node_ids` is empty. `replaced-by-recognized-page`: an extracted run on a page read from its drawing in its place (decision #199), whose recognized runs are its elements."
           },
           "count": {
             "type": "integer",

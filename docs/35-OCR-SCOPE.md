@@ -530,3 +530,31 @@ modes in `f32` and takes the fused `f32::mul_add` only where `target_feature = "
 compile time, which this workspace does not set; the two spellings differ on 200,999 of 800,000
 samples over the 9/7 lifting constants, so adopting it needs the same-bytes bar re-measured on
 Linux x86-64 first.
+
+## 17. A page whose fonts left text undecoded (2026-12-04, decision #199)
+
+**The rule.** `--ocr` reads only where no text was drawn, so a page counted under
+`broken-font-encoding` keeps the runs its fonts decoded, and on some such pages those runs are not
+the text the page shows. `--ocr-undecoded` reads each such page whole:
+`ethos-parser-assist render --without-images - PAGE -` draws it, and the PNG goes to the
+recognizer as a `{"kind":"rendered"}` image, read as a file is. A rendered page is upright, so the
+orientation model (§13) is not run on it, and its words land on the page's visible box turned as
+the page is read.
+
+**On the wire.** The profile is `--ocr`'s with a `rendered` pin: the rule `rendered-pages-v1` and
+the renderer's identity, which the engine compares with what `ethos-parser-assist identity`
+states. On a page read so, the recognized runs come first and take the reading order, and the
+extracted runs follow, kept, in no line, block or table; a table the page's structure tree
+declares is not read there. `broken-font-page-recognized` names the page with both counts. A page
+not read keeps its runs and is named `broken-font-page-not-recognized` with the reason:
+`type3-glyph-images` (its Type3 glyphs draw images, which a drawing without images leaves out),
+`render-failed`, `render-not-png`, `image-size-mismatch`, `nothing-recognized`, or the
+recognizer's own refusal. Markdown and HTML count the kept runs
+under `replaced-by-recognized-page-v1`, and the element view lists them under
+`replaced-by-recognized-page`. The seal admits a recognized run over an extracted one only on a
+named page (`docs/07-VERIFY-BOUNDARY.md` §7).
+
+**Known limits.** On a two-column page the recognized words keep the recognizer's line order
+where the column cut declines: `gutter-columns-v5` needs a gutter of 1,200 centipoints clear of
+every line, and a running head across the gutter closes it. Drawn text keeps its content-stream
+order there; recognized text has none. Stage 3 measures this before any rule moves.

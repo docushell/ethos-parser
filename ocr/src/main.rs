@@ -21,9 +21,10 @@
 //! ```
 //!
 //! **A request** is one JSON line, then exactly `bytes` raw bytes:
-//! `{"ocr_request":1,"id":"..","image":{"kind":"file"}|{"kind":"pdf",..}|{"kind":"composite",..},"orientation":0,"bytes":N}`.
+//! `{"ocr_request":1,"id":"..","image":{"kind":"file"}|{"kind":"pdf",..}|{"kind":"composite",..}|{"kind":"rendered"},"orientation":0,"bytes":N}`.
 //! A composite is a page painted with several images, drawn on white before it is read (decision
-//! #156, `compose.rs`).
+//! #156, `compose.rs`). A rendered image is a PNG of a page the engine rendered itself, upright by
+//! construction, so the orientation model is not run on it (decision #199).
 //! `orientation` stands the stored raster upright: mirrored left to right first when 4 or more,
 //! then turned `orientation % 4` quarter turns clockwise.
 //!
@@ -105,6 +106,9 @@ enum ImageSpec {
     File,
     Pdf(decode::PdfImage),
     Composite(compose::Composite),
+    /// A PNG of a page `ethos-parser-assist render --without-images` drew: read as a file is,
+    /// and stood only as `orientation` says, since a rendered page is upright.
+    Rendered,
 }
 
 #[derive(Serialize)]
@@ -178,7 +182,15 @@ fn stored_point(p: [i32; 2], orientation: u8, w: usize, h: usize) -> [i32; 2] {
     [x, y]
 }
 
-fn answer(rec: &Recognizer, id: String, stored: Result<Bgr, String>, orientation: u8) -> Answer {
+/// The answer to one request. `detect` runs the orientation model (decision #153); a rendered
+/// page is upright, and is not turned by it (decision #199).
+fn answer(
+    rec: &Recognizer,
+    id: String,
+    stored: Result<Bgr, String>,
+    orientation: u8,
+    detect: bool,
+) -> Answer {
     let (img, refused) = match stored {
         Ok(img) => (Some(img), None),
         Err(why) => (None, Some(why)),
@@ -189,7 +201,8 @@ fn answer(rec: &Recognizer, id: String, stored: Result<Bgr, String>, orientation
     if let Some(img) = img {
         // Decision #153: stood as the request says, then as the page's orientation says.
         let up = upright(&img, orientation);
-        let read = rec.orientation(&up).and_then(|found| {
+        let found = if detect { rec.orientation(&up) } else { Ok(0) };
+        let read = found.and_then(|found| {
             let o = turned_back(orientation, found);
             let up = if o == orientation {
                 up
@@ -267,11 +280,12 @@ fn serve(rec: &Recognizer) -> Result<(), String> {
             .read_exact(&mut data)
             .map_err(|e| format!("request-bytes-short: {e}"))?;
         let stored = caught(|| match &req.image {
-            ImageSpec::File => decode::file(&data),
+            ImageSpec::File | ImageSpec::Rendered => decode::file(&data),
             ImageSpec::Pdf(spec) => decode::pdf(spec, &data),
             ImageSpec::Composite(spec) => compose::compose(spec, &data),
         });
-        let a = answer(rec, req.id, stored, req.orientation);
+        let detect = !matches!(req.image, ImageSpec::Rendered);
+        let a = answer(rec, req.id, stored, req.orientation, detect);
         serde_json::to_writer(&mut out, &a).map_err(|e| e.to_string())?;
         out.write_all(b"\n")
             .and_then(|_| out.flush())
@@ -310,7 +324,7 @@ fn main() -> ExitCode {
                 let stored = std::fs::read(path)
                     .map_err(|e| format!("{path}: {e}"))
                     .and_then(|d| decode::file(&d));
-                let a = answer(&rec, path.clone(), stored, 0);
+                let a = answer(&rec, path.clone(), stored, 0, true);
                 serde_json::to_writer(&mut out, &a).map_err(|e| e.to_string())?;
                 out.write_all(b"\n").map_err(|e| e.to_string())
             })

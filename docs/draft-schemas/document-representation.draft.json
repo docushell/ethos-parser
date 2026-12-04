@@ -384,14 +384,14 @@
 
     "recognized_locator": {
       "title": "A recognized run's address: its place on its page, and where in an image a recognizer read it (v3, decision #120, docs/35-OCR-SCOPE.md §6)",
-      "$comment": "A variant of its own, never `pdf`: nothing here was drawn. `run` states the place a text layer written by a recognizer states — the foot of the word's line under its left edge, the word's width as the advance — COMPUTED from `pixels` through the matrix the page painted the image with. A node carrying this address is a text_run of derivation `recognized`, and no page holds both such a node and an `extracted` text run: the seal refuses it.",
+      "$comment": "A variant of its own, never `pdf`: nothing here was drawn. `run` states the place a text layer written by a recognizer states — the foot of the word's line under its left edge, the word's width as the advance — COMPUTED from `pixels` through the matrix the page painted the image with. A node carrying this address is a text_run of derivation `recognized`. On a page that also holds `extracted` text runs it lies clear of their boxes, and the seal refuses one that does not (decision #161), except on a page `broken-font-page-recognized` names: a page whose fonts left text undecoded, read from its drawing in place of its extracted runs, which follow its recognized runs in no line, block or table (decision #199).",
       "type": "object",
       "additionalProperties": false,
       "required": ["run", "image", "pixels"],
       "properties": {
         "run": { "$ref": "#/$defs/pdf_locator" },
         "image": {
-          "description": "The image XObject read; null for an image file, whose page is the image.",
+          "description": "The image XObject read; null for an image file, whose page is the image, for a page composed of several images (decision #156), and for a page drawn whole without its images (decision #199).",
           "oneOf": [
             { "type": "null" },
             {

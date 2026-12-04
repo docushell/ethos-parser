@@ -913,6 +913,13 @@ struct PageYield {
     trigger_images: u32,
     /// v3: recognized words not written because no viewer shows where they lie.
     recognized_outside: u32,
+    /// Decision #199: the page its fonts left text undecoded on, to draw and read whole, with the
+    /// quarter turns that stand its drawing upright; taken on its first reading under a profile
+    /// that pins a renderer.
+    rendered_candidate: Option<(crate::recognize::Candidate, i64)>,
+    /// Decision #199: that page read from its drawing — the words written in place of its drawn
+    /// runs — or why not, by a reason code.
+    rendered: Option<Result<u32, String>>,
     /// Decision #161: recognized words not written because a drawn run lies where they would, or
     /// because no box tells them apart from one.
     recognized_under_text: u32,
@@ -938,6 +945,7 @@ fn extract_page(
     content: &crate::budget::ContentBudget,
     limit: usize,
     words: Option<&[crate::recognize::PageWord]>,
+    instead: bool,
 ) -> Result<Option<PageYield>, EngineError> {
     let mut alloc = IdAllocator::new(profile_sha256.clone());
     let mut encoding_dropped_runs: u32 = 0;
@@ -989,6 +997,8 @@ fn extract_page(
     // v3: the OCR trigger's answer for this page, decided after its images are read.
     let mut candidate: Option<crate::recognize::Candidate> = None;
     let mut ocr_refusal: Option<String> = None;
+    // Decision #199: the page to draw and read whole, under a profile that pins a renderer.
+    let mut rendered_candidate: Option<(crate::recognize::Candidate, i64)> = None;
     // Decision #193: the images a page the trigger took draws, inline ones included, and the `Do`s
     // this reader could not resolve, which `scanned-page-not-recognized` counts as lost.
     let mut trigger_images: u32 = 0;
@@ -1427,6 +1437,32 @@ fn extract_page(
         alternate_texts = alternate_texts.saturating_add(interp.alternate_texts);
         partial_code_runs = partial_code_runs.saturating_add(interp.partial_code_runs);
 
+        // Decision #199: a page read again from its drawing, its fonts having left text undecoded,
+        // has its recognized words arranged alone. Its drawn runs are set aside here, after every
+        // count above that reads them, and follow the arranged runs below in the order the page
+        // drew them, in no line, block, table or heading: the record keeps what the file states,
+        // and the page is read from its pixels. The recognized words take the page's first ids,
+        // so its ids still ascend in order.
+        let mut aside: Vec<(TextRun, usize)> = Vec::new();
+        if instead {
+            let drawn = runs
+                .iter()
+                .take_while(|r| r.derivation != DerivationClass::Recognized)
+                .count();
+            let ids: Vec<ethos_parser_core::NodeId> = runs.iter().map(|r| r.id.clone()).collect();
+            let recognized = runs.len() - drawn;
+            for (i, run) in runs.iter_mut().enumerate() {
+                run.id = ids[(i + recognized) % ids.len()].clone();
+            }
+            let ops: Vec<usize> = op_indices.drain(..drawn).collect();
+            aside = runs.drain(..drawn).zip(ops).collect();
+            ems.drain(..drawn);
+            glyph_starts.drain(..drawn);
+            ink_ends.drain(..drawn);
+            code_chars.drain(..drawn);
+            clipped.drain(..drawn);
+        }
+
         // v1-S1: ruled tables, from the rectangles this page actually painted. Rects arrive in
         // user space and go through the SAME transform and quantum as a glyph origin — a table
         // whose geometry lived in a different coordinate system from the text inside it would be
@@ -1851,7 +1887,9 @@ fn extract_page(
         // emitted after reading order has settled the run list — so their cells' `run_indices`
         // address the final order rather than a pre-reorder one.
         let mut unmatched_tagged: Vec<&crate::structure::TaggedTable> = Vec::new();
-        if let Some(tree) = structure.as_ref() {
+        // Decision #199: a page read from its drawing holds no run the tree binds, so its tables
+        // are the detectors' alone.
+        if let Some(tree) = structure.as_ref().filter(|_| !instead) {
             let tagged_here: Vec<&crate::structure::TaggedTable> = tree
                 .tables
                 .iter()
@@ -2505,7 +2543,8 @@ fn extract_page(
             crate::tables::quantize_rect(visible.x0, visible.y0, visible.x1, visible.y1)
                 .is_ok_and(|shown| stray_text(&runs, &image_areas, shown))
         };
-        if words.is_none() && (interp.text_operators == 0 || stray()) {
+        let scanned = words.is_none() && (interp.text_operators == 0 || stray());
+        if scanned {
             let placed = interp.images.len() + interp.inline_images as usize;
             trigger_images = declared_len(placed).saturating_add(interp.unresolved_xobjects);
             let composite = &interp.composite;
@@ -2610,6 +2649,25 @@ fn extract_page(
                     None
                 };
             }
+        }
+
+        // Decision #199: a page that showed text its fonts left undecoded, and no scan, is drawn
+        // whole and read under a profile that pins a renderer: every such page, since the text a
+        // font did decode may not be the page's (`docs/07-VERIFY-BOUNDARY.md` §7).
+        if words.is_none() && !scanned && encoding_dropped_runs > 0 && profile.rendered.is_some() {
+            rendered_candidate = Some((
+                crate::recognize::Candidate::rendered(
+                    page_id,
+                    (visible.x0, visible.y0, visible.x1, visible.y1),
+                    geom.turn,
+                ),
+                geom.turn,
+            ));
+        }
+        // Decision #199: the drawn runs set aside above, after the arranged ones.
+        for (run, op) in aside {
+            runs.push(run);
+            op_indices.push(op);
         }
 
         for run in &runs {
@@ -2717,6 +2775,8 @@ fn extract_page(
         candidate,
         ocr_refusal,
         trigger_images,
+        rendered_candidate,
+        rendered: None,
         recognized_outside: 0,
         recognized_under_text: 0,
     }))
@@ -2819,6 +2879,35 @@ pub fn extract_recognized(
         profile,
         &crate::budget::ContentBudget::default(),
         Some(recognizer),
+        None,
+        None,
+    )
+    .map(|(artifact, _)| artifact)
+}
+
+/// [`extract_recognized`] under a profile that also pins a renderer (decision #199): every page
+/// whose fonts left text undecoded, and that is no scan, is drawn whole by `renderer` and read by
+/// `recognizer`. Its words are runs of derivation `Recognized`, arranged alone; its drawn runs stay
+/// in the record after them, in no line, block or table, and the projections write the words in
+/// their place. A page the renderer or the recognizer refuses keeps its drawn runs as they were,
+/// and is counted on the artifact under `broken-font-page-not-recognized`.
+///
+/// # Errors
+///
+/// [`extract_recognized`]'s; [`EngineError::Unsupported`] when `profile` pins no renderer, or one
+/// other than `renderer` states; and what `renderer` returns when it fails.
+pub fn extract_rendered(
+    doc: &Document,
+    profile: &Profile,
+    recognizer: &mut dyn crate::recognize::Recognize,
+    renderer: &mut dyn crate::recognize::RenderPage,
+) -> Result<ExtractArtifact, EngineError> {
+    extract_counted(
+        doc,
+        profile,
+        &crate::budget::ContentBudget::default(),
+        Some(recognizer),
+        Some(renderer),
         None,
     )
     .map(|(artifact, _)| artifact)
@@ -2929,6 +3018,7 @@ pub fn extract_image(
         profile,
         &crate::budget::ContentBudget::default(),
         Some(recognizer),
+        None,
         Some(file),
     )
     .map(|(artifact, _)| artifact)
@@ -2965,6 +3055,58 @@ fn pinned_recognizer(
     }
 }
 
+/// The renderer `profile` pins, checked against the one given (decision #199): a page drawn by
+/// another renderer than the profile names would be the laundering [`pinned_recognizer`] refuses.
+/// A profile pins one only beside a recognizer, which reads what it draws.
+fn pinned_renderer<'r>(
+    profile: &Profile,
+    recognizer_pinned: bool,
+    given: Option<&'r mut dyn crate::recognize::RenderPage>,
+) -> Result<Option<&'r mut dyn crate::recognize::RenderPage>, EngineError> {
+    let unsupported = |detail: String| EngineError::Unsupported {
+        what: "renderer".into(),
+        detail,
+    };
+    match (&profile.rendered, given) {
+        (None, None) => Ok(None),
+        (None, Some(_)) => Err(unsupported(
+            "a renderer was given to a profile that pins none".into(),
+        )),
+        (Some(_), _) if !recognizer_pinned => Err(unsupported(
+            "the profile draws pages for a recognizer and pins none".into(),
+        )),
+        (Some(pin), Some(r)) if r.identity() == pin.renderer => Ok(Some(r)),
+        (Some(pin), given) => Err(unsupported(format!(
+            "the profile draws pages with `{}` (`{}`), and {}",
+            pin.renderer,
+            pin.rule,
+            if given.is_some() {
+                "another renderer was given"
+            } else {
+                "none was given"
+            }
+        ))),
+    }
+}
+
+/// `answer` came from the recognizer `pinned` names (v3, `docs/35-OCR-SCOPE.md` §5).
+fn answered_by_pin(
+    answer: &crate::recognize::Recognition,
+    pinned: &ethos_parser_core::RecognizerIdentity,
+    page_number: u32,
+) -> Result<(), EngineError> {
+    if &answer.identity == pinned {
+        return Ok(());
+    }
+    Err(EngineError::Unsupported {
+        what: "recognizer".into(),
+        detail: format!(
+            "page {page_number} was answered by `{} {}`, not the pinned `{} {}`",
+            answer.identity.recognizer, answer.identity.version, pinned.recognizer, pinned.version
+        ),
+    })
+}
+
 /// [`extract`], returning beside the artifact where each run came from in its page's content
 /// stream (auto-tagging S2).
 ///
@@ -2984,6 +3126,7 @@ pub(crate) fn extract_with_positions(
         &crate::budget::ContentBudget::default(),
         None,
         None,
+        None,
     )
 }
 
@@ -2994,9 +3137,11 @@ fn extract_counted(
     profile: &Profile,
     content: &crate::budget::ContentBudget,
     recognizer: Option<&mut dyn crate::recognize::Recognize>,
+    renderer: Option<&mut dyn crate::recognize::RenderPage>,
     image_file: Option<ImageFile>,
 ) -> Result<(ExtractArtifact, RunPositions), EngineError> {
     let pinned = pinned_recognizer(profile, recognizer.as_ref().map(|r| r.identity()))?;
+    let renderer = pinned_renderer(profile, pinned.is_some(), renderer)?;
     let profile_sha256 = profile
         .profile_sha256()
         .map_err(|e| EngineError::Malformed {
@@ -3016,6 +3161,8 @@ fn extract_counted(
 
     let mut alloc = IdAllocator::new(profile_sha256.clone());
     let mut pages = Vec::with_capacity(doc.pages().len());
+    // Decision #199: the pages read from their drawing, by their place in `pages`.
+    let mut read_instead: Vec<usize> = Vec::new();
     // Decision #29. Every page's candidate heading lines, aligned with `pages`, and the
     // document's rendered ems merged across pages — from which the body em is read once the
     // whole document has been.
@@ -3192,7 +3339,11 @@ fn extract_counted(
     // object graph, built in `Document::open_bytes` before this function runs — a cost no budget
     // consulted here can lower. See `docs/measurements/memory-ceiling/` §5 and §15.
     use rayon::prelude::*;
-    let read = |page_number, page_id, limit, words: Option<&[crate::recognize::PageWord]>| {
+    let read = |page_number,
+                page_id,
+                limit,
+                words: Option<&[crate::recognize::PageWord]>,
+                instead: bool| {
         extract_page(
             doc,
             profile,
@@ -3204,6 +3355,7 @@ fn extract_counted(
             content,
             limit,
             words,
+            instead,
         )
     };
     // A page denser than `HEAVY_PAGE_OPERATIONS` is left by the parallel read and read below, alone
@@ -3221,6 +3373,7 @@ fn extract_counted(
                 page_id,
                 crate::budget::HEAVY_PAGE_OPERATIONS,
                 None,
+                false,
             );
             (page_number, page_id, Some(outcome))
         })
@@ -3234,6 +3387,7 @@ fn extract_counted(
                     page_id,
                     crate::budget::MAX_PAGE_OPERATIONS,
                     None,
+                    false,
                 )?
                 .ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number)),
                 Err(e) => Err(e),
@@ -3268,18 +3422,7 @@ fn extract_counted(
                 }
             };
             let answer = recognizer.read(&request)?;
-            if &answer.identity != pinned {
-                return Err(EngineError::Unsupported {
-                    what: "recognizer".into(),
-                    detail: format!(
-                        "page {page_number} was answered by `{} {}`, not the pinned `{} {}`",
-                        answer.identity.recognizer,
-                        answer.identity.version,
-                        pinned.recognizer,
-                        pinned.version
-                    ),
-                });
-            }
+            answered_by_pin(&answer, pinned, *page_number)?;
             if let Some(why) = answer.refused.clone() {
                 y.ocr_refusal = Some(why);
                 continue;
@@ -3287,7 +3430,7 @@ fn extract_counted(
             let size = match &request.image {
                 crate::recognize::ImageSpec::Pdf(spec) => Some((spec.width, spec.height)),
                 crate::recognize::ImageSpec::Composite(spec) => Some((spec.width, spec.height)),
-                crate::recognize::ImageSpec::File => None,
+                crate::recognize::ImageSpec::File | crate::recognize::ImageSpec::Rendered => None,
             };
             if size.is_some_and(|s| s != (answer.width, answer.height)) {
                 y.ocr_refusal = Some("image-size-mismatch".into());
@@ -3314,12 +3457,73 @@ fn extract_counted(
                     candidate.page_id,
                     crate::budget::MAX_PAGE_OPERATIONS,
                     Some(&words),
+                    false,
                 )?
                 .ok_or_else(|| crate::budget::page_operations_past_ceiling(*page_number))?;
                 *y = again;
             }
             y.recognized_outside = declare(y.recognized_outside, outside);
             y.recognized_under_text = declare(y.recognized_under_text, under);
+        }
+        // Decision #199: every page its fonts left text undecoded on, under a profile that pins a
+        // renderer, drawn whole and read, in page order, then read again with its words arranged
+        // in place of its drawn runs, which the record keeps. A page not drawn or not read keeps
+        // its drawn runs as they were, and says why.
+        if let Some(renderer) = renderer {
+            for (page_number, outcome) in &mut outcomes {
+                let Some(Ok(y)) = outcome else {
+                    continue;
+                };
+                let Some((candidate, turn)) = y.rendered_candidate.take() else {
+                    continue;
+                };
+                let mut read_whole =
+                    |y: &mut PageYield| -> Result<Result<PageYield, String>, EngineError> {
+                        let png = match renderer.render(*page_number)? {
+                            Ok(png) => png,
+                            Err(why) => return Ok(Err(why)),
+                        };
+                        let (request, size) =
+                            match crate::recognize::rendered_request(png, turn, *page_number) {
+                                Ok(r) => r,
+                                Err(why) => return Ok(Err(why)),
+                            };
+                        let answer = recognizer.read(&request)?;
+                        answered_by_pin(&answer, pinned, *page_number)?;
+                        if let Some(why) = answer.refused.clone() {
+                            return Ok(Err(why));
+                        }
+                        if size != (answer.width, answer.height) {
+                            return Ok(Err("image-size-mismatch".into()));
+                        }
+                        // The page is the image: no drawn run to stay clear of, since the words stand
+                        // in place of them.
+                        let (words, outside) =
+                            crate::recognize::place(&candidate, &answer, None, &|_| true)?;
+                        y.recognized_outside = declare(y.recognized_outside, outside);
+                        // A drawing with no word read leaves the drawn runs the page's text.
+                        if words.is_empty() {
+                            return Ok(Err("nothing-recognized".into()));
+                        }
+                        let mut again = read(
+                            *page_number,
+                            candidate.page_id,
+                            crate::budget::MAX_PAGE_OPERATIONS,
+                            Some(&words),
+                            true,
+                        )?
+                        .ok_or_else(|| crate::budget::page_operations_past_ceiling(*page_number))?;
+                        // The re-read starts its own count at zero; carry the placement's in.
+                        again.recognized_outside =
+                            declare(again.recognized_outside, y.recognized_outside);
+                        again.rendered = Some(Ok(declared_len(words.len())));
+                        Ok(Ok(again))
+                    };
+                match read_whole(y)? {
+                    Ok(again) => *y = again,
+                    Err(why) => y.rendered = Some(Err(why)),
+                }
+            }
         }
     } else {
         // Decision #132: with no recognizer, a page the trigger took is counted as `--ocr` would
@@ -3347,6 +3551,7 @@ fn extract_counted(
                     page_id,
                     crate::budget::MAX_PAGE_OPERATIONS,
                     Some(&file.words),
+                    false,
                 )?
                 .ok_or_else(|| crate::budget::page_operations_past_ceiling(*page_number))?;
             }
@@ -3524,8 +3729,20 @@ fn extract_counted(
                 y.encoding_dropped_runs,
                 kept,
             ));
-            // Decision #190. Its empty run list is this profile's gap, not the page's text.
-            if kept == 0 {
+            // Decision #199: read from its drawing instead, or not, and why.
+            match &y.rendered {
+                Some(Ok(words)) => {
+                    limitations.push(lim::broken_font_page_recognized(page_number, *words, kept));
+                    read_instead.push(pages.len());
+                }
+                Some(Err(why)) => {
+                    limitations.push(lim::broken_font_page_not_recognized(page_number, why));
+                }
+                None => {}
+            }
+            // Decision #190. Its empty run list is this profile's gap, not the page's text — unless
+            // its drawing was read (decision #199).
+            if kept == 0 && !matches!(y.rendered, Some(Ok(_))) {
                 state = PageState::Unsupported(lim::BROKEN_FONT_ENCODING.to_string());
             }
         }
@@ -3670,6 +3887,20 @@ fn extract_counted(
     //
     // Decision #38: `type-size-v3` ranks the sizes the headings are set in, so the ranks are read
     // over every page's lines first, and only then is each line given its level.
+    // Decision #199: a page read from its drawing holds its drawn runs after its arranged ones, out
+    // of every rule, so the passes below over each page's runs read the arranged ones alone.
+    let mut drawn_aside: Vec<(usize, Vec<TextRun>)> = read_instead
+        .iter()
+        .map(|&p| {
+            let runs = &mut pages[p].runs;
+            let drawn = runs
+                .iter()
+                .rev()
+                .take_while(|r| r.derivation != DerivationClass::Recognized)
+                .count();
+            (p, runs.split_off(runs.len() - drawn))
+        })
+        .collect();
     let candidates = heading_lines_by_page.iter().flatten().map(|(_, line)| line);
     // Each line the rule read: its page, a run of it, and whether it is a label (2), bold alone
     // (1) or sized (0) — counted once units are read, which may read a lede as text (decision #77).
@@ -3856,6 +4087,9 @@ fn extract_counted(
     {
         // Each page's own runs only, so pages are read side by side.
         pages.par_iter_mut().for_each(crate::furniture::assign);
+    }
+    for (p, drawn) in drawn_aside.drain(..) {
+        pages[p].runs.extend(drawn);
     }
 
     // Right-to-left text, declared where it occurs (`OPEN-WORK.md` §4, decided 2026-09-23).
@@ -6282,6 +6516,7 @@ mod tests {
             &crate::budget::ContentBudget::default(),
             None,
             None,
+            None,
         )
         .expect("page 2 reads");
         let unread = read
@@ -6295,8 +6530,8 @@ mod tests {
         let spent = crate::budget::ContentBudget::default();
         let past = usize::try_from(crate::budget::MAX_DOCUMENT_OPERATIONS).expect("64-bit") + 1;
         assert!(spent.charge(0, past).is_err());
-        let e =
-            extract_counted(&doc, &profile, &spent, None, None).expect_err("the budget is spent");
+        let e = extract_counted(&doc, &profile, &spent, None, None, None)
+            .expect_err("the budget is spent");
         assert!(
             matches!(&e, EngineError::ResourceLimit { limit, .. }
                 if limit == "content operations in the document's pages"),
@@ -6307,8 +6542,8 @@ mod tests {
         let doc = Document::open_bytes(&two_pages(0), &profile).expect("opens");
         let full = crate::budget::ContentBudget::default();
         full.charge(0, past - 1).expect("exactly at the ceiling");
-        let e =
-            extract_counted(&doc, &profile, &full, None, None).expect_err("the pages tip it over");
+        let e = extract_counted(&doc, &profile, &full, None, None, None)
+            .expect_err("the pages tip it over");
         assert!(
             matches!(&e, EngineError::ResourceLimit { limit, .. }
                 if limit == "content operations in the document's pages"),

@@ -3177,7 +3177,39 @@ pub struct Profile {
     /// it is still refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assist: Option<AssistPin>,
+    /// The renderer whose pages the recognizer read whole where a page's text did not decode
+    /// (decision #199, `--ocr-undecoded`), or absent where the run was not asked to.
+    /// [`Profile::with_rendered`] pins one, on the OCR profile.
+    ///
+    /// **Optional, as [`Self::assist`] is, and for its reason.** Absent claims that no page was
+    /// read from a render, which is true of every profile written before this key, so their bytes
+    /// and hashes do not move. An unknown key inside it is still refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered: Option<RenderedPin>,
 }
+
+/// What reads a page whole from its pixels where its text did not decode (decision #199): which
+/// pages, and the renderer that drew them for the recognizer [`Profile::recognizer`] pins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenderedPin {
+    /// The rule that picks the pages and puts their recognized text in place of their extracted
+    /// runs: [`RENDERED_PAGES_RULE_V1`].
+    pub rule: String,
+    /// The program and page rule that drew each page: `ethos-parser-assist`'s image-free render,
+    /// [`RENDERED_PAGE_RENDERER`].
+    pub renderer: String,
+}
+
+/// Decision #199's rule: a page counted under `broken-font-encoding` is rendered without images
+/// and read whole, and its recognized text stands in the projections in place of its extracted
+/// runs, which stay in the record.
+pub const RENDERED_PAGES_RULE_V1: &str = "rendered-pages-v1";
+
+/// The renderer `--ocr-undecoded` reads pages from: `ethos-parser-assist`'s
+/// `renderer_without_images`, as `assist/src/main.rs` states it; a test holds the two together.
+pub const RENDERED_PAGE_RENDERER: &str =
+    "ethos-parser-assist 0.1.0; hayro 0.7.1 without images; pages-400dpi-5mp-v1";
 
 /// The drafting model an assisted record's `Proposed` blocks come from, and how its replies were
 /// asked for and read (decision #145).
@@ -3310,6 +3342,7 @@ impl Default for Profile {
             verifier: VerifierPin::NotPinned,
             recognizer: RecognizerPin::NotPinned,
             assist: None,
+            rendered: None,
         }
     }
 }
@@ -3334,6 +3367,20 @@ impl Profile {
         Self {
             assist: Some(pin),
             ..self
+        }
+    }
+
+    /// The OCR profile with decision #199's rendered pages pinned: the profile `--ocr-undecoded`
+    /// reads under. It differs from [`Self::ocr_v0`] in [`Self::rendered`] alone, so a record that
+    /// may hold pages read from a render never shares a `profile_sha256` with one that cannot
+    /// (contract §6, rule 4).
+    pub fn ocr_rendered_v0() -> Self {
+        Self {
+            rendered: Some(RenderedPin {
+                rule: RENDERED_PAGES_RULE_V1.into(),
+                renderer: RENDERED_PAGE_RENDERER.into(),
+            }),
+            ..Self::ocr_v0()
         }
     }
 
@@ -4060,14 +4107,15 @@ mod tests {
             object.keys().map(String::as_str).collect()
         }
 
-        // Pinned, so the verifier's and the recognizer's struct variants are on the wire too, and
-        // assisted, so the optional `assist` pin is (decision #145).
+        // Pinned, so the verifier's and the recognizer's struct variants are on the wire too,
+        // assisted, so the optional `assist` pin is (decision #145), and rendered, so the optional
+        // `rendered` pin is (decision #199).
         let profile = Profile {
             verifier: VerifierPin::pinned(
                 "ethos 0.6.0",
                 Sha256Hex::from_hex(&"0".repeat(64)).expect("hex"),
             ),
-            ..Profile::ocr_v0()
+            ..Profile::ocr_rendered_v0()
         }
         .with_assist(a_pin());
         let bytes = profile.canonical_bytes().expect("canonical");
@@ -4108,7 +4156,15 @@ mod tests {
                 verifier,
                 recognizer,
                 assist,
+                rendered,
             })
+        );
+        let Some(rendered) = &profile.rendered else {
+            panic!("the rendered profile pins its renderer");
+        };
+        assert_eq!(
+            keys(&wire["rendered"]),
+            declared!(rendered => RenderedPin { rule, renderer })
         );
         let Some(pin) = &profile.assist else {
             panic!("the assisted profile pins its model");
@@ -4344,6 +4400,7 @@ mod tests {
             verifier: _,
             recognizer: _,
             assist: _,
+            rendered: _,
         } = &base;
 
         /// One named single-field mutation.
@@ -4492,6 +4549,12 @@ mod tests {
                 // identity: an assisted record must never be comparable with an engine-only one.
                 "assist",
                 Box::new(|p: &mut Profile| p.assist = Some(a_pin())),
+            ),
+            (
+                // Decision #199. Whether a page may be read whole from a render, and by which
+                // renderer, is part of the run's identity.
+                "rendered",
+                Box::new(|p: &mut Profile| p.rendered = Profile::ocr_rendered_v0().rendered),
             ),
             (
                 "backend.name",
@@ -4650,12 +4713,12 @@ mod tests {
         // `recognizer` the same way, and forty-nine since decision #135, which added
         // `table_detection.office` the same way. Fifty since decision #145, which added `assist`
         // the same way, and fifty-one since decision #168, which added `drawn_box_rule` the same
-        // way.
+        // way. Fifty-two since decision #199, which added `rendered` the same way.
         assert_eq!(
             mutations.len(),
-            51,
-            "{} single-field mutation(s); fifty-one is the number at decision #168, which added \
-             `drawn_box_rule` with its mutation",
+            52,
+            "{} single-field mutation(s); fifty-two is the number at decision #199, which added \
+             `rendered` with its mutation",
             mutations.len()
         );
 

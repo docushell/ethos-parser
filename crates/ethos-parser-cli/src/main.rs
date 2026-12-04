@@ -378,6 +378,17 @@ struct ExtractArgs {
     #[arg(long)]
     ocr: bool,
 
+    /// Also read each page whose fonts left text undecoded, counted under `broken-font-encoding`,
+    /// from its drawing: `ethos-parser-assist render --without-images` (beside this binary, or
+    /// named by `ETHOS_PARSER_ASSIST`) draws the page without its images, and the recognizer reads
+    /// it whole. Its recognized runs are the page's text in Markdown, HTML and the element view;
+    /// its extracted runs stay in the record, after them, and those views leave them out. Implies
+    /// `--ocr`, under a profile that also pins the renderer (decision #199). A page whose Type3
+    /// glyphs draw images, or that the recognizer does not read, keeps its extracted runs, counted
+    /// under `broken-font-page-not-recognized`. A PDF only.
+    #[arg(long)]
+    ocr_undecoded: bool,
+
     /// Attach a drafting model's replies to the record, read from FILE: its blocks, under the
     /// `assist` key, each of derivation `proposed` — a model's text, never evidence, and never a
     /// node — under a profile pinning the model, so the record's `profile_sha256` differs from one
@@ -598,6 +609,12 @@ struct MarkdownArgs {
     // `requires = "source"` alone does not refuse `markdown RECORD --ocr`; `conflicts_with` does.
     #[arg(long, requires = "source", conflicts_with = "path")]
     ocr: bool,
+
+    /// With `--source`, read the source as `extract` does with the same flag: each page whose
+    /// fonts left text undecoded read from its drawing (decision #199). Implies `--ocr`. The
+    /// output is byte-identical to that extract piped into this subcommand.
+    #[arg(long, requires = "source", conflicts_with = "path")]
+    ocr_undecoded: bool,
 
     /// Leave out repeated page furniture: a line the reader flagged as a page's header or footer,
     /// or a tagged page's `/Artifact` — which may be a watermark — whose text another page
@@ -977,9 +994,9 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
                 .into(),
         });
     }
-    let repr = if args.ocr {
-        profile = ocr_profile(&profile);
-        recognized_representation(&head, &profile)
+    let repr = if args.ocr || args.ocr_undecoded {
+        profile = ocr_profile(&profile, args.ocr_undecoded);
+        recognized_representation(&head, &profile, args.ocr_undecoded)
     } else {
         representation_for_bytes(&head, &profile)
     };
@@ -1036,6 +1053,7 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
     };
     emit_representation(repr.inspect(|r| {
         hint_lost(r);
+        hint_undecoded(r);
         hint_ocr(r, OCR_ON_SOURCE);
     }))
 }
@@ -1064,20 +1082,26 @@ fn lost_pages(losses: &[ethos_parser_core::SourceLoss]) -> String {
 /// document's count and each page with what it lost, and kept where that is counted. The
 /// projections carry the same counts as `source_losses`; stdout stays the artifact. A scanned page
 /// is [`hint_ocr`]'s, which names the reason and the flag. A page that lost text to its fonts
-/// names the two commands that read it from its pixels, since `--ocr` reads only a page with no
-/// drawn text.
+/// names the flag that reads it from its pixels, since `--ocr` reads only a page with no drawn
+/// text; a page read so is [`hint_undecoded`]'s.
 fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
-    use ethos_parser_core::codes::FORM_XOBJECTS_NOT_DESCENDED;
+    use ethos_parser_core::codes::{BROKEN_FONT_PAGE_RECOGNIZED, FORM_XOBJECTS_NOT_DESCENDED};
     use ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
+    let limitations = &repr.payload().assurance.limitations;
+    let read_instead = |page: u32| {
+        limitations.iter().any(|l| {
+            l.code == BROKEN_FONT_PAGE_RECOGNIZED
+                && l.scope == ethos_parser_core::LimitationScope::Page(page)
+        })
+    };
     let losses = repr.payload().assurance.source_losses();
     for (code, what, then) in [
         (
             BROKEN_FONT_ENCODING,
             "text run(s) could not be decoded and are left out, so the text is incomplete",
-            // Decision #198: the two shipped commands that read such a page from its pixels.
-            "; a page can be read from its pixels instead, as recognized text: \
-             `ethos-parser-assist render PDF PAGE page.png`, then \
-             `ethos-parser markdown --source page.png --ocr`",
+            // Decision #199: the flag that reads such a page from its pixels.
+            "; a page can be read from its pixels instead, as recognized text, with \
+             `--ocr-undecoded`",
         ),
         // Decision #193.
         (
@@ -1092,7 +1116,12 @@ fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
             "",
         ),
     ] {
-        let lost: Vec<_> = losses.iter().filter(|l| l.code == code).cloned().collect();
+        // A page read from its drawing lost nothing its projections write (decision #199).
+        let lost: Vec<_> = losses
+            .iter()
+            .filter(|l| l.code == code && !(code == BROKEN_FONT_ENCODING && read_instead(l.page)))
+            .cloned()
+            .collect();
         if lost.is_empty() {
             continue;
         }
@@ -1101,6 +1130,55 @@ fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
             std::io::stderr(),
             "engine: {count} {what}: {}{then} [{code}]",
             lost_pages(&lost)
+        );
+    }
+}
+
+/// Name on stderr the pages `--ocr-undecoded` read from their drawing and those it did not, with
+/// why (decision #199), as [`hint_ocr`] names a scanned page's reason.
+fn hint_undecoded(repr: &ethos_parser_core::DocumentRepresentation) {
+    use ethos_parser_core::codes::{BROKEN_FONT_PAGE_NOT_RECOGNIZED, BROKEN_FONT_PAGE_RECOGNIZED};
+    let (mut read, mut reasons) = (
+        Vec::new(),
+        std::collections::BTreeMap::<String, usize>::new(),
+    );
+    for l in &repr.payload().assurance.limitations {
+        match (l.code.as_str(), &l.scope) {
+            (BROKEN_FONT_PAGE_RECOGNIZED, ethos_parser_core::LimitationScope::Page(p)) => {
+                read.push(p.to_string());
+            }
+            (BROKEN_FONT_PAGE_NOT_RECOGNIZED, _) => {
+                let reason = l.detail.split('`').nth(1).unwrap_or_default();
+                *reasons
+                    .entry(reason.replace(char::is_control, " "))
+                    .or_default() += 1;
+            }
+            _ => {}
+        }
+    }
+    if !read.is_empty() {
+        let shown = read.len().min(LOST_PAGES_NAMED);
+        let more = match read.len() - shown {
+            0 => String::new(),
+            n => format!(", {n} more page(s)"),
+        };
+        let _ = writeln!(
+            std::io::stderr(),
+            "engine: {} page(s) whose fonts left text undecoded were read from their drawing, \
+             their recognized text written in place of their extracted text: page(s) {}{more} \
+             [{BROKEN_FONT_PAGE_RECOGNIZED}]",
+            read.len(),
+            read[..shown].join(", ")
+        );
+    }
+    if !reasons.is_empty() {
+        let pages: usize = reasons.values().sum();
+        let why: Vec<String> = reasons.iter().map(|(r, n)| format!("{r} ({n})")).collect();
+        let _ = writeln!(
+            std::io::stderr(),
+            "engine: {pages} page(s) whose fonts left text undecoded were not read from their \
+             drawing, and keep their extracted text: {} [{BROKEN_FONT_PAGE_NOT_RECOGNIZED}]",
+            why.join(", ")
         );
     }
 }
@@ -1145,19 +1223,29 @@ fn hint_ocr(repr: &ethos_parser_core::DocumentRepresentation, ask: &str) {
     );
 }
 
-/// The OCR profile, with any page budget `base` sets.
-fn ocr_profile(base: &Profile) -> Profile {
+/// The OCR profile, with any page budget `base` sets; with `undecoded`, the one that also pins the
+/// renderer `--ocr-undecoded` draws pages with (decision #199).
+fn ocr_profile(base: &Profile, undecoded: bool) -> Profile {
+    let ocr = if undecoded {
+        Profile::ocr_rendered_v0()
+    } else {
+        Profile::ocr_v0()
+    };
     Profile {
         page_budget: base.page_budget,
-        ..Profile::ocr_v0()
+        ..ocr
     }
 }
 
 /// `--ocr`: the recognizer found and pinned, and a PDF read through it under `profile`, the OCR
-/// profile. Office bytes are refused by name: they have no scanned pages to read.
+/// profile; with `undecoded` (`--ocr-undecoded`), the renderer found too, and each page whose
+/// fonts left text undecoded drawn and read (decision #199). Office bytes are refused by name:
+/// they have no scanned pages to read. So is an image file under `--ocr-undecoded`: it has no
+/// fonts.
 fn recognized_representation(
     head: &[u8],
     profile: &Profile,
+    undecoded: bool,
 ) -> Result<ethos_parser_core::DocumentRepresentation, EngineError> {
     if routes_to_office(head) {
         return Err(EngineError::Unsupported {
@@ -1167,8 +1255,20 @@ fn recognized_representation(
                 .into(),
         });
     }
+    if undecoded && ethos_parser_pdf::image_media_type(head).is_some() {
+        return Err(EngineError::Unsupported {
+            what: "option".into(),
+            detail: "--ocr-undecoded reads a PDF's pages whose fonts left text undecoded; these \
+                     bytes are an image file, which has no fonts: run with --ocr"
+                .into(),
+        });
+    }
     let mut process = recognizer::Process::find()?;
-    representation_for(head, profile, Some(&mut process))
+    if undecoded {
+        let mut renderer = assist::Renderer::find(head)?;
+        return representation_for(head, profile, Some(&mut process), Some(&mut renderer));
+    }
+    representation_for(head, profile, Some(&mut process), None)
 }
 
 /// Route bytes to the reader their own signatures name, and return the canonical
@@ -1186,15 +1286,17 @@ pub(crate) fn representation_for_bytes(
     head: &[u8],
     profile: &Profile,
 ) -> Result<ethos_parser_core::DocumentRepresentation, EngineError> {
-    representation_for(head, profile, None)
+    representation_for(head, profile, None, None)
 }
 
 /// [`representation_for_bytes`], reading a PDF's scanned pages through `recognizer` when one is
-/// given (`--ocr`, `docs/35-OCR-SCOPE.md`).
+/// given (`--ocr`, `docs/35-OCR-SCOPE.md`), and its pages whose fonts left text undecoded through
+/// `renderer` and `recognizer` when both are (`--ocr-undecoded`, decision #199).
 fn representation_for(
     head: &[u8],
     profile: &Profile,
     recognizer: Option<&mut dyn ethos_parser_pdf::Recognize>,
+    renderer: Option<&mut dyn ethos_parser_pdf::RenderPage>,
 ) -> Result<ethos_parser_core::DocumentRepresentation, EngineError> {
     if routes_to_office(head) {
         return ethos_parser_office::read(head);
@@ -1249,9 +1351,10 @@ fn representation_for(
     // consumes. The stage artifact remains the library's return type, so M3's acceptance suite
     // still asserts on the thing the parser actually produces.
     let doc = Document::open_bytes(head, profile)?;
-    let extract = match recognizer {
-        Some(r) => ethos_parser_pdf::extract_recognized(&doc, profile, r)?,
-        None => ethos_parser_pdf::extract(&doc, profile)?,
+    let extract = match (recognizer, renderer) {
+        (Some(r), Some(d)) => ethos_parser_pdf::extract_rendered(&doc, profile, r, d)?,
+        (Some(r), None) => ethos_parser_pdf::extract_recognized(&doc, profile, r)?,
+        (None, _) => ethos_parser_pdf::extract(&doc, profile)?,
     };
     ethos_parser_pdf::into_representation(extract, profile)
 }
@@ -1441,11 +1544,13 @@ fn representation_to_project(
     path: Option<&std::path::Path>,
     source: Option<&std::path::Path>,
     ocr: bool,
+    undecoded: bool,
 ) -> Result<ethos_parser_core::DocumentRepresentation, EngineError> {
     if let Some(source) = source {
         let bytes = read_source(source)?;
-        if ocr {
-            return recognized_representation(&bytes, &ocr_profile(&Profile::default()));
+        if ocr || undecoded {
+            let profile = ocr_profile(&Profile::default(), undecoded);
+            return recognized_representation(&bytes, &profile, undecoded);
         }
         return representation_for_bytes(&bytes, &Profile::default());
     }
@@ -1486,12 +1591,17 @@ fn projected_under(
 }
 
 fn run_markdown(args: MarkdownArgs) -> ExitCode {
-    let repr =
-        match representation_to_project(args.path.as_deref(), args.source.as_deref(), args.ocr) {
-            Ok(r) => r,
-            Err(e) => return fail(&e),
-        };
+    let repr = match representation_to_project(
+        args.path.as_deref(),
+        args.source.as_deref(),
+        args.ocr,
+        args.ocr_undecoded,
+    ) {
+        Ok(r) => r,
+        Err(e) => return fail(&e),
+    };
     hint_lost(&repr);
+    hint_undecoded(&repr);
     hint_ocr(
         &repr,
         if args.source.is_some() {
@@ -1539,12 +1649,14 @@ fn run_markdown(args: MarkdownArgs) -> ExitCode {
 /// Read a representation, or a source, and project its elements (decision #137). Thin, as
 /// `run_markdown` is: the projection is `ethos_parser_core::to_elements`.
 fn run_elements(args: ElementsArgs) -> ExitCode {
-    let repr = match representation_to_project(args.path.as_deref(), args.source.as_deref(), false)
-    {
-        Ok(r) => r,
-        Err(e) => return fail(&e),
-    };
+    let repr =
+        match representation_to_project(args.path.as_deref(), args.source.as_deref(), false, false)
+        {
+            Ok(r) => r,
+            Err(e) => return fail(&e),
+        };
     hint_lost(&repr);
+    hint_undecoded(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
     let artifact = match ethos_parser_core::to_elements(&repr, &Profile::default().parser_version) {
         Ok(a) => a,
@@ -1649,6 +1761,7 @@ fn run_html(args: HtmlArgs) -> ExitCode {
         return fail(&e);
     }
     hint_lost(&repr);
+    hint_undecoded(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
 
     let profile = Profile::default();
