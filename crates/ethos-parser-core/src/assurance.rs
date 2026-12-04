@@ -542,6 +542,13 @@ pub mod codes {
     /// content would be text this engine authored.
     pub const STRUCTURE_ITEM_WITHOUT_CONTENT: &str = "structure-item-without-content";
 
+    /// The structure tree names an object **the file does not hold**.
+    ///
+    /// Document-scoped and conditional. A `/K` reference to an object the cross-reference table
+    /// lists as no object in use, as at offset 0, is read as the null PDF 32000-1 §7.3.10 makes it,
+    /// and counted. Whatever element the author meant there is in no role path.
+    pub const STRUCTURE_REFERENCE_UNDEFINED: &str = "structure-reference-undefined";
+
     /// The structure tree describes a `/Table` that no detector found.
     ///
     /// Document-scoped and conditional. The tree's claim is reported and **no table is emitted

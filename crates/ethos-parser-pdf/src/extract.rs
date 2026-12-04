@@ -3616,6 +3616,11 @@ fn extract_counted(
             if unclaimed_tree_items > 0 {
                 limitations.push(lim::structure_item_without_content(unclaimed_tree_items));
             }
+            if tree.undefined_references > 0 {
+                limitations.push(lim::structure_reference_undefined(declared_len(
+                    tree.undefined_references,
+                )));
+            }
             if let Some(written) = &tree.engine_written {
                 limitations.push(lim::structure_tree_engine_written(
                     written.elements,
@@ -4723,7 +4728,7 @@ fn only_comments(bytes: &[u8]) -> bool {
 
 /// Whether the cross-reference table lists `id`, its generation included, as an object in use.
 /// A row at offset 0 lists none: byte 0 is `%PDF-` (`document.rs`, `unloaded_in_use`).
-fn in_use(doc: &lopdf::Document, id: lopdf::ObjectId) -> bool {
+pub(crate) fn in_use(doc: &lopdf::Document, id: lopdf::ObjectId) -> bool {
     use lopdf::xref::XrefEntry;
     match doc.reference_table.entries.get(&id.0) {
         Some(XrefEntry::Normal { offset: 0, .. }) => false,

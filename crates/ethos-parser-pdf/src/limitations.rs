@@ -748,6 +748,20 @@ pub fn structure_item_without_content(items: u32) -> Limitation {
     )
 }
 
+/// The document-scoped limitation for structure-tree references to objects the file does not hold.
+pub fn structure_reference_undefined(references: u32) -> Limitation {
+    Limitation::document(
+        ethos_parser_core::codes::STRUCTURE_REFERENCE_UNDEFINED,
+        format!(
+            "{references} reference(s) in this document's structure tree name an object the \
+             cross-reference table lists as no object in use, as a row at offset 0 does. Each is \
+             read as null, as PDF 32000-1 §7.3.10 reads a reference to an undefined object, so \
+             whatever element the author meant there is in no role path; a run it would have \
+             claimed is counted in `structure-mcid-unbound`. The text itself is read."
+        ),
+    )
+}
+
 /// The document-scoped limitation for `BDC` property lists supplied by name.
 ///
 /// An **unread** id and an **absent** id are different facts, and only the second means "this

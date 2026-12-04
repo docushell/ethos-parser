@@ -5157,6 +5157,75 @@ fn labels_heading_recurring_sections_head_a_document_nothing_else_heads() {
     );
 }
 
+/// **A structure-tree reference to an object the file does not hold is null, and counted**
+/// (ParseBench-2 `complex_header_094`). An element at cross-reference offset 0 refused the whole
+/// document, while `/Contents` already read such an object as the null PDF 32000-1 §7.3.10 makes
+/// it. One at offset 0 and one past the table's end are read as null; the element the file does
+/// hold still gives its run a role path, and the run the missing one would have claimed is read.
+#[test]
+fn a_structure_reference_to_an_object_not_in_use_is_null_and_counted() {
+    let content = "/P << /MCID 0 >> BDC BT /F1 12 Tf 72 700 Td (Held) Tj ET EMC\n\
+                   /P << /MCID 1 >> BDC BT /F1 12 Tf 72 680 Td (Orphan) Tj ET EMC";
+    let bytes = pdf_from_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R \
+           >> >> /Contents 4 0 R >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K [7 0 R 8 0 R 99 0 R] >>".to_vec(),
+        b"<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_vec(),
+        b"<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 1 >>".to_vec(),
+    ]);
+    // Object 8's row, the eighth after the free head, rewritten to offset 0: listed, not held.
+    let head = b"0000000000 65535 f \n";
+    let rows = bytes
+        .windows(head.len())
+        .position(|w| w == head)
+        .expect("the table")
+        + head.len();
+    let row = rows + 7 * 20;
+    let mut bytes = bytes;
+    bytes[row..row + 20].copy_from_slice(b"0000000000 00000 n \n");
+
+    let a = extracted(&bytes).expect("a reference to no object is null, and the rest is read");
+    let held = runs(&a)
+        .into_iter()
+        .map(|r| {
+            let path = match &r.structural {
+                Some(ethos_parser_core::StructuralLocator::PdfTagged(t)) => t.role_path.clone(),
+                _ => Vec::new(),
+            };
+            (r.text.as_str(), path)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        held,
+        [("Held", vec!["P".to_string()]), ("Orphan", Vec::new())]
+    );
+    let counted = a
+        .assurance
+        .limitations
+        .iter()
+        .find(|l| l.code == ethos_parser_core::codes::STRUCTURE_REFERENCE_UNDEFINED)
+        .expect("the null references are declared");
+    assert!(
+        counted.detail.starts_with("2 reference(s)"),
+        "{}",
+        counted.detail
+    );
+    assert!(a
+        .assurance
+        .limitations
+        .iter()
+        .any(|l| l.code == ethos_parser_core::codes::STRUCTURE_MCID_UNBOUND));
+}
+
 /// **Heading runs a tree cites stay as its elements put them** (decision #141). The projections
 /// join heading runs across marked-content sequences no tree cites by the unit clauses an untagged
 /// page's take; a tree that tags no heading, so the heading rule reads its type, but cites a
