@@ -169,16 +169,21 @@ for line in open(D + '/pages.jsonl'):
             EX += [[r['key']] + list(e) for e in ex]
     so, st = collections.Counter(x[2] for x in n['ocr']), collections.Counter(x[2] for x in n['truth'])
     uo, ut = so - st, st - so
-    for name, i, clear in (('neg', 1, False), ('pct', 2, False)):
+    # A sign lost or invented: the same digits on the other side without that sign, whatever the
+    # other sign did, "(10%)" read as "10" losing both. One with the other sign kept is matched
+    # first; each number on the other side is matched once.
+    for name, i in (('neg', 1), ('pct', 2)):
         s[name + '_truth'] += sum(c for t, c in st.items() if t[i])
         for src, dst, kind in ((ut, uo, 'lost'), (uo, ut, 'invented')):
             left = collections.Counter(dst)
             for t, c in src.items():
-                if t[i]:
-                    u = t[:i] + (clear,) + t[i + 1:]
-                    k = min(c, left.get(u, 0))
+                if not t[i]:
+                    continue
+                for u in sorted((u for u in left if u[0] == t[0] and not u[i]),
+                                key=lambda u: u[3 - i] != t[3 - i]):
+                    k = min(c, left[u])
                     if k:
-                        left[u] -= k
+                        left[u] -= k; c -= k
                         s[f'{name}_{kind}'] += k
                         SIGN.append([r['key'], name, kind, t[0]])
     for c in CUR:

@@ -3070,6 +3070,76 @@ mod tests {
         );
     }
 
+    /// A renderer that is a function: it draws every page as a 20 by 10 PNG header.
+    struct FakeRenderer;
+
+    impl RenderPage for FakeRenderer {
+        fn identity(&self) -> &str {
+            ethos_parser_core::RENDERED_PAGE_RENDERER
+        }
+        fn render(&mut self, _page: u32) -> Result<Result<Vec<u8>, String>, EngineError> {
+            Ok(Ok(
+                b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x14\0\0\0\x0a".to_vec()
+            ))
+        }
+    }
+
+    /// **A page read turned is drawn and asked by its quarter turns, not its degrees** (decision
+    /// #199, PR 83's review). Its text runs up the page, or down it, on five lines, one of them
+    /// in glyphs its font names no character for: the page reads a quarter turn round, or three,
+    /// and the recognizer is asked to stand the drawing up by as many.
+    #[test]
+    fn a_page_read_turned_is_drawn_and_asked_by_its_quarter_turns() {
+        use lopdf::dictionary;
+        for (tm, quarters) in [("0 1 -1 0", 1), ("0 -1 1 0", 3)] {
+            let (start, x) = if quarters == 1 { (10, 30) } else { (90, 170) };
+            let mut ops = String::new();
+            for i in 0..4 {
+                let x = if quarters == 1 {
+                    x + 20 * i
+                } else {
+                    x - 20 * i
+                };
+                ops.push_str(&format!(
+                    "BT /F1 8 Tf {tm} {x} {start} Tm (Turned line {i}) Tj ET "
+                ));
+            }
+            let x = if quarters == 1 { 120 } else { 80 };
+            ops.push_str(&format!("BT /F2 8 Tf {tm} {x} {start} Tm <c8c9ca> Tj ET"));
+            let pdf = page_with_resources(&ops, |doc, resources| {
+                let lost = doc.add_object(dictionary! {
+                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                    "Encoding" => dictionary! {
+                        "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding",
+                        "Differences" => vec![
+                            200.into(),
+                            lopdf::Object::Name(b"nonexistentglyphone".to_vec()),
+                            lopdf::Object::Name(b"nonexistentglyphtwo".to_vec()),
+                            lopdf::Object::Name(b"nonexistentglyphthree".to_vec()),
+                        ],
+                    },
+                });
+                let fonts = resources
+                    .get_mut(b"Font")
+                    .and_then(lopdf::Object::as_dict_mut)
+                    .expect("fonts");
+                fonts.set("F2", lost);
+            });
+            let profile = Profile::ocr_rendered_v0();
+            let doc = Document::open_bytes(&pdf, &profile).expect("opens");
+            let mut fake = Fake::new();
+            let artifact = crate::extract_rendered(&doc, &profile, &mut fake, &mut FakeRenderer)
+                .expect("extracts");
+            assert!(
+                codes(&artifact).contains(&ethos_parser_core::codes::BROKEN_FONT_PAGE_RECOGNIZED),
+                "{:?}",
+                codes(&artifact)
+            );
+            assert_eq!(fake.requests.len(), 1);
+            assert_eq!(fake.requests[0].orientation, quarters, "{tm}");
+        }
+    }
+
     #[test]
     fn an_image_files_page_holds_a_word_where_the_file_does() {
         // A word 5..25 pixels down a 100-pixel image lies 5..25 points down its page: off the

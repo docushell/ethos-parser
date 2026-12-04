@@ -104,6 +104,8 @@ def run(item):
 
 def shuffled(s, pattern, gold=lambda p: None):
     files = sorted(glob.glob(pattern))
+    if not files:  # before any page is read, rather than after the sets before it
+        sys.exit(f'{s}: no PDF matches {pattern}')
     random.Random(7).shuffle(files)
     return [(s, f'{s}-{i:03d}', p, 1, gold(p)) for i, p in enumerate(files)]
 

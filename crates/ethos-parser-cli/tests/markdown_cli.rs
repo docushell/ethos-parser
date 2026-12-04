@@ -3364,7 +3364,7 @@ fn a_page_read_from_its_drawing_reads_its_words_as_its_drawn_text_reads() {
 /// **A page `--ocr-undecoded` cannot read from its drawing keeps its extracted runs, and says
 /// why** (decision #199): one whose Type3 glyphs draw images, which the renderer refuses with exit
 /// 4; one it fails to draw, exit 1; and one the recognizer refuses. A renderer stating another
-/// identity ends the run, by name.
+/// identity, or failing as it states one, ends the run, by name.
 #[cfg(unix)]
 #[test]
 fn a_page_ocr_undecoded_cannot_read_keeps_its_runs_and_says_why() {
@@ -3446,6 +3446,20 @@ fn a_page_ocr_undecoded_cannot_read_keeps_its_runs_and_says_why() {
         String::from_utf8_lossy(&other.stderr).contains("another renderer was given"),
         "{}",
         String::from_utf8_lossy(&other.stderr)
+    );
+    // One that states the pinned renderer and fails is not taken at its word (PR 83's review).
+    let failed = with_renderer(
+        &["extract", "--ocr-undecoded", lossy],
+        &png,
+        &read,
+        &[("FAKE_ASSIST_IDENTITY_EXIT", "3")],
+    );
+    assert_ne!(failed.status.code(), Some(0));
+    assert!(failed.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("did not state its identity"),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
     );
     // An image file has no fonts to leave text undecoded.
     let image = dir.join("scan.png");

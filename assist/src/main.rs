@@ -477,6 +477,11 @@ mod tests {
              /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length 5 >>\nstream\n0000>\nendstream"
                 .into(),
         ];
+        pdf_of(&objects)
+    }
+
+    /// A PDF of `objects`, numbered from 1, the first its catalog.
+    fn pdf_of(objects: &[String]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, body) in objects.iter().enumerate() {
@@ -536,6 +541,46 @@ mod tests {
         let path = Pdf::new(type3_pdf("1.2 0 0 0 1 1 d1 0 0 1 1 re f")).unwrap();
         let drawn = render_page(&path, 1, Draw::WithoutImages).unwrap();
         assert!(inked(&drawn.png), "a glyph drawn as a path is drawn");
+    }
+
+    /// **A Type3 glyph whose soft mask draws an image is refused even where the page drew that
+    /// mask first** (PR 83's review). The page fills a square through the mask where the glyph
+    /// will stand, then shows the glyph, which fills through the same mask: a cached mask would
+    /// hide the image the glyph's mask leaves out.
+    #[test]
+    fn a_type3_glyphs_soft_mask_is_counted_after_the_page_drew_it() {
+        let group = "q 1 0 0 1 0 0 cm /Im1 Do Q";
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] \
+             /Resources << /Font << /F1 4 0 R >> /ExtGState << /G 8 0 R >> >> /Contents 5 0 R >>"
+                .into(),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> \
+             /FirstChar 97 /LastChar 97 /Widths [1.2] /Resources << /ExtGState << /G 8 0 R >> >> >>"
+                .into(),
+            stream("q 40 0 0 40 20 30 cm /G gs 0 0 1 1 re f Q BT /F1 40 Tf 20 30 Td (a) Tj ET"),
+            stream("1.2 0 0 0 1 1 d1 /G gs 0 0 1 1 re f"),
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ColorSpace /DeviceGray \
+             /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 9 >>\nstream\nFFFFFFFF>\nendstream"
+                .into(),
+            "<< /Type /ExtGState /SMask 9 0 R >>".into(),
+            "<< /Type /Mask /S /Luminosity /G 10 0 R >>".into(),
+            format!(
+                "<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] \
+                 /Group << /S /Transparency /CS /DeviceGray >> \
+                 /Resources << /XObject << /Im1 7 0 R >> >> /Length {} >>\nstream\n{group}\n\
+                 endstream",
+                group.len()
+            ),
+        ];
+        let pdf = Pdf::new(pdf_of(&objects)).unwrap();
+        let refused = render_page(&pdf, 1, Draw::WithoutImages).err();
+        assert!(
+            refused.as_ref().is_some_and(|r| r.type3_images),
+            "{refused:?}"
+        );
     }
 
     /// Ghostscript's sizes for decision #123's pages, which hayro's floor would make 1 px short.

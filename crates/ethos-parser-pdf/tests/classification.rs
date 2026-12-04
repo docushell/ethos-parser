@@ -859,6 +859,15 @@ fn classification_declares_that_its_exit_0_is_not_an_extract_preflight() {
             "the declaration must say what it is for: {}",
             declared[0]
         );
+        // Decision #197: a page whose text cannot be interpreted fails alone (PR 83's review).
+        assert!(
+            declared[0].contains(
+                "`extract` does not read that page, and refuses the document if \
+                 no page reads"
+            ),
+            "{}",
+            declared[0]
+        );
     }
 }
 

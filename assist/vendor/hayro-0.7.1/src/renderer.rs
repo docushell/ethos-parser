@@ -46,7 +46,8 @@ impl Images {
 pub(crate) struct Renderer {
     pub(crate) ctx: RenderContext,
     pub(crate) inside_pattern: bool,
-    pub(crate) soft_mask_cache: HashMap<u128, Mask>,
+    // Ethos fork: keyed by whether the mask is a Type3 glyph's in a render without images.
+    pub(crate) soft_mask_cache: HashMap<(u128, bool), Mask>,
     pub(crate) outline_cache: Rc<std::cell::RefCell<HashMap<u128, Rc<BezPath>>>>,
     pub(crate) cur_mask: Option<Mask>,
     pub(crate) in_type3_glyph: bool,
@@ -83,6 +84,19 @@ impl Renderer {
             images,
             image_transparency_stack: Vec::new(),
         }
+    }
+
+    /// Ethos fork: the mask `mask` draws, from the cache. In a render without images a Type3
+    /// glyph's mask is cached apart from the page's, so the images it leaves out are counted, once
+    /// per mask, even where the page drew the same mask first.
+    fn soft_mask(&mut self, mask: &SoftMask<'_>) -> Mask {
+        let settings = *self.ctx.render_settings();
+        let (width, height) = (self.ctx.width(), self.ctx.height());
+        let glyph = !self.images.draw && self.images.in_type3_glyph;
+        self.soft_mask_cache
+            .entry((mask.cache_key(), glyph))
+            .or_insert_with(|| draw_soft_mask(mask, settings, width, height, &self.images))
+            .clone()
     }
 
     fn set_stroke_properties(&mut self, stroke_props: &StrokeProps, is_text: bool) {
@@ -896,7 +910,6 @@ impl<'a> Device<'a> for Renderer {
         mask: Option<SoftMask<'_>>,
         blend_mode: BlendMode,
     ) {
-        let settings = *self.ctx.render_settings();
         let force_images_may_have_transparency = mask.is_some()
             || blend_mode != BlendMode::Normal
             || self
@@ -904,20 +917,13 @@ impl<'a> Device<'a> for Renderer {
                 .last()
                 .copied()
                 .unwrap_or(false);
+        // Ethos fork: drawn by `soft_mask`.
+        let mask = mask.map(|m| self.soft_mask(&m));
         self.ctx.push_layer(
             None,
             Some(convert_blend_mode(blend_mode)),
             Some(opacity),
-            // TODO: Deduplicate
-            mask.map(|m| {
-                let width = self.ctx.width();
-                let height = self.ctx.height();
-
-                self.soft_mask_cache
-                    .entry(m.cache_key())
-                    .or_insert_with(|| draw_soft_mask(&m, settings, width, height, &self.images))
-                    .clone()
-            }),
+            mask,
             None,
         );
         self.image_transparency_stack
@@ -934,16 +940,8 @@ impl<'a> Device<'a> for Renderer {
     }
 
     fn set_soft_mask(&mut self, mask: Option<SoftMask<'_>>) {
-        let settings = *self.ctx.render_settings();
-        self.cur_mask = mask.map(|m| {
-            let width = self.ctx.width();
-            let height = self.ctx.height();
-
-            self.soft_mask_cache
-                .entry(m.cache_key())
-                .or_insert_with(|| draw_soft_mask(&m, settings, width, height, &self.images))
-                .clone()
-        });
+        // Ethos fork: drawn by `soft_mask`.
+        self.cur_mask = mask.map(|m| self.soft_mask(&m));
         if let Some(mask) = self.cur_mask.clone() {
             self.ctx.set_mask(mask);
         } else {

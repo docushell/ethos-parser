@@ -203,11 +203,11 @@ pub fn classify_limitations(sample_pages: u32) -> Vec<Limitation> {
         "Classification reads no structure tree, and interprets text only to count the runs a \
          sampled page loses to its fonts and keeps: the rest is operators, images, paths and \
          annotations, counted. Where it cannot interpret a page's text that page's two run counts \
-         are null, and `extract` refuses the document. A malformed structure tree — one \
-         whose elements cite each other in a cycle, say — is found by `extract`, which refuses \
-         the document for it. **So exit 0 here is not a prediction that `extract` will succeed**, \
-         and a caller that needs one must run `extract`. Measured over 297 PDFs: 1 classifies \
-         cleanly and is refused by `extract`.",
+         are null, and `extract` does not read that page, and refuses the document if no page \
+         reads. A malformed structure tree — one whose elements cite each other in a cycle, \
+         say — is found by `extract`, which refuses the document for it. **So exit 0 here is \
+         not a prediction that `extract` will succeed**, and a caller that needs one must run \
+         `extract`. Measured over 297 PDFs: 1 classifies cleanly and is refused by `extract`.",
     ));
 
     out.push(Limitation::profile(

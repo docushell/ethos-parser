@@ -1,15 +1,20 @@
 #!/bin/sh
 # An assist binary that asks no server, for the CLI's tests (decision #149, assist/README.md): it
-# states the identity in FAKE_ASSIST_IDENTITY; on `ask SERVER FILE PAGES [MODEL] <PDF` it writes its
-# argv to FAKE_ASSIST_LOG, the PDF it read to FAKE_ASSIST_LOG.pdf and the key it was given to
-# FAKE_ASSIST_LOG.key, copies FAKE_ASSIST_REPLIES to FILE when set, says FAKE_ASSIST_SAYS on
-# stderr, and exits FAKE_ASSIST_EXIT. With FAKE_ASSIST_NOISE, it first writes that many bytes to
-# stderr, before reading the PDF. On `render --without-images - PAGE -` (decision #199) it reads the
-# PDF from stdin, appends PAGE to FAKE_ASSIST_LOG.pages when FAKE_ASSIST_LOG is set, and writes the
-# file FAKE_ASSIST_PNG to stdout, or says FAKE_ASSIST_SAYS on stderr and exits FAKE_ASSIST_EXIT when
-# that is set. The real binary's protocol is held by assist/tests/.
+# states the identity in FAKE_ASSIST_IDENTITY and exits FAKE_ASSIST_IDENTITY_EXIT; on `ask SERVER
+# FILE PAGES [MODEL] <PDF` it writes its argv to FAKE_ASSIST_LOG, the PDF it read to
+# FAKE_ASSIST_LOG.pdf and the key it was given to FAKE_ASSIST_LOG.key, copies FAKE_ASSIST_REPLIES
+# to FILE when set, says FAKE_ASSIST_SAYS on stderr, and exits FAKE_ASSIST_EXIT. With
+# FAKE_ASSIST_NOISE, it first writes that many bytes to stderr, before reading the PDF. On `render
+# --without-images - PAGE -` (decision #199) it reads the PDF from stdin, appends PAGE to
+# FAKE_ASSIST_LOG.pages when FAKE_ASSIST_LOG is set, and writes the file FAKE_ASSIST_PNG to stdout,
+# or says FAKE_ASSIST_SAYS on stderr and exits FAKE_ASSIST_EXIT when that is set. A FAKE_ASSIST_PNG
+# it cannot read exits 2, which no page refusal is, so a broken fixture ends the run rather than
+# reading as `render-failed`. The real binary's protocol is held by assist/tests/.
 case "$1" in
-identity) printf '%s\n' "$FAKE_ASSIST_IDENTITY" ;;
+identity)
+    printf '%s\n' "$FAKE_ASSIST_IDENTITY"
+    exit "${FAKE_ASSIST_IDENTITY_EXIT:-0}"
+    ;;
 ask)
     printf '%s\n' "$@" >"$FAKE_ASSIST_LOG"
     if [ -n "${FAKE_ASSIST_NOISE-}" ]; then
@@ -30,7 +35,7 @@ render)
         printf '%s\n' "${FAKE_ASSIST_SAYS-}" >&2
         exit "$FAKE_ASSIST_EXIT"
     fi
-    cat "$FAKE_ASSIST_PNG"
+    cat "$FAKE_ASSIST_PNG" || exit 2
     ;;
 *) exit 2 ;;
 esac

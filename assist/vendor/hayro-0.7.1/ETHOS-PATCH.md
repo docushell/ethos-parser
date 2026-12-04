@@ -22,6 +22,11 @@ page is missing from the pixmap. `ethos-parser-assist` refuses such a page.
   own renderers inherit it.
 - `fill_glyph` and `stroke_glyph` mark a Type3 glyph's drawing in it.
 - `draw_soft_mask` takes it as a parameter.
+- `push_transparency_group` and `set_soft_mask` draw a soft mask through one method,
+  `soft_mask`. In a render without images, its cache holds a Type3 glyph's mask apart from the
+  page's. So the images that mask leaves out are counted, once per mask, even where the page drew
+  the same mask first (PR 83's review). Upstream's two copies of that lookup, marked
+  `TODO: Deduplicate`, go with it.
 - `render` passes `draw: true` and is unchanged otherwise. On the 105 fixture pages its digests
   equal those blessed from the crates.io build (`tests/data/renders.txt` at `79a106d7`).
 

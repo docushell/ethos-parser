@@ -2659,13 +2659,15 @@ fn extract_page(
         // whole and read under a profile that pins a renderer: every such page, since the text a
         // font did decode may not be the page's (`docs/07-VERIFY-BOUNDARY.md` §7).
         if words.is_none() && !scanned && encoding_dropped_runs > 0 && profile.rendered.is_some() {
+            // The page's turn is in degrees; the drawing is placed and stood up in quarter turns.
+            let quarters = geom.turn / 90;
             rendered_candidate = Some((
                 crate::recognize::Candidate::rendered(
                     page_id,
                     (visible.x0, visible.y0, visible.x1, visible.y1),
-                    geom.turn,
+                    quarters,
                 ),
-                geom.turn,
+                quarters,
             ));
         }
         // Decision #199: the drawn runs set aside above, after the arranged ones.
@@ -5160,8 +5162,8 @@ pub const TURN_MIN_CHARS: usize = 40;
 /// ...on this many lines or more: a stamp or a caption down the margin is a line or three.
 pub const TURN_MIN_LINES: usize = 4;
 
-/// Quarter turns clockwise beyond `rotation` in which a page's `shown` text reads upright
-/// (decision #155): where nine tenths of its characters that are not spaces, or more, travel one
+/// Degrees clockwise beyond `rotation` in which a page's `shown` text reads upright, 0, 90, 180 or
+/// 270 (decision #155): where nine tenths of its characters that are not spaces, or more, travel one
 /// way in user space — right, up, left or down — that a declared rotation other than `rotation`
 /// would stand upright, on [`TURN_MIN_LINES`] lines or more, and [`TURN_MIN_CHARS`] or more travel
 /// that way. A run that says no way counts against every way: one of no known travel, one that
@@ -5230,8 +5232,9 @@ pub(crate) struct PageGeometry {
     /// than no finding at all.
     visible: PageBox,
     rotation: i64,
-    /// Quarter turns clockwise beyond `rotation` in which the page is read (decision #155): 0
-    /// where its text reads as declared. Every transform below takes the two together.
+    /// Degrees clockwise beyond `rotation` in which the page is read (decision #155): 0, 90, 180
+    /// or 270, and 0 where its text reads as declared. Every transform below takes the two
+    /// together.
     turn: i64,
     display_width: f64,
     display_height: f64,
@@ -5457,8 +5460,8 @@ impl PageGeometry {
         }
     }
 
-    /// This page read `turn` quarter turns clockwise beyond its declared rotation (decision #155):
-    /// its display width and height exchange where the turn is odd.
+    /// This page read `turn` degrees clockwise beyond its declared rotation (decision #155), a
+    /// multiple of 90: its display width and height exchange where the turn is a quarter or three.
     pub(crate) fn turned(self, turn: i64) -> Self {
         let (display_width, display_height) = if turn % 180 == 0 {
             (self.display_width, self.display_height)
