@@ -40,9 +40,10 @@
 //! #196 the eighteen `Uni*-UCS2` and `Uni*-UTF16` ones need no file for their text: their codes
 //! are their characters' Unicode values, read by [`crate::fonts`]. The rest are not decoded
 //! approximately — `docs/01-CONTRACT.md` §8, because approximate text is worse
-//! than no text here: a citation can be verified against it and appear to hold. A document drawing
+//! than no text here: a citation can be verified against it and appear to hold. A page drawing
 //! text with a font that names a predefined CMap is genuinely **refused**, at the first string
-//! shown with that font; one a page lists and never draws with refuses nothing. An
+//! shown with that font, and since decision #197 the document's other pages are read; one a page
+//! lists and never draws with refuses nothing. An
 //! `/Identity-H` font with no `/ToUnicode` is the exception since 2026-10-03: its codes split and
 //! advance as the document says, so each run shown with it is dropped and counted instead — and
 //! since decision #78, where its collection is one of Adobe's, read through Adobe's mapping. A

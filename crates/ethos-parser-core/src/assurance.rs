@@ -549,6 +549,13 @@ pub mod codes {
     /// and counted. Whatever element the author meant there is in no role path.
     pub const STRUCTURE_REFERENCE_UNDEFINED: &str = "structure-reference-undefined";
 
+    /// A page this reader could not read, while others in the document read (decision #197).
+    ///
+    /// Page-scoped and conditional, with `lost` 1: the page. Its state is `unsupported` or
+    /// `failed`, as the error was; the detail holds the error. A document none of whose pages
+    /// read is refused with its first page's error instead, as before.
+    pub const PAGE_NOT_READ: &str = "page-not-read";
+
     /// The structure tree describes a `/Table` that no detector found.
     ///
     /// Document-scoped and conditional. The tree's claim is reported and **no table is emitted

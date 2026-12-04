@@ -173,10 +173,10 @@ pub fn backend_limitations() -> Vec<Limitation> {
         ),
         Limitation::profile(
             PREDEFINED_CMAPS_NOT_VENDORED,
-            "The Adobe predefined CJK CMaps are not vendored. A document that draws text with a \
-             font naming one is refused with a named error rather than decoded approximately, \
-             because a substituted character is a character the document does not contain — \
-             save the eighteen `Uni*-UCS2` and `Uni*-UTF16` CMaps of PDF 32000-1 Table 118, whose \
+            "The Adobe predefined CJK CMaps are not vendored. A page that draws text with a font \
+             naming one is not read, and a document none of whose pages read is refused, with a \
+             named error, rather than decoded approximately, because a substituted character is \
+             a character the document does not contain — save the eighteen `Uni*-UCS2` and `Uni*-UTF16` CMaps of PDF 32000-1 Table 118, whose \
              codes are their characters' own Unicode values and are read as such \
              (`annex-d-encodings-6`); a font under one carries no widths, because its CIDs, by \
              which `/W` is keyed, need the CMap file. If the CMap files land, \
@@ -764,6 +764,23 @@ pub fn structure_reference_undefined(references: u32) -> Limitation {
              claimed is counted in `structure-mcid-unbound`. The text itself is read."
         ),
     )
+}
+
+/// A page this reader could not read, and why (decision #197). Its `lost` is 1, the page, so the
+/// projections carry it as `source_losses`.
+pub fn page_not_read(page: u32, error: &ethos_parser_core::EngineError) -> Limitation {
+    Limitation {
+        lost: Some(1),
+        ..Limitation::page(
+            page,
+            ethos_parser_core::codes::PAGE_NOT_READ,
+            format!(
+                "This page was NOT read, so nothing on it is in this artifact, and the \
+                 document's other pages are read. A page with no record here is a declared gap, \
+                 not a blank page. Why: {error}"
+            ),
+        )
+    }
 }
 
 /// The document-scoped limitation for `BDC` property lists supplied by name.

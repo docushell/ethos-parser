@@ -2284,6 +2284,74 @@ fn a_page_that_kept_no_run_is_unsupported() {
     assert_eq!(losses, [(1, 1, Some(1)), (2, 1, Some(0))]);
 }
 
+/// **A page this reader cannot read fails alone, and the pages that read are kept** (decision
+/// #197). Page 2 ends inside a string, which its tokeniser cannot read, and page 3 shows text
+/// before any `Tf`, which is malformed; each refused the whole document, and pages 1 and 4 with
+/// it. Each is now `unsupported` or `failed` as its error was, under `page-not-read`, which holds
+/// the error and reaches every projection as a lost page. A document none of whose pages read is
+/// still refused, with its first page's error.
+#[test]
+fn a_page_that_cannot_be_read_fails_alone() {
+    use ethos_parser_core::{EngineError, PageState, ProcessingTerminalState};
+    let read = "BT /F1 24 Tf 1 0 0 1 72 110 Tm (Readable) Tj ET";
+    let unended = "BT /F1 24 Tf 1 0 0 1 72 110 Tm (Unended Tj ET";
+    let fontless = "BT 1 0 0 1 72 110 Tm (Fontless) Tj ET";
+    let a =
+        extract_bytes(&pdf_of_pages(&[read, unended, fontless, read])).expect("pages 1 and 4 read");
+    let code = ethos_parser_core::codes::PAGE_NOT_READ;
+    let states: Vec<&PageState> = a.assurance.page_states.iter().map(|e| &e.state).collect();
+    assert_eq!(
+        states,
+        [
+            &PageState::Processed,
+            &PageState::Unsupported(code.into()),
+            &PageState::Failed(code.into()),
+            &PageState::Processed
+        ]
+    );
+    assert!(
+        matches!(a.assurance.terminal_state, ProcessingTerminalState::Partial(g)
+            if g.pages_not_processed == 2 && g.first_gap_page == 2),
+        "{:?}",
+        a.assurance.terminal_state
+    );
+    assert!(a.assurance.every_gap_names_a_declared_limitation());
+    assert_eq!(
+        runs(&a).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        ["Readable", "Readable"]
+    );
+    let losses: Vec<(String, u32, u32, Option<u32>)> = a
+        .assurance
+        .source_losses()
+        .into_iter()
+        .map(|l| (l.code, l.page, l.lost, l.kept))
+        .collect();
+    assert_eq!(
+        losses,
+        [(code.into(), 2, 1, None), (code.into(), 3, 1, None)]
+    );
+    let detail = |page: u32| {
+        a.assurance
+            .limitations
+            .iter()
+            .find(|l| l.code == code && l.scope == ethos_parser_core::LimitationScope::Page(page))
+            .map(|l| l.detail.clone())
+            .unwrap_or_default()
+    };
+    assert!(
+        detail(2).contains("content stream tokeniser: page 2"),
+        "{}",
+        detail(2)
+    );
+    assert!(detail(3).contains("before any Tf"), "{}", detail(3));
+    let e = extract_bytes(&pdf_of_pages(&[unended, fontless])).expect_err("no page reads");
+    assert!(
+        matches!(&e, EngineError::Unsupported { what, detail }
+            if what == "content stream tokeniser" && detail.starts_with("page 1:")),
+        "{e:?}"
+    );
+}
+
 /// **A figure region and an image name the runs drawn inside them, and the runs stay text**
 /// (decision #97): `Over`, set on a placed image, is in the image's `runs_inside`; `Bar`, set
 /// inside a chart drawn as three touching bars, in the figure region's; `Below`, under both, in

@@ -1286,7 +1286,7 @@ fn load_simple_encoding(
                 } else {
                     format!(
                         "/Encoding /{} is not a simple encoding this profile carries. Predefined \
-                         CMaps (the Adobe CJK set) are not vendored; a document needing one is \
+                         CMaps (the Adobe CJK set) are not vendored; text shown with one is \
                          refused rather than decoded approximately.",
                         String::from_utf8_lossy(n)
                     )

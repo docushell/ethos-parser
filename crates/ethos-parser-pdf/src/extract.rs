@@ -3354,6 +3354,8 @@ fn extract_counted(
         }
     }
 
+    // The first page's error, where a page could not be read (decision #197).
+    let mut first_unread: Option<EngineError> = None;
     for (page_number, outcome) in outcomes {
         let Some(result) = outcome else {
             page_states.push(PageStateEntry {
@@ -3364,7 +3366,28 @@ fn extract_counted(
             });
             continue;
         };
-        let mut y = result?;
+        // Decision #197: a page's own error fails that page, and the pages that read are kept. A
+        // budget, encryption or I/O is the document's, and still refuses it.
+        let mut y = match result {
+            Ok(y) => y,
+            Err(e) => {
+                let code = ethos_parser_core::codes::PAGE_NOT_READ.to_string();
+                let state = match &e {
+                    EngineError::Unsupported { .. } => PageState::Unsupported(code),
+                    EngineError::Malformed { .. } | EngineError::MissingPart { .. } => {
+                        PageState::Failed(code)
+                    }
+                    _ => return Err(e),
+                };
+                limitations.push(lim::page_not_read(page_number, &e));
+                page_states.push(PageStateEntry {
+                    index: page_number,
+                    state,
+                });
+                first_unread.get_or_insert(e);
+                continue;
+            }
+        };
 
         // Rebase the page-local ids onto the document-global sequence. An id is
         // prefix + ordinal; adding the global base to each local ordinal reproduces
@@ -3570,6 +3593,13 @@ fn extract_counted(
         });
     }
     limitations.extend(font_limitations);
+    // A document none of whose pages read is refused as it was before decision #197, with its
+    // first page's error, rather than recorded with no page at all.
+    if pages.is_empty() {
+        if let Some(e) = first_unread {
+            return Err(e);
+        }
+    }
 
     if let Some(b) = budget.max_pages_to_process() {
         if b < page_count {
@@ -6237,23 +6267,30 @@ mod tests {
     /// (review 2026-09-25).
     ///
     /// Pages run in parallel, so which page crossed the budget is timing, and the refusal must
-    /// not be. Page 1 here fails on its own `/Rotate 45` before it reads its content, and the
-    /// budget arrives spent: the budget answers. The failure this catches: the budget's refusal
-    /// checked after the pages' errors, where a page's error would win or lose by scheduling.
+    /// not be. Page 1 here fails on its own `/Rotate 45` before it reads its content, which since
+    /// decision #197 fails that page alone, and the budget arrives spent: the budget answers. The
+    /// failure this catches: the budget's refusal checked after the pages' errors, where a page's
+    /// error would win or lose by scheduling.
     #[test]
     fn a_spent_content_budget_is_refused_ahead_of_any_pages_own_error() {
         let profile = Profile::default();
         let doc = Document::open_bytes(&two_pages(45), &profile).expect("opens");
 
-        let e = extract_counted(
+        let (read, _) = extract_counted(
             &doc,
             &profile,
             &crate::budget::ContentBudget::default(),
             None,
             None,
         )
-        .expect_err("page 1 refuses its rotation");
-        assert!(e.to_string().contains("/Rotate"), "{e}");
+        .expect("page 2 reads");
+        let unread = read
+            .assurance
+            .limitations
+            .iter()
+            .find(|l| l.code == ethos_parser_core::codes::PAGE_NOT_READ)
+            .expect("page 1 is not read");
+        assert!(unread.detail.contains("/Rotate"), "{}", unread.detail);
 
         let spent = crate::budget::ContentBudget::default();
         let past = usize::try_from(crate::budget::MAX_DOCUMENT_OPERATIONS).expect("64-bit") + 1;

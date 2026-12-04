@@ -1078,6 +1078,11 @@ fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
             FORM_XOBJECTS_NOT_DESCENDED,
             "form XObject(s) were not entered, so any text they draw is left out",
         ),
+        // Decision #197. Why is in the record's limitation.
+        (
+            ethos_parser_core::codes::PAGE_NOT_READ,
+            "page(s) could not be read and are left out, so the text is incomplete",
+        ),
     ] {
         let lost: Vec<_> = losses.iter().filter(|l| l.code == code).cloned().collect();
         if lost.is_empty() {
