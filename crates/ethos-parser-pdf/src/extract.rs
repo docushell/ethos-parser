@@ -3822,9 +3822,13 @@ fn extract_counted(
     // A `U+FFFD` in a run is counted over the same runs (review 2026-09-26). This engine never
     // puts one there, so each is a character a font of the document maps a code to: read as
     // written, and declared, because nothing downstream can otherwise tell it from a substitution.
+    // So is a control character that is not white space, and a private-use one (decision #192):
+    // a font's map can be wrong, and these are the two kinds a reader can see without guessing.
     {
         let mut rtl_runs: u32 = 0;
         let mut replacement_runs: u32 = 0;
+        let mut control_runs: u32 = 0;
+        let mut private_use_runs: u32 = 0;
         for page in &pages {
             for run in &page.runs {
                 // Decision #54: a run the right-to-left rule read carries its reading, so only one
@@ -3835,6 +3839,16 @@ fn extract_counted(
                 if run.text.contains('\u{FFFD}') {
                     replacement_runs = replacement_runs.saturating_add(1);
                 }
+                if run
+                    .text
+                    .chars()
+                    .any(|c| c.is_control() && !c.is_whitespace())
+                {
+                    control_runs = control_runs.saturating_add(1);
+                }
+                if run.text.chars().any(crate::font_fallback::private_use) {
+                    private_use_runs = private_use_runs.saturating_add(1);
+                }
             }
         }
         if rtl_runs > 0 {
@@ -3842,6 +3856,12 @@ fn extract_counted(
         }
         if replacement_runs > 0 {
             limitations.push(lim::replacement_character_in_text(replacement_runs));
+        }
+        if control_runs > 0 {
+            limitations.push(lim::control_character_in_text(control_runs));
+        }
+        if private_use_runs > 0 {
+            limitations.push(lim::private_use_character_in_text(private_use_runs));
         }
     }
     if props_by_name > 0 {

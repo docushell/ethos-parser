@@ -10454,6 +10454,90 @@ fn a_replacement_character_a_font_maps_a_code_to_is_read_and_counted() {
     assert!(declared(&b).is_empty(), "no U+FFFD, nothing declared");
 }
 
+/// **A control or private-use character a font maps a code to is read as written and counted**
+/// (decision #192). Each is the document's own statement, a font's character map that may be
+/// wrong, and nothing downstream can otherwise see it. Counted per run, as `U+FFFD` is; white space
+/// is not a control character here.
+#[test]
+fn control_and_private_use_characters_a_font_maps_codes_to_are_read_and_counted() {
+    let stream = |data: &[u8]| {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let document = |destination: &str| {
+        pdf_from_objects(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F1 5 0 R \
+               >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream(b"BT /F1 24 Tf 72 72 Td (AB) Tj 0 -30 Td (BA) Tj ET"),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>".to_vec(),
+            stream(
+                format!(
+                    "begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar \
+                     <41> <0041> <42> <{destination}> endbfchar endcmap"
+                )
+                .as_bytes(),
+            ),
+        ])
+    };
+    let counted = |a: &ExtractArtifact| {
+        [
+            ethos_parser_core::codes::CONTROL_CHARACTER_IN_TEXT,
+            ethos_parser_core::codes::PRIVATE_USE_CHARACTER_IN_TEXT,
+        ]
+        .map(|code| {
+            let found: Vec<_> = a
+                .assurance
+                .limitations
+                .iter()
+                .filter(|l| l.code == code)
+                .collect();
+            assert!(found.len() <= 1, "declared once: {found:?}");
+            found.first().map(|l| {
+                assert_eq!(l.scope, ethos_parser_core::LimitationScope::Document);
+                l.detail.split(' ').next().unwrap_or_default().to_string()
+            })
+        })
+    };
+    let texts = |a: &ExtractArtifact| runs(a).iter().map(|r| r.text.clone()).collect::<Vec<_>>();
+
+    let control = extracted(&document("0001")).expect("reads");
+    assert_eq!(texts(&control), ["A\u{1}", "\u{1}A"], "read as written");
+    assert_eq!(counted(&control), [Some("2".into()), None]);
+
+    let private = extracted(&document("E000")).expect("reads");
+    assert_eq!(
+        texts(&private),
+        ["A\u{E000}", "\u{E000}A"],
+        "read as written"
+    );
+    assert_eq!(counted(&private), [None, Some("2".into())]);
+
+    // Plane 15, as a `/ToUnicode` CMap writes it: a UTF-16BE surrogate pair.
+    let astral = extracted(&document("DB80DC00")).expect("reads");
+    assert_eq!(texts(&astral), ["A\u{F0000}", "\u{F0000}A"]);
+    assert_eq!(counted(&astral), [None, Some("2".into())]);
+
+    // White space is not counted, `U+0085` included, though it is a control character too.
+    for spacing in ["0009", "000A", "0085"] {
+        let a = extracted(&document(spacing)).expect("reads");
+        assert_eq!(counted(&a), [None, None], "{spacing}: {:?}", texts(&a));
+    }
+    let plain = extracted(&document("0042")).expect("reads");
+    assert_eq!(texts(&plain), ["AB", "BA"]);
+    assert_eq!(
+        counted(&plain),
+        [None, None],
+        "nothing to count, nothing declared"
+    );
+}
+
 /// **A tagged document whose tree tags no heading has its headings read from type; one whose
 /// tree tags a heading has none read** (decision #94). One page — a display line at twice the body
 /// type above five body lines — under a tree that binds the display line as `/P`, then as `/H1`:

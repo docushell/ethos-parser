@@ -1256,6 +1256,37 @@ pub fn replacement_character_in_text(count: u32) -> Limitation {
     )
 }
 
+/// Text runs holding a control character that is not white space (decision #192): a fact about
+/// the text, counted as [`replacement_character_in_text`] counts, and no judgement of it.
+pub fn control_character_in_text(count: u32) -> Limitation {
+    Limitation::document(
+        ethos_parser_core::codes::CONTROL_CHARACTER_IN_TEXT,
+        format!(
+            "{count} text run(s) hold a CONTROL CHARACTER that is not white space: a value in \
+             `U+0000`–`U+001F` or `U+007F`–`U+009F` other than tab, line feed, vertical tab, form \
+             feed, carriage return and next line. Each is kept as read: as a font of this document \
+             maps a code to it, or, in a recognized run, as the recognizer read it. A control \
+             character has no visible form, so what the glyph shows is named nowhere this reader \
+             looks."
+        ),
+    )
+}
+
+/// Text runs holding a private-use character (decision #192), counted as
+/// [`control_character_in_text`] is.
+pub fn private_use_character_in_text(count: u32) -> Limitation {
+    Limitation::document(
+        ethos_parser_core::codes::PRIVATE_USE_CHARACTER_IN_TEXT,
+        format!(
+            "{count} text run(s) hold a PRIVATE-USE character: a value in `U+E000`–`U+F8FF` or in \
+             planes 15 and 16. Each is kept as read: as a font of this document maps a code to it, \
+             or, in a recognized run, as the recognizer read it. Unicode gives such a value no \
+             meaning: what it stands for is agreed privately, by the font that draws it, and no \
+             other reader of this text is told."
+        ),
+    )
+}
+
 /// `/ActualText`, `/Alt` and `/E`, counted and not read (review 2026-09-26).
 pub fn actual_text_not_read(sequences: u32, elements: u32) -> Limitation {
     Limitation::document(

@@ -385,6 +385,16 @@ pub mod codes {
     /// statement, read as written, and counted because nothing downstream can otherwise tell it
     /// from a substitution.
     pub const REPLACEMENT_CHARACTER_IN_TEXT: &str = "replacement-character-in-text";
+    /// Text runs holding a control character that is not white space (decision #192).
+    ///
+    /// Document-scoped, conditional and counted, as [`REPLACEMENT_CHARACTER_IN_TEXT`] is: the
+    /// character is kept as read, mostly as a font of the document maps a code to it, and a font's
+    /// character map can be wrong in a way nothing downstream can otherwise see. A fact, not a
+    /// verdict on the text.
+    pub const CONTROL_CHARACTER_IN_TEXT: &str = "control-character-in-text";
+    /// Text runs holding a private-use character (decision #192). Counted as
+    /// [`CONTROL_CHARACTER_IN_TEXT`] is: Unicode gives such a value no meaning of its own.
+    pub const PRIVATE_USE_CHARACTER_IN_TEXT: &str = "private-use-character-in-text";
     /// `/ActualText`, `/Alt` and `/E` are not read (review 2026-09-26).
     ///
     /// **Document-scoped and conditional**: declared where a marked-content property list or a
