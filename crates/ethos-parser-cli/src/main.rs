@@ -1035,7 +1035,7 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
         None => repr,
     };
     emit_representation(repr.inspect(|r| {
-        hint_undecoded(r);
+        hint_lost(r);
         hint_ocr(r, OCR_ON_SOURCE);
     }))
 }
@@ -1043,7 +1043,7 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
 /// The pages [`lost_pages`] names before it counts the rest, so a line stays one a log can hold.
 const LOST_PAGES_NAMED: usize = 10;
 
-/// `losses`' pages with what each lost and kept, as [`hint_undecoded`] and the MCP `markdown`
+/// `losses`' pages with what each lost and kept, as [`hint_lost`] and the MCP `markdown`
 /// summary say them.
 fn lost_pages(losses: &[ethos_parser_core::SourceLoss]) -> String {
     let mut named: Vec<String> = losses
@@ -1060,23 +1060,36 @@ fn lost_pages(losses: &[ethos_parser_core::SourceLoss]) -> String {
     named.join(", ")
 }
 
-/// Name on stderr the text runs the reader could not decode and left out: one line, the document's
-/// count and each page with what it lost and kept. The projections carry the same counts as
-/// `source_losses`; stdout stays the artifact.
-fn hint_undecoded(repr: &ethos_parser_core::DocumentRepresentation) {
+/// Name on stderr what the reader left out of a page and counted: one line per code, the
+/// document's count and each page with what it lost, and kept where that is counted. The
+/// projections carry the same counts as `source_losses`; stdout stays the artifact. A scanned page
+/// is [`hint_ocr`]'s, which names the reason and the flag.
+fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
+    use ethos_parser_core::codes::FORM_XOBJECTS_NOT_DESCENDED;
     use ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
-    let mut losses = repr.payload().assurance.source_losses();
-    losses.retain(|l| l.code == BROKEN_FONT_ENCODING);
-    if losses.is_empty() {
-        return;
+    let losses = repr.payload().assurance.source_losses();
+    for (code, what) in [
+        (
+            BROKEN_FONT_ENCODING,
+            "text run(s) could not be decoded and are left out, so the text is incomplete",
+        ),
+        // Decision #193.
+        (
+            FORM_XOBJECTS_NOT_DESCENDED,
+            "form XObject(s) were not entered, so any text they draw is left out",
+        ),
+    ] {
+        let lost: Vec<_> = losses.iter().filter(|l| l.code == code).cloned().collect();
+        if lost.is_empty() {
+            continue;
+        }
+        let count: u64 = lost.iter().map(|l| u64::from(l.lost)).sum();
+        let _ = writeln!(
+            std::io::stderr(),
+            "engine: {count} {what}: {} [{code}]",
+            lost_pages(&lost)
+        );
     }
-    let runs: u64 = losses.iter().map(|l| u64::from(l.lost)).sum();
-    let _ = writeln!(
-        std::io::stderr(),
-        "engine: {runs} text run(s) could not be decoded and are left out, so the text is \
-         incomplete: {} [{BROKEN_FONT_ENCODING}]",
-        lost_pages(&losses)
-    );
 }
 
 /// How [`hint_ocr`] asks for the recognizer on the command that read the source.
@@ -1465,7 +1478,7 @@ fn run_markdown(args: MarkdownArgs) -> ExitCode {
             Ok(r) => r,
             Err(e) => return fail(&e),
         };
-    hint_undecoded(&repr);
+    hint_lost(&repr);
     hint_ocr(
         &repr,
         if args.source.is_some() {
@@ -1518,7 +1531,7 @@ fn run_elements(args: ElementsArgs) -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
-    hint_undecoded(&repr);
+    hint_lost(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
     let artifact = match ethos_parser_core::to_elements(&repr, &Profile::default().parser_version) {
         Ok(a) => a,
@@ -1622,7 +1635,7 @@ fn run_html(args: HtmlArgs) -> ExitCode {
     if let Err(e) = repr.verify_fingerprint() {
         return fail(&e);
     }
-    hint_undecoded(&repr);
+    hint_lost(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
 
     let profile = Profile::default();

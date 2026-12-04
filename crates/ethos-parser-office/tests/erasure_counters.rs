@@ -95,7 +95,7 @@ fn readers() -> Vec<String> {
 const PDF_EXTRACT: &str = "../../ethos-parser-pdf/src/extract.rs";
 
 /// The `ethos-parser-pdf` counters, which do not share `ethos-parser-office`'s naming.
-const PDF_COUNTERS: [&str; 27] = [
+const PDF_COUNTERS: [&str; 28] = [
     "unclaimed_tree_items",
     "mcids_unbound",
     "composite_fonts",
@@ -140,6 +140,9 @@ const PDF_COUNTERS: [&str; 27] = [
     // `private-use-character-in-text` name.
     "control_runs",
     "private_use_runs",
+    // Decision #193. A page's images and unresolved `Do`s, set once where the OCR trigger takes
+    // it: the `lost` `scanned-page-not-recognized` states.
+    "trigger_images",
     // Review 2026-09-26. The marked-content sequences carrying `/ActualText`, `/Alt` or `/E`,
     // one half of the count `actual-text-not-read` names; the structure walk counts the other.
     "alternate_texts",

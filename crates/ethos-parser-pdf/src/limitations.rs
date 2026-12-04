@@ -1068,32 +1068,46 @@ pub fn form_xobject_mcids_not_bound(sequences: u32) -> Limitation {
 /// The same gap as [`form_xobjects_not_descended`], stated on the page it cost (review 2026-09-26).
 /// Without the page, a page whose only drawing is an undescended form reads `processed` with
 /// no runs, and `page_binding_status` called a negative search over it a real observation.
+///
+/// Since decision #193 the count is the page's `lost` too, so the projections carry it as
+/// `source_losses`.
 pub fn form_xobjects_not_descended_on_page(page: u32, count: u32) -> Limitation {
-    Limitation::page(
-        page,
-        ethos_parser_core::codes::FORM_XOBJECTS_NOT_DESCENDED,
-        format!(
-            "{count} XObject(s) drawn on this page with `Do` were NOT entered, so any text they \
-             draw is absent from this page's runs. A short or empty run list on this page is a \
-             declared gap, not a sparse page."
-        ),
-    )
+    Limitation {
+        lost: Some(count),
+        ..Limitation::page(
+            page,
+            ethos_parser_core::codes::FORM_XOBJECTS_NOT_DESCENDED,
+            format!(
+                "{count} XObject(s) drawn on this page with `Do` were NOT entered, so any text \
+                 they draw is absent from this page's runs. A short or empty run list on this \
+                 page is a declared gap, not a sparse page."
+            ),
+        )
+    }
 }
 
 /// A scanned page the OCR profile's recognizer did not read, and why (v3, `docs/35-OCR-SCOPE.md`
 /// §7): never dropped in silence, because a page with no runs would otherwise read as blank. Read
 /// without `--ocr`, the reason is `ocr-not-requested` (decision #132).
-pub fn scanned_page_not_recognized(page: u32, reason: &str) -> Limitation {
-    Limitation::page(
-        page,
-        ethos_parser_core::codes::SCANNED_PAGE_NOT_RECOGNIZED,
-        format!(
-            "This page showed no text, or a few words over images that paint much of it \
-             (decision #161), and placed an image, and was NOT read by the recognizer: \
-             `{reason}`. The image's text, if it has any, is absent from this artifact. A run \
-             list empty or short on this page is a declared gap, not a blank page."
-        ),
-    )
+///
+/// `images` is the page's `lost` (decision #193): the images it draws, inline ones included, and
+/// any `Do` this reader could not resolve, none of them read. The projections carry it as
+/// `source_losses`. The reason stays the first code in backticks of the detail, where the CLI's
+/// hint reads it.
+pub fn scanned_page_not_recognized(page: u32, reason: &str, images: u32) -> Limitation {
+    Limitation {
+        lost: Some(images),
+        ..Limitation::page(
+            page,
+            ethos_parser_core::codes::SCANNED_PAGE_NOT_RECOGNIZED,
+            format!(
+                "This page showed no text, or a few words over images that paint much of it \
+                 (decision #161), and placed an image, and was NOT read by the recognizer: \
+                 `{reason}`. The image's text, if it has any, is absent from this artifact. A run \
+                 list empty or short on this page is a declared gap, not a blank page."
+            ),
+        )
+    }
 }
 
 /// Recognized words not written because no viewer shows where they lie (v3).

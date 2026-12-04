@@ -128,7 +128,8 @@ const REPRESENTATION_SCHEMA_VERSION = "0.9.0";
  * {@link nodeGet} rather than composing one.
  *
  * A page that lost text says so in the artifact: an entry of its `assurance.limitations` holding
- * `lost`, with the page in `scope` and `kept` beside it.
+ * `lost`, with the page in `scope` and `kept` beside it where that is counted; its `code` says
+ * what is counted.
  *
  * @param {string} pdfPath Path to the document, in any of those formats.
  * @returns {object} The parsed canonical artifact.

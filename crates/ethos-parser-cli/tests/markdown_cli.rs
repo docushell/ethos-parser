@@ -2601,10 +2601,11 @@ fn two_page_scan(dir: &Path, filter: Option<&str>) -> PathBuf {
     scan
 }
 
-/// **A scan read without `--ocr` says so on stderr, once, and nowhere else** (decision #132).
-/// The record counts each such page under `scanned-page-not-recognized`; stderr names how many,
-/// the reason and the flag that reads them, and stdout is the artifact it was. A born-digital page
-/// gets neither.
+/// **A scan read without `--ocr` says so on stderr, once** (decision #132), **and in the
+/// artifact** (decision #193). The record counts each such page under
+/// `scanned-page-not-recognized`, with the images it did not read as `lost`; stderr names how
+/// many, the reason and the flag that reads them, and the Markdown artifact carries each page in
+/// `source_losses`. A born-digital page gets neither.
 #[test]
 fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
     let dir = scratch("scan-without-ocr");
@@ -2646,6 +2647,14 @@ fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
             "{what}: {stderr}"
         );
     }
+    let artifact: Value = serde_json::from_slice(&one_step.stdout).expect("an artifact");
+    assert_eq!(
+        artifact["source_losses"],
+        serde_json::json!([
+            { "code": "scanned-page-not-recognized", "page": 1, "lost": 1 },
+            { "code": "scanned-page-not-recognized", "page": 2, "lost": 1 }
+        ])
+    );
 
     let drawn = engine_fixture("leading-gap-two-blocks");
     let drawn = drawn.to_str().unwrap();
@@ -2710,8 +2719,7 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
 #[test]
 fn every_projection_carries_what_the_source_lost() {
     let dir = scratch("source-losses");
-    let carried = |name: &str| {
-        let pdf = engine_fixture(name);
+    let carried = |pdf: PathBuf| {
         let record = extract_to(&dir, &pdf);
         let (pdf, record) = (pdf.to_str().unwrap(), record.to_str().unwrap());
         [
@@ -2728,7 +2736,7 @@ fn every_projection_carries_what_the_source_lost() {
             artifact["source_losses"].clone()
         })
     };
-    for losses in carried("shared-content-stream") {
+    for losses in carried(engine_fixture("shared-content-stream")) {
         assert_eq!(
             losses,
             serde_json::json!([
@@ -2736,8 +2744,97 @@ fn every_projection_carries_what_the_source_lost() {
             ])
         );
     }
-    for losses in carried("leading-gap-two-blocks") {
+    // Decision #193: an image no recognizer read, and a form not entered, travel the same way.
+    for losses in carried(two_page_scan(&dir, None)) {
+        assert_eq!(
+            losses,
+            serde_json::json!([
+                { "code": "scanned-page-not-recognized", "page": 1, "lost": 1 },
+                { "code": "scanned-page-not-recognized", "page": 2, "lost": 1 }
+            ])
+        );
+    }
+    for losses in carried(self_drawing_form(&dir)) {
+        assert_eq!(
+            losses,
+            serde_json::json!([{ "code": "form-xobjects-not-descended", "page": 1, "lost": 1 }])
+        );
+    }
+    for losses in carried(engine_fixture("leading-gap-two-blocks")) {
         assert_eq!(losses, serde_json::json!([]));
+    }
+}
+
+/// A page that draws a form that draws itself: the reader enters it once and not again, and
+/// counts the one it did not enter (`docs/30-FORM-XOBJECTS-SCOPE.md` §7).
+fn self_drawing_form(dir: &Path) -> PathBuf {
+    use lopdf::{dictionary, Object, Stream};
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let form = doc.new_object_id();
+    let form_dict = dictionary! {
+        "Type" => "XObject", "Subtype" => "Form",
+        "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "Fm1" => form } },
+    };
+    doc.objects.insert(
+        form,
+        Object::Stream(Stream::new(form_dict, b"/Fm1 Do".to_vec())),
+    );
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 12 Tf 20 50 Td (Kept) Tj ET /Fm1 Do".to_vec(),
+    ));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "XObject" => dictionary! { "Fm1" => form },
+        },
+        "Contents" => content,
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(
+            dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+        ),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let path = dir.join("self-drawing-form.pdf");
+    doc.save(&path).expect("saves");
+    path
+}
+
+/// **A form the reader did not enter is named on stderr**, as undecoded text is (decision #193):
+/// one line, the count and the page, by every command that reads or projects it.
+#[test]
+fn a_form_not_entered_is_named_on_stderr() {
+    let dir = scratch("form-not-entered");
+    let pdf = self_drawing_form(&dir);
+    let record = extract_to(&dir, &pdf);
+    let (pdf, record) = (pdf.to_str().unwrap(), record.to_str().unwrap());
+    for args in [
+        vec!["extract", pdf],
+        vec!["markdown", "--source", pdf],
+        vec!["markdown", record],
+        vec!["html", record],
+        vec!["elements", record],
+    ] {
+        let out = engine(&args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr,
+            "engine: 1 form XObject(s) were not entered, so any text they draw is left out: page \
+             1 (1 lost) [form-xobjects-not-descended]\n",
+            "{args:?}"
+        );
     }
 }
 
@@ -2772,8 +2869,8 @@ fn the_undecoded_line_names_ten_pages_and_counts_the_rest() {
 }
 
 /// **A scan `--ocr` does not read names its reason on stderr** (decision #132): the Markdown
-/// artifact carries no limitation, so without this line `markdown --source --ocr` on a CCITT scan
-/// exits 0 with empty Markdown and says nothing. stdout is unchanged. The recognizer is
+/// artifact carries the page in `source_losses` since decision #193 and not the reason, so without
+/// this line `markdown --source --ocr` on a scan it cannot read says why nowhere a reader looks. stdout is unchanged. The recognizer is
 /// `tests/fake-ocr.sh`, refusing every image as the real one refuses a CCITT stream.
 #[cfg(unix)]
 #[test]

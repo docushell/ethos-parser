@@ -40,7 +40,7 @@
     "lost": {
       "type": "integer",
       "minimum": 0,
-      "$comment": "Decision #189. How many of what `code` counts this page lost: text runs, for `broken-font-encoding`. A count and never a share. Absent where the limitation counts no loss."
+      "$comment": "Decision #189. How many of what `code` counts this page lost: text runs, for `broken-font-encoding`; since decision #193, the images and unresolved `Do`s of a page no recognizer read, for `scanned-page-not-recognized`, and the XObjects not entered, for `form-xobjects-not-descended`. A count and never a share. Absent where the limitation counts no loss."
     },
     "kept": {
       "type": "integer",
@@ -62,7 +62,7 @@
             "type": "string",
             "minLength": 1,
             "$comment": "The limitation's code, which says what is counted.",
-            "examples": ["broken-font-encoding"]
+            "examples": ["broken-font-encoding", "scanned-page-not-recognized", "form-xobjects-not-descended"]
           },
           "page": { "type": "integer", "minimum": 1, "$comment": "1-based page number." },
           "lost": { "type": "integer", "minimum": 0 },

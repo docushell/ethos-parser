@@ -6615,6 +6615,23 @@ fn an_image_that_did_not_load_as_a_stream_is_counted_unresolved_not_as_a_form() 
     assert_eq!(declared(&form, unresolved, document_scope), None);
     let detail = declared(&form, forms, page_one).expect("counted on its page");
     assert!(detail.starts_with("1 XObject(s)"), "{detail}");
+    // Decision #193: and the count is the page's `lost`, so every projection carries it.
+    let on_page = form
+        .assurance
+        .limitations
+        .iter()
+        .find(|l| l.code == forms && l.scope == page_one)
+        .expect("counted on its page");
+    assert_eq!((on_page.lost, on_page.kept), (Some(1), None));
+    assert_eq!(
+        form.assurance.source_losses(),
+        [ethos_parser_core::SourceLoss {
+            code: forms.into(),
+            page: 1,
+            lost: 1,
+            kept: None
+        }]
+    );
 }
 
 /// **A composite font's widths come from its descendant, and the CID is the key** (v2.2-S3).

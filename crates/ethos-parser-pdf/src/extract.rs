@@ -905,6 +905,9 @@ struct PageYield {
     /// v3: why a page the trigger would read was not, by name — the trigger's own refusal, the
     /// request's, or the recognizer's; `ocr-not-requested` under a profile that pins none.
     ocr_refusal: Option<String>,
+    /// Decision #193: what that page draws for the recognizer to read, counted as lost when it is
+    /// not read.
+    trigger_images: u32,
     /// v3: recognized words not written because no viewer shows where they lie.
     recognized_outside: u32,
     /// Decision #161: recognized words not written because a drawn run lies where they would, or
@@ -983,6 +986,9 @@ fn extract_page(
     // v3: the OCR trigger's answer for this page, decided after its images are read.
     let mut candidate: Option<crate::recognize::Candidate> = None;
     let mut ocr_refusal: Option<String> = None;
+    // Decision #193: the images a page the trigger took draws, inline ones included, and the `Do`s
+    // this reader could not resolve, which `scanned-page-not-recognized` counts as lost.
+    let mut trigger_images: u32 = 0;
     // The gate: the document declares no author structure (see `no_author_structure`) — or, since
     // decision #94, its tree tags no heading — and the profile names the rule; any other id,
     // `not-run-for-this-format` included, runs nothing.
@@ -2498,6 +2504,7 @@ fn extract_page(
         };
         if words.is_none() && (interp.text_operators == 0 || stray()) {
             let placed = interp.images.len() + interp.inline_images as usize;
+            trigger_images = declared_len(placed).saturating_add(interp.unresolved_xobjects);
             let composite = &interp.composite;
             // Decision #156 (review): whether the page draws an annotation over itself, which a
             // composition does not hold.
@@ -2706,6 +2713,7 @@ fn extract_page(
         local_ids: alloc,
         candidate,
         ocr_refusal,
+        trigger_images,
         recognized_outside: 0,
         recognized_under_text: 0,
     }))
@@ -3515,7 +3523,11 @@ fn extract_counted(
         recognized_outside = declare(recognized_outside, y.recognized_outside);
         recognized_under_text = declare(recognized_under_text, y.recognized_under_text);
         if let Some(why) = &y.ocr_refusal {
-            limitations.push(lim::scanned_page_not_recognized(page_number, why));
+            limitations.push(lim::scanned_page_not_recognized(
+                page_number,
+                why,
+                y.trigger_images,
+            ));
         }
         form_mcids = declare(form_mcids, y.form_mcids);
         if y.undescended_xobjects > 0 {

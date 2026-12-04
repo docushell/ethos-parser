@@ -228,7 +228,8 @@ def extract(pdf_path):
     :func:`node_get` rather than composing one.
 
     A page that lost text says so in the artifact: an entry of its ``assurance.limitations`` holding
-    ``lost``, with the page in ``scope`` and ``kept`` beside it.
+    ``lost``, with the page in ``scope`` and ``kept`` beside it where that is counted; its ``code``
+    says what is counted.
 
     :param pdf_path: path to the document, as :class:`str` or :class:`os.PathLike`.
     :returns: the parsed canonical artifact.
