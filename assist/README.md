@@ -195,7 +195,13 @@ The `renderer` string names this build, hayro's version and the rule. A unit tes
 **Measured** (2026-11-15, Apple M4 Pro): page 1 of the 379 ParseBench PDFs sampled by the
 2026-11-14 hayro run (*Setup*, above) renders byte for byte the same as that run's renderer did,
 with the same `dpi width height` line.
-vello_cpu picks SIMD paths at run time, so pixels on other CPUs are unmeasured.
+vello_cpu picks SIMD paths at run time (NEON, AVX2, SSE4.2 or none), so pixels on other CPUs are
+unmeasured until CI has run `assist-platforms`. That job renders the 105 fixture pages
+`tests/data/renders.txt` pins on Linux, Windows and macOS (decision #199). Its x86-64 runners all
+have AVX2, so the SSE4.2 and scalar paths are not run; the recognizer refuses such a CPU anyway.
+The digest is the PNG's, so a change in encoding alone would show as a page that moved. To write
+the file again after a deliberate change, run the test with `ETHOS_ASSIST_BLESS=1`, and say in the
+commit why the bytes moved.
 
 ## Build and check
 

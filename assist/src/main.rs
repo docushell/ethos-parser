@@ -268,6 +268,80 @@ mod tests {
         assert_eq!(locked, listed);
     }
 
+    /// **A page renders the same bytes on every CPU, or this names each page that does not.**
+    /// vello_cpu picks its SIMD path at run time (NEON, AVX2, SSE4.2 or none), so pixels could
+    /// differ between machines, and a page read from its pixels must read the same everywhere
+    /// (decision #199 measures this before that lane is built). `tests/data/renders.txt` holds
+    /// each page's PNG digest as rendered on Apple silicon: page 1 of every PDF under `fixtures/`,
+    /// and pages 1 to 5 of the gate documents. CI's `assist-platforms` runs this on Linux x86-64
+    /// and arm64, Windows x86-64 and macOS on both. `ETHOS_ASSIST_BLESS=1` writes the file again.
+    #[test]
+    fn pages_render_the_same_bytes_on_every_cpu() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let line = |file: &str, page: usize| {
+            let got = std::fs::read(root.join(file))
+                .map_err(|e| e.to_string())
+                .and_then(|d| Pdf::new(d).map_err(|e| format!("{e:?}")))
+                .and_then(|pdf| render_page(&pdf, page));
+            match got {
+                Ok(r) => format!(
+                    "{} {page} {} {}x{} {file}",
+                    digest::sha256(&r.png),
+                    r.dpi,
+                    r.width,
+                    r.height
+                ),
+                Err(_) => format!("refused {page} - - {file}"),
+            }
+        };
+        let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/renders.txt");
+        if std::env::var_os("ETHOS_ASSIST_BLESS").is_some() {
+            let mut pdfs = Vec::new();
+            let mut dirs = vec![root.join("fixtures")];
+            while let Some(dir) = dirs.pop() {
+                for entry in std::fs::read_dir(dir).unwrap() {
+                    let p = entry.unwrap().path();
+                    if p.is_dir() {
+                        dirs.push(p);
+                    } else if p.extension().is_some_and(|e| e == "pdf") {
+                        let rel = p.strip_prefix(&root).unwrap().to_str().unwrap();
+                        pdfs.push(rel.replace('\\', "/"));
+                    }
+                }
+            }
+            pdfs.sort();
+            let mut out = String::new();
+            for file in &pdfs {
+                let pages = match file.starts_with("fixtures/gate/") {
+                    true => Pdf::new(std::fs::read(root.join(file)).unwrap())
+                        .map_or(1, |pdf| pdf.pages().len().clamp(1, 5)),
+                    false => 1,
+                };
+                for page in 1..=pages {
+                    out += &(line(file, page) + "\n");
+                }
+            }
+            std::fs::write(&path, out).unwrap();
+        }
+        let want = std::fs::read_to_string(&path).unwrap();
+        let moved: Vec<String> = want
+            .lines()
+            .filter_map(|w| {
+                let f: Vec<&str> = w.splitn(5, ' ').collect();
+                let got = line(f[4], f[1].parse().unwrap());
+                (got != w).then(|| format!("want {w}\n got {got}"))
+            })
+            .collect();
+        let total = want.lines().count();
+        assert!(total > 100, "{total} pages listed");
+        assert!(
+            moved.is_empty(),
+            "{} of {total} pages rendered other bytes on this CPU:\n{}",
+            moved.len(),
+            moved.join("\n")
+        );
+    }
+
     /// Ghostscript's sizes for decision #123's pages, which hayro's floor would make 1 px short.
     #[test]
     fn sizes_are_rounded_as_ghostscript_rounds_them() {
