@@ -139,7 +139,7 @@ pub fn render<'a>(
     );
 
     let vc_settings = vello_cpu::RenderSettings {
-        level: Level::fallback(),
+        level: Level::new(),
         num_threads: 0,
         render_mode: RenderMode::OptimizeSpeed,
     };

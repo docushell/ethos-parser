@@ -116,7 +116,6 @@ dependencies = [
 name = "ethos-parser-assist"
 version = "0.1.0"
 dependencies = [
- "fearless_simd",
  "hayro",
  "image",
 ]

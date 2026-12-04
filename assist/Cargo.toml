@@ -9,10 +9,6 @@ description = "The assist lane's own process: renders a PDF's pages with hayro f
 # Exact versions: `render` was measured equal, on these, to the renderer of the 2026-11-14 run in
 # which the model read ParseBench's pages drawn by hayro (assist/README.md).
 [dependencies]
-# MEASUREMENT ONLY (decision #199): the scalar SIMD level everywhere, to test whether hayro then
-# renders the same bytes on every CPU. `force_support_fallback` compiles the scalar level on CPUs
-# whose baseline has SIMD; vendor/hayro-0.7.1 asks for it in place of `Level::new()`.
-fearless_simd = { version = "=0.4.1", features = ["force_support_fallback"] }
 hayro = "=0.7.1"
 image = { version = "=0.25.10", default-features = false, features = ["png"] }
 
@@ -25,6 +21,7 @@ debug = false
 # MEASUREMENT ONLY: the vendored crate is a dependency, not a member.
 exclude = ["vendor"]
 
-# MEASUREMENT ONLY: hayro 0.7.1 with one line changed, `Level::new()` -> `Level::fallback()`.
+# MEASUREMENT ONLY (decision #199): hayro 0.7.1 with raster images left out (an early return in
+# `Device::draw_image`, src/renderer.rs). SIMD vello is kept.
 [patch.crates-io]
 hayro = { path = "vendor/hayro-0.7.1" }

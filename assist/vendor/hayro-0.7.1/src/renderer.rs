@@ -689,6 +689,13 @@ impl Renderer {
 
 impl<'a> Device<'a> for Renderer {
     fn draw_image(&mut self, image: hayro_interpret::Image<'a, '_>, mut transform: Affine) {
+        // MEASUREMENT ONLY (decision #199): leave raster images out, so pic-scale, zune-jpeg and
+        // moxcms never run, to test whether text and vectors alone render the same bytes on
+        // every CPU.
+        const DRAW_IMAGES: bool = false;
+        if !DRAW_IMAGES {
+            return;
+        }
         self.ctx.set_paint_transform(Affine::IDENTITY);
         self.ctx.set_aliasing_threshold(Some(1));
 
