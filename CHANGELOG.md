@@ -38,6 +38,25 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### The Node SDK's stdout ceiling is Node's own string limit (decision #188)
+
+**`MAX_ARTIFACT_BYTES` was the literal `512 * 1024 * 1024` — 536,870,912 — which is 24 bytes above
+the `buffer.constants.MAX_STRING_LENGTH` of 536,870,888 it existed to respect.** A record landing in
+that window passed `spawnSync`'s `maxBuffer` and then threw Node's `ERR_STRING_TOO_LONG` out of the
+`.toString("utf8")`, instead of this package's named `ArtifactTooLarge`. The 24-byte window is
+unreachable by chance; the override was not — `ETHOS_PARSER_MAX_BYTES` raises the ceiling and `0`
+removed it, which is what a caller does when a document is genuinely large, and both widened the
+broken range rather than closing it. `extract` on the 733-page `nist-sp-800-53Ar5` gate fixture
+writes 1,127,317,160 bytes, so the size is not hypothetical.
+
+The ceiling is now read from Node rather than written down, and an override is clamped to it, `0`
+included, so `ArtifactTooLarge` is what a caller sees for any record too long to return. The error
+names the limit instead of advising a raise that cannot help. **No Rust code, no artifact and no
+`profile_sha256` is touched**, and the Python SDK has no equivalent limit. The limit is now declared
+in `packages/node/README.md`, which it never was. `bounds.test.js` pins the ceiling to Node's
+constant — reinstating the literal fails it — and the test that read `0` as "the old unbounded
+behaviour" now says what `0` means for the byte ceiling, with its assertion unchanged.
+
 ### A heading-candidate line is the runs reading order puts on one baseline (decision #187)
 
 **`page_heading_lines`' own documentation said a line is `markdown.rs`'s `LineKey`, and the code

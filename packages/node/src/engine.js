@@ -21,6 +21,7 @@
  * the failure classes; nothing else here is public.
  */
 
+import { constants as bufferConstants } from "node:buffer";
 import { spawnSync } from "node:child_process";
 import { accessSync, constants, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -117,11 +118,15 @@ export class ArtifactTooLarge extends EngineError {
    *
    * A truncated read would still arrive as the confusing JSON parse error that comment warned
    * about, which is why this is its own named failure instead.
+   *
+   * The ceiling is also the largest string this package can return, so this error — not Node's
+   * `ERR_STRING_TOO_LONG` — is what a caller sees for any record above it (decision #188).
    */
   constructor(commandArgs, limit) {
     super(
       `\`ethos-parser ${commandArgs.join(" ")}\` produced more than ${limit} bytes of stdout. ` +
-        `Raise ETHOS_PARSER_MAX_BYTES if this document is genuinely that large.`,
+        `ETHOS_PARSER_MAX_BYTES raises the ceiling, but never past ${MAX_ARTIFACT_BYTES}: ` +
+        `a longer record cannot be returned as a JavaScript string at all.`,
     );
     this.name = "ArtifactTooLarge";
     this.commandArgs = [...commandArgs];
@@ -249,13 +254,22 @@ function onPath(name) {
 const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
 
 /**
- * Ceiling on one artifact's stdout, in bytes. Override with `ETHOS_PARSER_MAX_BYTES`.
+ * Ceiling on one artifact's stdout, in bytes, and the most this package can ever return.
  *
- * 512 MiB is far above any artifact this engine has produced and far below "unbounded". The
- * number matters less than its existence: it is a decision, where `Infinity` was the absence of
- * one.
+ * **It is Node's own limit, read from Node rather than written down.** `run` hands stdout to
+ * `.toString("utf8")`, so a record longer than `buffer.constants.MAX_STRING_LENGTH` cannot be
+ * returned as a string at any setting — the call throws `ERR_STRING_TOO_LONG` from inside Node
+ * instead of this package's {@link ArtifactTooLarge}.
+ *
+ * A literal `512 * 1024 * 1024` was here until decision #188, which is 536,870,912 — **24 bytes
+ * above** the 536,870,888 it existed to respect. A record landing in that window passed
+ * `maxBuffer` and then failed the string conversion, and raising the override, or setting it to
+ * `0`, widened the window instead of closing it. `extract` on the 733-page gate fixture writes
+ * 1,127,317,160 bytes, so that is not a hypothetical size.
+ *
+ * Reading the constant also means a Node release that moves it moves this with it.
  */
-const MAX_ARTIFACT_BYTES = 512 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES = bufferConstants.MAX_STRING_LENGTH;
 
 /** A numeric environment override, or the default. Refuses nonsense rather than falling back. */
 function numericEnv(name, fallback, scale = 1) {
@@ -279,7 +293,11 @@ function numericEnv(name, fallback, scale = 1) {
 export function run(commandArgs, input) {
   const engine = binary();
   const timeoutMs = numericEnv("ETHOS_PARSER_TIMEOUT", DEFAULT_TIMEOUT_MS, 1000);
-  const maxBuffer = numericEnv("ETHOS_PARSER_MAX_BYTES", MAX_ARTIFACT_BYTES);
+  // `0` means "as much as this package can return", which is not the same as unbounded: past
+  // MAX_ARTIFACT_BYTES there is no string to hand back, so a larger request would only replace
+  // this package's named failure with Node's unnamed one (decision #188).
+  const asked = numericEnv("ETHOS_PARSER_MAX_BYTES", MAX_ARTIFACT_BYTES);
+  const maxBuffer = asked === 0 ? MAX_ARTIFACT_BYTES : Math.min(asked, MAX_ARTIFACT_BYTES);
   const result = spawnSync(engine, commandArgs, {
     // No `env`: the engine is deterministic and handing it an environment this package composed
     // would be one more input nobody declared. `spawnSync` inherits `process.env` by default.
@@ -289,7 +307,7 @@ export function run(commandArgs, input) {
     // the artifact is buffered, copied by `.toString("utf8")` and then expanded by `JSON.parse`,
     // several times the on-wire size with nothing bounding any of it. And with no `timeout`, a
     // document that stalls the engine hung the caller with no exception to route.
-    maxBuffer: maxBuffer === 0 ? Infinity : maxBuffer,
+    maxBuffer,
     ...(timeoutMs === 0 ? {} : { timeout: timeoutMs, killSignal: "SIGKILL" }),
     ...(input === undefined ? {} : { input }),
   });

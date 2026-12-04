@@ -41,6 +41,19 @@ That is also why there is no native addon. napi or neon would reach the engine b
 a second path is a second thing that can disagree with the first — plus a prebuild matrix across
 platforms and ABI versions.
 
+## The largest record this package can return
+
+**536,870,888 bytes — Node's `buffer.constants.MAX_STRING_LENGTH`, and not a number this package
+chose.** `extract` hands the engine's stdout to `.toString("utf8")` before `JSON.parse`, so a
+record longer than one JavaScript string cannot come back at all. Above the ceiling you get
+`ArtifactTooLarge`, naming the limit; `ETHOS_PARSER_MAX_BYTES` lowers it and is clamped rather than
+honoured above it, `0` included.
+
+This is reachable, not theoretical: `extract` on the 733-page `nist-sp-800-53Ar5` gate fixture
+writes 1,127,317,160 bytes. **For a document that large, read the CLI's stdout yourself** — spawn
+`ethos-parser` and count bytes as they arrive, or write the record to a file — rather than raising
+a ceiling that cannot rise. The Python SDK has no equivalent limit.
+
 ## Locators are handles, not arguments
 
 The engine mints every locator, returns it as an opaque id, and re-validates it on the way back in.
