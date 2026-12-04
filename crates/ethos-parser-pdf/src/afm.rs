@@ -21,7 +21,7 @@
 //! here.
 
 use std::collections::BTreeMap;
-use std::sync::LazyLock;
+use std::sync::OnceLock;
 
 use crate::encoding::{glyph_name_to_str, standard_code_to_str};
 
@@ -185,22 +185,23 @@ const FILES: [(&str, &str); 14] = [
 /// The two faces whose `C` codes are their own built-in encoding rather than `StandardEncoding`.
 const SYMBOLIC: [&str; 2] = ["Symbol", "ZapfDingbats"];
 
-static TABLE: LazyLock<BTreeMap<&'static str, Core14>> = LazyLock::new(|| {
-    FILES
-        .iter()
-        .filter_map(|(name, text)| parse(name, text).map(|m| (*name, m)))
-        .collect()
-});
-
 /// Metrics for a base font name, or `None` when it is not one of the standard 14.
 ///
 /// The name is matched **exactly**, after any subset prefix is stripped. `Arial` is not
 /// `Helvetica` and gets nothing.
+///
+/// Each file is parsed the first time a font names its face. All 14 were parsed for any simple font
+/// at all, 2.5 of the 15.7 ms `markdown` took on the median short PDF.
 pub fn for_base_font(base_font: &str) -> Option<&'static Core14> {
+    static PARSED: [OnceLock<Option<Core14>>; FILES.len()] =
+        [const { OnceLock::new() }; FILES.len()];
     let name = base_font
         .split_once('+')
         .map_or(base_font, |(_, rest)| rest);
-    TABLE.get(name)
+    let k = FILES.iter().position(|(face, _)| *face == name)?;
+    PARSED[k]
+        .get_or_init(|| parse(FILES[k].0, FILES[k].1))
+        .as_ref()
 }
 
 /// Parse one AFM.
@@ -316,7 +317,9 @@ mod tests {
 
     #[test]
     fn every_core14_file_parses() {
-        assert_eq!(TABLE.len(), 14, "all 14 vendored AFMs must parse");
+        for (face, _) in FILES {
+            assert!(for_base_font(face).is_some(), "{face} must parse");
+        }
     }
 
     #[test]
