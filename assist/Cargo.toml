@@ -18,3 +18,10 @@ debug = false
 # Its own workspace and its own toolchain (rust-toolchain.toml): a member of neither the engine's
 # workspace nor the recognizer's, so neither of their lockfiles moves for hayro's crates.
 [workspace]
+# MEASUREMENT ONLY: the vendored crate is a dependency, not a member.
+exclude = ["vendor"]
+
+# MEASUREMENT ONLY (decision #199): hayro 0.7.1 with raster images left out (an early return in
+# `Device::draw_image`, src/renderer.rs). SIMD vello is kept.
+[patch.crates-io]
+hayro = { path = "vendor/hayro-0.7.1" }
