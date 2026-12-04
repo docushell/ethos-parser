@@ -3219,6 +3219,28 @@ fn a_tagged_page_read_from_its_drawing_reads_as_lines() {
         "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 1 >>".into(),
         "<< /Nums [0 [7 0 R 8 0 R]] >>".into(),
     ];
+    let tagged = dir.join("tagged.pdf");
+    std::fs::write(&tagged, pdf_of(&objects)).expect("write");
+    let tagged = tagged.to_str().unwrap();
+
+    let plain = engine(&["markdown", "--source", tagged]);
+    let plain: Value = serde_json::from_slice(&plain.stdout).expect("an artifact");
+    assert_eq!(plain["markdown"], "Readable\n", "the tree is read: {plain}");
+    let out = with_renderer(
+        &["markdown", "--source", tagged, "--ocr-undecoded"],
+        &png,
+        &answer,
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("[broken-font-page-recognized]"), "{stderr}");
+    let md: Value = serde_json::from_slice(&out.stdout).expect("an artifact");
+    assert_eq!(md["markdown"], "Readable Restored\n", "{md}");
+}
+
+/// A PDF of these objects, numbered from 1, the first the catalog.
+fn pdf_of(objects: &[String]) -> Vec<u8> {
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, body) in objects.iter().enumerate() {
@@ -3237,15 +3259,89 @@ fn a_tagged_page_read_from_its_drawing_reads_as_lines() {
         )
         .bytes(),
     );
-    let tagged = dir.join("tagged.pdf");
-    std::fs::write(&tagged, &pdf).expect("write");
-    let tagged = tagged.to_str().unwrap();
+    pdf
+}
 
-    let plain = engine(&["markdown", "--source", tagged]);
+/// **A page read from its drawing reads its words in the order its drawn text reads**
+/// (decision #199). The page draws two columns too close for a gutter, the left one first, so its
+/// drawn text reads down the left column, then the right; the recognizer reads each line across
+/// both. Each word takes the place of the drawn run under it, and the word over the undecoded run,
+/// with none under it, follows the word read before it.
+#[cfg(unix)]
+#[test]
+fn a_page_read_from_its_drawing_reads_its_words_as_its_drawn_text_reads() {
+    let dir = scratch("ocr-undecoded-order");
+    let png = dir.join("page.png");
+    std::fs::write(
+        &png,
+        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\xdc\0\0\x02\xd0",
+    )
+    .expect("write");
+    // The page at five pixels a point, top down: a baseline at 100 points is 220 pixels down.
+    let word = |t: &str, x0: i32, x1: i32, base: i32| serde_json::json!({"text": t, "quad": [[x0, base - 45], [x1, base - 45], [x1, base + 5], [x0, base + 5]]});
+    let line = |words: Vec<Value>| {
+        let text: Vec<&str> = words.iter().map(|w| w["text"].as_str().unwrap()).collect();
+        let (x0, x1) = (
+            words[0]["quad"][0][0].clone(),
+            words[words.len() - 1]["quad"][1][0].clone(),
+        );
+        let (y0, y1) = (
+            words[0]["quad"][0][1].clone(),
+            words[0]["quad"][2][1].clone(),
+        );
+        serde_json::json!({"text": text.join(" "), "quad": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], "words": words})
+    };
+    let answer = serde_json::json!({
+        "ocr_response": 1, "id": "fake", "width": 1500, "height": 720,
+        "lines": [
+            line(vec![word("Alpha", 100, 250, 220), word("Gamma", 280, 430, 220)]),
+            line(vec![word("Beta", 100, 220, 300), word("Delta", 280, 430, 300)]),
+            line(vec![word("Restored", 100, 190, 520)]),
+        ],
+        "refused": null
+    });
+    let content = "BT /F1 12 Tf 1 0 0 1 20 100 Tm (Alpha) Tj ET BT /F1 12 Tf 1 0 0 1 20 84 Tm (Beta) Tj ET \
+                   BT /F1 12 Tf 1 0 0 1 56 100 Tm (Gamma) Tj ET BT /F1 12 Tf 1 0 0 1 56 84 Tm (Delta) Tj ET \
+                   BT /F1 12 Tf 1 0 0 1 20 40 Tm <c8c9ca> Tj ET";
+    let widths = vec!["500"; 95].join(" ");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] \
+         /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 \
+             /Widths [{widths}] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding \
+             /Differences [200 /nonexistentglyphone /nonexistentglyphtwo \
+             /nonexistentglyphthree] >> >>"
+        ),
+    ];
+    let columns = dir.join("columns.pdf");
+    std::fs::write(&columns, pdf_of(&objects)).expect("write");
+    let columns = columns.to_str().unwrap();
+
+    let plain = engine(&["markdown", "--source", columns]);
     let plain: Value = serde_json::from_slice(&plain.stdout).expect("an artifact");
-    assert_eq!(plain["markdown"], "Readable\n", "the tree is read: {plain}");
+    let words = |md: &Value| -> Vec<String> {
+        md["markdown"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(
+        words(&plain),
+        ["Alpha", "Beta", "Gamma", "Delta"],
+        "{plain}"
+    );
     let out = with_renderer(
-        &["markdown", "--source", tagged, "--ocr-undecoded"],
+        &["markdown", "--source", columns, "--ocr-undecoded"],
         &png,
         &answer,
         &[],
@@ -3254,7 +3350,11 @@ fn a_tagged_page_read_from_its_drawing_reads_as_lines() {
     assert_eq!(out.status.code(), Some(0), "{stderr}");
     assert!(stderr.contains("[broken-font-page-recognized]"), "{stderr}");
     let md: Value = serde_json::from_slice(&out.stdout).expect("an artifact");
-    assert_eq!(md["markdown"], "Readable Restored\n", "{md}");
+    assert_eq!(
+        words(&md),
+        ["Alpha", "Beta", "Gamma", "Delta", "Restored"],
+        "{md}"
+    );
 }
 
 /// **A page `--ocr-undecoded` cannot read from its drawing keeps its extracted runs, and says

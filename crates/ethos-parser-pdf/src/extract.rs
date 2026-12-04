@@ -2098,7 +2098,11 @@ fn extract_page(
                 })
                 .collect();
             let boxes: Vec<crate::tables::QuantRect> = tables.iter().map(|t| t.rect).collect();
-            let arranged = crate::reading_order::arrange_page(&geometry, &boxes);
+            let arranged = if instead {
+                read_as_drawn(&geometry, &runs, &aside, &boxes)
+            } else {
+                crate::reading_order::arrange_page(&geometry, &boxes)
+            };
             // Decision #157: text drawn over the page after its own, in fonts none of it uses — a
             // form filler's values — is read where it sits, beside the caption it answers. In
             // content-stream order here, as the rule reads it.
@@ -4548,6 +4552,91 @@ pub(crate) fn per_page_table_diagnostics(
         });
     }
     Ok(out)
+}
+
+/// Decision #199: the order a page read from its drawing reads in. Each recognized word takes the
+/// place the order rule gives, on the drawn runs alone and with the recognized page's tables, to
+/// the drawn run its box overlaps most; a word over no drawn run takes the place of the word the
+/// recognizer read before it (the first such words, of the first word placed). The order rule is
+/// then given the words in that order in place of the recognizer's, so a page drawn column by
+/// column reads down its columns, and its slabs and cuts apply as on any page. A table's runs keep
+/// the recognizer's order among themselves, as every table's runs keep their stream order.
+fn read_as_drawn(
+    geometry: &[crate::reading_order::RunGeometry],
+    recognized: &[TextRun],
+    drawn: &[(TextRun, usize)],
+    boxes: &[crate::tables::QuantRect],
+) -> crate::reading_order::Arrangement {
+    let at = |r: &TextRun| crate::reading_order::RunGeometry {
+        x: r.locator.origin_x,
+        y: r.locator.origin_y,
+        advance: r.locator.advance,
+    };
+    let as_drawn: Vec<_> = drawn.iter().map(|(r, _)| at(r)).collect();
+    let mut rank = vec![0usize; drawn.len()];
+    for (k, &i) in crate::reading_order::arrange_page(&as_drawn, boxes)
+        .order
+        .iter()
+        .enumerate()
+    {
+        rank[i] = k;
+    }
+    let under: Vec<(usize, ethos_parser_core::QRect)> = drawn
+        .iter()
+        .zip(&rank)
+        .filter_map(|((r, _), &k)| r.geometry.measured().map(|b| (k, b)))
+        .collect();
+    let mut place: Vec<Option<usize>> = recognized
+        .iter()
+        .map(|r| {
+            let word = r.geometry.measured()?;
+            under
+                .iter()
+                .filter_map(|&(k, b)| {
+                    let w = word.x1().min(b.x1()) - word.x0().max(b.x0());
+                    let h = word.y1().min(b.y1()) - word.y0().max(b.y0());
+                    (w > 0 && h > 0).then(|| (i128::from(w) * i128::from(h), std::cmp::Reverse(k)))
+                })
+                .max()
+                .map(|(_, std::cmp::Reverse(k))| k)
+        })
+        .collect();
+    let mut last = place.iter().flatten().next().copied();
+    for p in &mut place {
+        match p {
+            Some(k) => last = Some(*k),
+            None => *p = last,
+        }
+    }
+    let mut lead: Vec<usize> = (0..recognized.len()).collect();
+    lead.sort_by_key(|&i| (place[i], i));
+    let led: Vec<_> = lead.iter().map(|&i| geometry[i]).collect();
+    let arranged = crate::reading_order::arrange_page(&led, boxes);
+    let mut order: Vec<usize> = arranged.order.iter().map(|&k| lead[k]).collect();
+    let table = |i: usize| {
+        let g = geometry[i];
+        boxes
+            .iter()
+            .position(|t| g.x >= t.x0 && g.x < t.x1 && g.y >= t.y0 && g.y < t.y1)
+    };
+    let mut start = 0;
+    while start < order.len() {
+        let t = table(order[start]);
+        let mut end = start + 1;
+        while t.is_some() && end < order.len() && table(order[end]) == t {
+            end += 1;
+        }
+        order[start..end].sort_unstable();
+        start = end;
+    }
+    let mut regions = Vec::new();
+    if !arranged.regions.is_empty() {
+        regions = vec![None; lead.len()];
+        for (k, &i) in lead.iter().enumerate() {
+            regions[i] = arranged.regions[k];
+        }
+    }
+    crate::reading_order::Arrangement { order, regions }
 }
 
 /// Put one page's runs into reading order, and put its identity there with them (v1-S5).

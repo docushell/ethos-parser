@@ -155,6 +155,46 @@ document without structure. Each word was then a paragraph of its own. A page re
 drawing now takes them (`a_tagged_page_read_from_its_drawing_reads_as_lines`). 4 of the 277
 broken-font files carry a structure tree.
 
+## In the drawn text's order (decision #199, after stage 3)
+
+**Measured 2026-12-04** as above, with the same patch over `266d4dbf` plus the change below.
+
+Stage 3's order fell where the recognizer reads a line across two columns, or a page's slabs
+differ from its drawn text's. A recognized word now takes the place the order rule gives the drawn
+run its box overlaps most. That place is read on the drawn runs alone, with the recognized page's
+tables. A word over no drawn run follows the word the recognizer read before it. The order rule
+then reads the words in that order. Two simpler orders were measured first:
+
+- **The drawn runs' content-stream order.** A page that draws its table before its title, or its
+  footer first, read that way.
+- **The drawn page's order without tables.** Tables the recognized page finds were cut into
+  columns.
+
+| Set | Words in order: stage 3 | Stream order | Drawn order, no tables | **Drawn order** |
+| --- | --- | --- | --- | --- |
+| `fin` | .9683 | .9804 | .9804 | **.9804** |
+| `ft` | .8696 | .9168 | .9190 | **.9258** |
+| `t1` | .7902 | .8092 | .8140 | **.8206** |
+| `dt` | .6606 | .6796 | .6589 | **.6764** |
+| `odl` | .8954 | .9478 | .9753 | **.9753** |
+| `odl`, against the human ground truth | .9005 | .9168 | .9277 | **.9277** |
+
+- **The truth here is the same drawn text** the words are ordered by. The human ground truth is
+  the independent check: the text layer itself scores .9339 there, the two commands .9037.
+- **Better on 43 pages and worse on 3** than stage 3, by .05 or more. Against the two commands,
+  79 better and 13 worse; stage 3 was 42 and 13.
+  - The 3 are tables no rule accepts among the recognized words. The drawn page, arranged without
+    the table its own detectors would find, is cut into columns: `t1-001`, labels beside values,
+    .99 → .87; `t1-026`, one header line, .93 → .87; `dt-008`, a dense table read column by
+    column either way, .44 → .27.
+  - `dt-024` and `dt-037` still read column by column.
+- **Words F1 rises where a hyphenated line end now joins the line after it in its own column**:
+  `ft` .9813 → .9825, `odl` .9813 → .9843. Against the human ground truth, numbers go .8775 →
+  .8765. That is one token on `odl-034`, where "8x7B-" and "Instruct" now join as the text layer
+  joins them.
+- **Nothing else moves.** Only a page read from its drawing is reordered, and each truth file is
+  byte-identical to stage 3's. The time a page is unchanged.
+
 ## Reproduce
 
 ```bash
