@@ -41,7 +41,8 @@ comparable with 0.66.0's.
 ### The Node SDK's stdout ceiling is Node's own string limit (decision #188)
 
 **`MAX_ARTIFACT_BYTES` was the literal `512 * 1024 * 1024` — 536,870,912 — which is 24 bytes above
-the `buffer.constants.MAX_STRING_LENGTH` of 536,870,888 it existed to respect.** A record landing in
+the `buffer.constants.MAX_STRING_LENGTH` of 536,870,888 it existed to respect on a 64-bit build, and
+twice the 268,435,440 of a 32-bit one.** A record landing in
 that window passed `spawnSync`'s `maxBuffer` and then threw Node's `ERR_STRING_TOO_LONG` out of the
 `.toString("utf8")`, instead of this package's named `ArtifactTooLarge`. The 24-byte window is
 unreachable by chance; the override was not — `ETHOS_PARSER_MAX_BYTES` raises the ceiling and `0`

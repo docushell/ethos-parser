@@ -262,9 +262,10 @@ const DEFAULT_TIMEOUT_MS = 10 * 60 * 1000;
  * instead of this package's {@link ArtifactTooLarge}.
  *
  * A literal `512 * 1024 * 1024` was here until decision #188, which is 536,870,912 — **24 bytes
- * above** the 536,870,888 it existed to respect. A record landing in that window passed
- * `maxBuffer` and then failed the string conversion, and raising the override, or setting it to
- * `0`, widened the window instead of closing it. `extract` on the 733-page gate fixture writes
+ * above** the 536,870,888 it existed to respect on a 64-bit build — and twice the 268,435,440 of a
+ * 32-bit one, since V8 sets `kMaxLength` from the pointer width. A record landing in that window
+ * passed `maxBuffer` and then failed the string conversion, and raising the override, or setting it
+ * to `0`, widened the window instead of closing it. `extract` on the 733-page gate fixture writes
  * 1,127,317,160 bytes, so that is not a hypothetical size.
  *
  * Reading the constant also means a Node release that moves it moves this with it.
