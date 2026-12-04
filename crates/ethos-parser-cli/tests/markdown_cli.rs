@@ -3172,6 +3172,91 @@ fn ocr_undecoded_reads_the_page_from_its_drawing_in_place_of_its_runs() {
     assert_eq!(texts, [["Readable", "Restored"]]);
 }
 
+/// **On a document that declares its structure, a page read from its drawing still reads as
+/// lines** (decision #199). The tree binds the page's drawn runs, which the record keeps, and no
+/// recognized run, so the units a document without structure takes join the recognized words, as
+/// on the fixture's untagged page. Without them, each word is a paragraph of its own.
+#[cfg(unix)]
+#[test]
+fn a_tagged_page_read_from_its_drawing_reads_as_lines() {
+    let dir = scratch("ocr-undecoded-tagged");
+    let png = dir.join("page.png");
+    std::fs::write(
+        &png,
+        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\xdc\0\0\x02\xd0",
+    )
+    .expect("write");
+    let word = |t: &str, x0: i32, x1: i32| serde_json::json!({"text": t, "quad": [[x0, 85], [x1, 85], [x1, 195], [x0, 195]]});
+    let answer = serde_json::json!({
+        "ocr_response": 1, "id": "fake", "width": 1500, "height": 720,
+        "lines": [{"text": "Readable Restored", "quad": [[360, 85], [1360, 85], [1360, 195], [360, 195]],
+                   "words": [word("Readable", 360, 840), word("Restored", 880, 1360)]}],
+        "refused": null
+    });
+    // The fixture's page, its two runs each a tagged paragraph.
+    let content = "/P <</MCID 0>> BDC BT /F1 24 Tf 1 0 0 1 72 110 Tm (Readable) Tj ET EMC \
+                   /P <</MCID 1>> BDC BT /F1 24 Tf 1 0 0 1 72 40 Tm <c8c9ca> Tj ET EMC";
+    let widths = vec!["500"; 95].join(" ");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /StructParents 0 \
+         /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 \
+             /Widths [{widths}] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding \
+             /Differences [200 /nonexistentglyphone /nonexistentglyphtwo \
+             /nonexistentglyphthree] >> >>"
+        ),
+        "<< /Type /StructTreeRoot /K [7 0 R 8 0 R] /ParentTree 9 0 R >>".into(),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".into(),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 1 >>".into(),
+        "<< /Nums [0 [7 0 R 8 0 R]] >>".into(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for o in offsets {
+        pdf.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    let tagged = dir.join("tagged.pdf");
+    std::fs::write(&tagged, &pdf).expect("write");
+    let tagged = tagged.to_str().unwrap();
+
+    let plain = engine(&["markdown", "--source", tagged]);
+    let plain: Value = serde_json::from_slice(&plain.stdout).expect("an artifact");
+    assert_eq!(plain["markdown"], "Readable\n", "the tree is read: {plain}");
+    let out = with_renderer(
+        &["markdown", "--source", tagged, "--ocr-undecoded"],
+        &png,
+        &answer,
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("[broken-font-page-recognized]"), "{stderr}");
+    let md: Value = serde_json::from_slice(&out.stdout).expect("an artifact");
+    assert_eq!(md["markdown"], "Readable Restored\n", "{md}");
+}
+
 /// **A page `--ocr-undecoded` cannot read from its drawing keeps its extracted runs, and says
 /// why** (decision #199): one whose Type3 glyphs draw images, which the renderer refuses with exit
 /// 4; one it fails to draw, exit 1; and one the recognizer refuses. A renderer stating another

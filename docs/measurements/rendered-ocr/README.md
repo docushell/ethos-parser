@@ -108,6 +108,53 @@ has the recognizer's cost alone.
 **The same bytes twice.** A second run of the script gave identical PNG, text-layer and recognized
 Markdown files for all 210 pages.
 
+## The one command (decision #199, stage 3)
+
+**Measured 2026-12-04** with a release build of `183ee7cf` plus the tagged-page fix below,
+`ethos-parser-ocr` 0.1.0 (`ppocrv5-mobile-v2`) and `ethos-parser-assist` 0.1.0 (`hayro 0.7.1
+without images; pages-400dpi-5mp-v1`), on the same Apple M4 Pro.
+
+`ethos-parser markdown --source PDF --ocr-undecoded` reads a page whose fonts left text undecoded
+in one command. It draws the page without its images, reads it with the orientation model
+skipped, and places the words on the page at its own scale, where the engine's rules arrange
+them. The 210 pages above have good fonts, so the flag would not read them.
+[`every-page.patch`](every-page.patch) makes a build read every page that way under
+`ETHOS_MEASURE_RENDER_EVERY_PAGE`, and changes nothing else. [`one_command.py`](one_command.py)
+reads the 210 pages with it. The truth is the text layer again, from the same commit without the
+patch. `score.py` scores both routes against that truth, and [`order.py`](order.py) scores the
+words in order: twice their longest common subsequence over the two lengths.
+
+| Set | Words F1, two → one | Not on the page as written, per 1,000 | Numbers found | Words in order |
+| --- | --- | --- | --- | --- |
+| `fin` | .9873 → .9873 | 13.8 → 13.8 | .9912 → .9912 | .9683 → .9683 |
+| `ft` | .9813 → .9813 | 14.7 → 14.7 | .9786 → .9783 | .8425 → .8696 |
+| `t1` | .8185 → .8484 | 58.4 → **1.3** | .6222 → .6619 | .7063 → .7902 |
+| `dt` | .7927 → .8056 | 26.2 → 18.3 | .7256 → .7389 | .6451 → .6606 |
+| `odl` | .9641 → .9813 | 194.2 → 87.0 | .8895 → .8895 | .8763 → .8954 |
+
+- **The page turned upside down is read upright.** A drawn page is upright, so the orientation
+  model does not run. `t1`'s misreads fall from 58.4 to 1.3 in 1,000.
+- **Fewer numbers made headings.** A bare number written as a heading falls from 172 to 67,
+  against 89 in the text layer.
+- **The order is kept better on 42 pages and worse on 13** (by .05 or more). The worst two are
+  dense tables (`dt-024`, `dt-037`, .93 and .98 → .18 and .27). The recognized words are placed
+  at the page's own size, where no table rule accepts them, so the column cut reads the table
+  column by column. Read as an image file, where a pixel is a point and the page about three
+  times larger, the same words were read as a table. The rules' thresholds are in points; which
+  of them to scale for recognized text is not decided here.
+- **Text inside a raster image is not read.** The page is drawn without its images. That is what
+  makes the drawing the same bytes on every CPU (`assist/README.md`). Against opendataloader-bench's
+  human ground truth, numbers fall from .927 to .878, the text layer's own .876. 13 pages lose
+  168 numbers the two commands found, and every one of them draws an image.
+- **Cost.** 3.2 to 12.2 s a page, a set's mean, for the whole command, three pages at once on
+  four threads each. The two commands took 4.2 to 13.6 s here, measured while other work ran.
+
+**Found while measuring, and fixed before these numbers:** on a document that declares its
+structure, the recognized words of a page read this way took no layout units, which run only on a
+document without structure. Each word was then a paragraph of its own. A page read from its
+drawing now takes them (`a_tagged_page_read_from_its_drawing_reads_as_lines`). 4 of the 277
+broken-font files carry a structure tree.
+
 ## Reproduce
 
 ```bash
@@ -116,6 +163,17 @@ ETHOS_PARSER_OCR=$PWD/ocr/target/release/ethos-parser-ocr \
 PDFIUM_PYTHON=<a python with pypdfium2> \
     python3 docs/measurements/rendered-ocr/run.py target/rendered-ocr
 python3 docs/measurements/rendered-ocr/score.py target/rendered-ocr
+
+# Stage 3: a build with every-page.patch applied, copied aside, then the tree restored.
+git apply docs/measurements/rendered-ocr/every-page.patch
+cargo build --release -p ethos-parser-cli && cp target/release/ethos-parser target/forced
+git checkout -- crates/ethos-parser-pdf/src/extract.rs && cargo build --release -p ethos-parser-cli
+ETHOS_PARSER_FORCED=$PWD/target/forced ETHOS_PARSER_ASSIST=$PWD/assist/target/release/ethos-parser-assist \
+ETHOS_PARSER_OCR=$PWD/ocr/target/release/ethos-parser-ocr \
+    python3 docs/measurements/rendered-ocr/one_command.py target/rendered-ocr target/one-command
+python3 docs/measurements/rendered-ocr/score.py target/one-command/one
+python3 docs/measurements/rendered-ocr/score.py target/one-command/two
+python3 docs/measurements/rendered-ocr/order.py target/one-command/two target/one-command/one
 ```
 
 The audit is by eye. Per-page scores, every unmatched number and every sign difference are in

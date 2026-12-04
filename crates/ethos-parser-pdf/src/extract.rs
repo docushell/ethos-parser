@@ -4049,6 +4049,13 @@ fn extract_counted(
     {
         // Each page's own runs only, so pages are read side by side.
         pages.par_iter_mut().for_each(crate::units::assign);
+    } else if profile.layout_unit_rule == ethos_parser_core::LAYOUT_UNIT_RULE_V7 {
+        // Decision #199: a page read from its drawing holds, among the runs the rules read, only
+        // recognized ones, which no tree binds; they join into units as on a document that
+        // declares no structure, or each word would be a block of its own.
+        for &p in &read_instead {
+            crate::units::assign(&mut pages[p]);
+        }
     }
     if let Some(body_em) = body_em {
         let mut fired: u32 = 0;

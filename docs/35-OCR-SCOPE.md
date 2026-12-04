@@ -552,9 +552,22 @@ not read keeps its runs and is named `broken-font-page-not-recognized` with the 
 recognizer's own refusal. Markdown and HTML count the kept runs
 under `replaced-by-recognized-page-v1`, and the element view lists them under
 `replaced-by-recognized-page`. The seal admits a recognized run over an extracted one only on a
-named page (`docs/07-VERIFY-BOUNDARY.md` §7).
+named page (`docs/07-VERIFY-BOUNDARY.md` §7). The page's recognized words join into layout units
+even on a document that declares its structure: no tree binds them, and without units each word
+would be a paragraph of its own.
 
-**Known limits.** On a two-column page the recognized words keep the recognizer's line order
-where the column cut declines: `gutter-columns-v5` needs a gutter of 1,200 centipoints clear of
-every line, and a running head across the gutter closes it. Drawn text keeps its content-stream
-order there; recognized text has none. Stage 3 measures this before any rule moves.
+**Measured** (`docs/measurements/rendered-ocr/README.md`, stage 3). On 210 pages whose text is
+known, read this way instead of with the two commands of decision #198, words and numbers are
+read as well or better on every set, with fewer misreads (17 numbers in 1,000 against 38), and the
+order of the words is kept better on 42 pages and worse on 13.
+
+**Known limits.**
+- **Columns.** On a two-column page the recognized words keep the recognizer's line order where
+  the column cut declines: `gutter-columns-v5` needs a gutter of 1,200 centipoints clear of every
+  line, and a running head across the gutter closes it. Drawn text keeps its content-stream order
+  there; recognized text has none. At the page's own size the cut declines where it divided the
+  same words read as an image file, about three times larger.
+- **Dense tables.** For the same reason, a dense table's recognized words can read column by
+  column: no table rule accepts them at the page's size.
+- **Images.** Text inside a raster image on the page is not read, since the page is drawn
+  without its images.

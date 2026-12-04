@@ -1,0 +1,20 @@
+--- a/crates/ethos-parser-pdf/src/extract.rs
++++ b/crates/ethos-parser-pdf/src/extract.rs
+@@ -2654,7 +2654,7 @@
+         // Decision #199: a page that showed text its fonts left undecoded, and no scan, is drawn
+         // whole and read under a profile that pins a renderer: every such page, since the text a
+         // font did decode may not be the page's (`docs/07-VERIFY-BOUNDARY.md` §7).
+-        if words.is_none() && !scanned && encoding_dropped_runs > 0 && profile.rendered.is_some() {
++        if words.is_none() && !scanned && (encoding_dropped_runs > 0 || std::env::var_os("ETHOS_MEASURE_RENDER_EVERY_PAGE").is_some()) && profile.rendered.is_some() {
+             rendered_candidate = Some((
+                 crate::recognize::Candidate::rendered(
+                     page_id,
+@@ -3716,7 +3716,7 @@
+         unruled_refusals.extend(y.unruled_refusals);
+         tracks_refusals.extend(y.tracks_refusals);
+         let mut state = PageState::Processed;
+-        if y.encoding_dropped_runs > 0 {
++        if y.encoding_dropped_runs > 0 || y.rendered.is_some() {
+             if encoding_dropped_runs == 0 {
+                 encoding_detail = y.encoding_detail;
+             }
