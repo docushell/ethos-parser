@@ -15,10 +15,13 @@ ethos-parser-assist identity                             one JSON line: {"assist
 ethos-parser-assist ask SERVER FILE PAGES [MODEL] <PDF   asks for pages PAGES (`1,3,7`); writes the replies to FILE
 ethos-parser-assist check SERVER [MODEL]                 is SERVER ready for the lane?
 ethos-parser-assist render PDF PAGE OUT.png              page PAGE (from 1) as a PNG; prints "dpi width height"
+ethos-parser-assist render --without-images PDF PAGE OUT.png
+                                                         the same, with every image left out
 ```
 
-`render` exits 1 on a refusal (unreadable file, no such page, a page with no pixel size) and 2 on
-bad usage.
+`render` exits 1 on a refusal and 2 on bad usage. The refusals are an unreadable file, no such
+page and a page with no pixel size. `--without-images` also refuses a page whose Type3 glyphs
+draw images: those glyphs are text, often a bitmap font, that the render would leave out.
 
 ## `ask`
 
@@ -195,13 +198,24 @@ The `renderer` string names this build, hayro's version and the rule. A unit tes
 **Measured** (2026-11-15, Apple M4 Pro): page 1 of the 379 ParseBench PDFs sampled by the
 2026-11-14 hayro run (*Setup*, above) renders byte for byte the same as that run's renderer did,
 with the same `dpi width height` line.
-vello_cpu picks SIMD paths at run time (NEON, AVX2, SSE4.2 or none), so pixels on other CPUs are
-unmeasured until CI has run `assist-platforms`. That job renders the 105 fixture pages
-`tests/data/renders.txt` pins on Linux, Windows and macOS (decision #199). Its x86-64 runners all
-have AVX2, so the SSE4.2 and scalar paths are not run; the recognizer refuses such a CPU anyway.
-The digest is the PNG's, so a change in encoding alone would show as a page that moved. To write
-the file again after a deliberate change, run the test with `ETHOS_ASSIST_BLESS=1`, and say in the
-commit why the bytes moved.
+
+**Pixels on other CPUs** (decision #199, PR #81, 2026-12-04). vello_cpu, and hayro's image
+decoders and resampler, pick SIMD paths at run time. CI's `assist-platforms` rendered 105 fixture
+pages on Linux x86-64 and arm64, Windows x86-64 and macOS on both:
+
+- **With images**, three pages that draw them rendered other bytes on x86-64 than on arm64, and
+  one of those differed again on Windows. Vello at its scalar level did not change that. So
+  `render` and the pages `ask` sends are not the same bytes on every machine.
+- **Without images** (`--without-images`), every page rendered the same bytes on all five. That
+  render needs hayro patched, so hayro is vendored: `vendor/hayro-0.7.1/ETHOS-PATCH.md`. With
+  images drawn, the patched hayro renders those pages as the published one does.
+
+`tests/data/renders.txt` pins the 105 pages rendered without images, and `assist-platforms` checks
+them on every pull request and every push to main. Its x86-64 runners all have AVX2, so the
+SSE4.2 and scalar paths are not run; the recognizer refuses such a CPU anyway. The digest is the
+PNG's, so a change in encoding alone would show as a page that moved. To write the file again
+after a deliberate change, run the test with `ETHOS_ASSIST_BLESS=1`, and say in the commit why
+the bytes moved.
 
 ## Build and check
 

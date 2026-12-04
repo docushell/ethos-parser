@@ -19,6 +19,8 @@
 //! ethos-parser-assist ask SERVER FILE PAGES [MODEL] <PDF   pages PAGES asked; replies to FILE
 //! ethos-parser-assist check SERVER [MODEL]             is SERVER ready for the lane?
 //! ethos-parser-assist render PDF PAGE OUT.png          page PAGE (from 1) as a PNG; prints `dpi width height`
+//! ethos-parser-assist render --without-images PDF PAGE OUT.png
+//!                                                      the same, every image left out
 //! ```
 //!
 //! `ask` and `check` reach SERVER through the system `curl` and nothing else
@@ -29,6 +31,10 @@
 //! sizes rounded as Ghostscript rounds them (hayro floors); a page still over 5e6 pixels shrunk
 //! with Lanczos. hayro renders the CropBox, intersected with the MediaBox and rotated. White
 //! background, written as an RGB PNG.
+//!
+//! `--without-images` draws text and vector graphics only, so the bytes are the same on every CPU
+//! (decision #199); a page with a Type3 glyph drawn as an image is refused, since that glyph is
+//! text the render would leave out.
 
 mod ask;
 mod check;
@@ -42,7 +48,7 @@ use std::process::ExitCode;
 use hayro::hayro_interpret::InterpreterSettings;
 use hayro::hayro_syntax::Pdf;
 use hayro::vello_cpu::color::palette::css::WHITE;
-use hayro::{render, RenderCache, RenderSettings};
+use hayro::{render, render_without_images, RenderCache, RenderSettings};
 use image::{imageops, ImageFormat, RgbImage};
 
 /// What renders the pages a model reads: this binary, hayro, and the page rule. It moves whenever
@@ -74,6 +80,18 @@ fn page_size(w: f32, h: f32) -> Option<(u32, f32, u16, u16)> {
     Some((dpi as u32, scale, px(w)?, px(h)?))
 }
 
+/// What a render draws.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Draw {
+    /// Everything hayro draws: the pages a model reads (`ask`, `check`) and `render` writes.
+    Everything,
+    /// Text and vector graphics, with every image left out. hayro's image decoders and resampler
+    /// pick SIMD paths by CPU, and its vector drawing gives the same bytes everywhere, so this
+    /// does too (decision #199). A page whose Type3 glyphs draw images is refused: those glyphs
+    /// are text the render would leave out.
+    WithoutImages,
+}
+
 /// A page drawn by the page rule.
 pub struct Rendered {
     pub dpi: u32,
@@ -89,8 +107,8 @@ pub struct Rendered {
 /// Page `number` (from 1) of `pdf`, by the page rule. A panic inside the renderer (hayro's
 /// JPEG 2000 decoder divides by zero on one ParseBench page) is this page's failure, not the
 /// run's: it comes back as an error naming the page.
-fn render_page(pdf: &Pdf, number: usize) -> Result<Rendered, String> {
-    unpanicked(number, || render_unguarded(pdf, number))
+fn render_page(pdf: &Pdf, number: usize, draw: Draw) -> Result<Rendered, String> {
+    unpanicked(number, || render_unguarded(pdf, number, draw))
 }
 
 /// `f`'s result, or an error naming page `number` where `f` panicked.
@@ -99,7 +117,7 @@ fn unpanicked<T>(number: usize, f: impl FnOnce() -> Result<T, String>) -> Result
         .unwrap_or_else(|_| Err(format!("page {number}: the renderer failed on this page")))
 }
 
-fn render_unguarded(pdf: &Pdf, number: usize) -> Result<Rendered, String> {
+fn render_unguarded(pdf: &Pdf, number: usize, draw: Draw) -> Result<Rendered, String> {
     let pages = pdf.pages();
     let page = number
         .checked_sub(1)
@@ -115,12 +133,19 @@ fn render_unguarded(pdf: &Pdf, number: usize) -> Result<Rendered, String> {
         height: Some(height),
         bg_color: WHITE,
     };
-    let pixmap = render(
-        page,
-        &RenderCache::new(),
-        &InterpreterSettings::default(),
-        &settings,
-    );
+    let (cache, interpreter) = (RenderCache::new(), InterpreterSettings::default());
+    let pixmap = match draw {
+        Draw::Everything => render(page, &cache, &interpreter, &settings),
+        Draw::WithoutImages => match render_without_images(page, &cache, &interpreter, &settings) {
+            (pixmap, 0) => pixmap,
+            (_, n) => {
+                return Err(format!(
+                    "page {number}: its Type3 glyphs draw {n} image(s), which a render without \
+                     images leaves out, so text on the page would be missing"
+                ))
+            }
+        },
+    };
     let (pw, ph) = (u32::from(pixmap.width()), u32::from(pixmap.height()));
     // On an opaque background premultiplied RGBA is straight RGBA: alpha is dropped.
     let rgb = pixmap
@@ -150,7 +175,7 @@ fn render_unguarded(pdf: &Pdf, number: usize) -> Result<Rendered, String> {
 }
 
 const USAGE: &str = "usage: ethos-parser-assist identity | ask SERVER FILE PAGES [MODEL] <PDF \
-                     | check SERVER [MODEL] | render PDF PAGE OUT.png";
+                     | check SERVER [MODEL] | render [--without-images] PDF PAGE OUT.png";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
@@ -174,17 +199,13 @@ fn main() -> ExitCode {
         ["check", server, model @ ..] if model.len() <= 1 => {
             return ExitCode::from(check::check(server, model.first().copied()));
         }
-        ["render", pdf, page, out] => match page.parse::<usize>() {
-            Ok(number) => std::fs::read(pdf)
-                .map_err(|e| format!("{pdf}: {e}"))
-                .and_then(|data| Pdf::new(data).map_err(|e| format!("not read as a PDF: {e:?}")))
-                .and_then(|doc| render_page(&doc, number))
-                .and_then(|page| {
-                    std::fs::write(out, &page.png).map_err(|e| format!("{out}: {e}"))?;
-                    println!("{} {} {}", page.dpi, page.width, page.height);
-                    Ok(())
-                }),
-            Err(_) => Err(format!("PAGE is a page number from 1, not `{page}`")),
+        ["render", rest @ ..] => match rest {
+            [pdf, page, out] => render_to(pdf, page, out, Draw::Everything),
+            ["--without-images", pdf, page, out] => render_to(pdf, page, out, Draw::WithoutImages),
+            _ => {
+                eprintln!("{USAGE}");
+                return ExitCode::from(2);
+            }
         },
         _ => {
             eprintln!("{USAGE}");
@@ -197,6 +218,22 @@ fn main() -> ExitCode {
             eprintln!("ethos-parser-assist: {e}");
             ExitCode::from(1)
         }
+    }
+}
+
+/// `render`: page `page` of `pdf`, drawn as `draw` says, written to `out`.
+fn render_to(pdf: &str, page: &str, out: &str, draw: Draw) -> Result<(), String> {
+    match page.parse::<usize>() {
+        Ok(number) => std::fs::read(pdf)
+            .map_err(|e| format!("{pdf}: {e}"))
+            .and_then(|data| Pdf::new(data).map_err(|e| format!("not read as a PDF: {e:?}")))
+            .and_then(|doc| render_page(&doc, number, draw))
+            .and_then(|page| {
+                std::fs::write(out, &page.png).map_err(|e| format!("{out}: {e}"))?;
+                println!("{} {} {}", page.dpi, page.width, page.height);
+                Ok(())
+            }),
+        Err(_) => Err(format!("PAGE is a page number from 1, not `{page}`")),
     }
 }
 
@@ -268,13 +305,14 @@ mod tests {
         assert_eq!(locked, listed);
     }
 
-    /// **A page renders the same bytes on every CPU, or this names each page that does not.**
-    /// vello_cpu picks its SIMD path at run time (NEON, AVX2, SSE4.2 or none), so pixels could
-    /// differ between machines, and a page read from its pixels must read the same everywhere
-    /// (decision #199 measures this before that lane is built). `tests/data/renders.txt` holds
-    /// each page's PNG digest as rendered on Apple silicon: page 1 of every PDF under `fixtures/`,
-    /// and pages 1 to 5 of the gate documents. CI's `assist-platforms` runs this on Linux x86-64
-    /// and arm64, Windows x86-64 and macOS on both. `ETHOS_ASSIST_BLESS=1` writes the file again.
+    /// **A page rendered without images has the same bytes on every CPU, or this names each page
+    /// that does not.** vello_cpu, hayro's image decoders and its resampler pick SIMD paths at run
+    /// time, and a page read from its pixels must read the same everywhere (decision #199). With
+    /// images drawn, three fixture pages moved on x86-64 (PR #81); without them, none did.
+    /// `tests/data/renders.txt` holds each page's PNG digest as rendered on Apple silicon: page 1
+    /// of every PDF under `fixtures/`, and pages 1 to 5 of the gate documents. CI's
+    /// `assist-platforms` runs this on Linux x86-64 and arm64, Windows x86-64 and macOS on both.
+    /// `ETHOS_ASSIST_BLESS=1` writes the file again.
     #[test]
     fn pages_render_the_same_bytes_on_every_cpu() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -282,7 +320,7 @@ mod tests {
             let got = std::fs::read(root.join(file))
                 .map_err(|e| e.to_string())
                 .and_then(|d| Pdf::new(d).map_err(|e| format!("{e:?}")))
-                .and_then(|pdf| render_page(&pdf, page));
+                .and_then(|pdf| render_page(&pdf, page, Draw::WithoutImages));
             match got {
                 Ok(r) => format!(
                     "{} {page} {} {}x{} {file}",
@@ -340,6 +378,84 @@ mod tests {
             moved.len(),
             moved.join("\n")
         );
+    }
+
+    /// A one-page PDF that shows `aaa` in a Type3 font whose glyph `a` is drawn by `glyph`, with
+    /// `/Im1`, a 2 x 2 image mask, among the font's resources.
+    fn type3_pdf(glyph: &str) -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] \
+             /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>"
+                .into(),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1 1] /FontMatrix [1 0 0 1 0 0] \
+             /CharProcs << /a 6 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> \
+             /FirstChar 97 /LastChar 97 /Widths [1.2] /Resources << /XObject << /Im1 7 0 R >> >> >>"
+                .into(),
+            stream("BT /F1 40 Tf 20 30 Td (aaa) Tj ET"),
+            stream(glyph),
+            "<< /Type /XObject /Subtype /Image /Width 2 /Height 2 /ImageMask true \
+             /BitsPerComponent 1 /Filter /ASCIIHexDecode /Length 5 >>\nstream\n0000>\nendstream"
+                .into(),
+        ];
+        let mut pdf = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, body) in objects.iter().enumerate() {
+            offsets.push(pdf.len());
+            pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+        }
+        let xref = pdf.len();
+        pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+        for o in offsets {
+            pdf.extend(format!("{o:010} 00000 n \n").bytes());
+        }
+        let trailer = format!("<< /Size {} /Root 1 0 R >>", objects.len() + 1);
+        pdf.extend(format!("trailer\n{trailer}\nstartxref\n{xref}\n%%EOF\n").bytes());
+        pdf
+    }
+
+    fn stream(content: &str) -> String {
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+    }
+
+    /// Whether any pixel of the PNG is not white.
+    fn inked(png: &[u8]) -> bool {
+        let img = image::load_from_memory(png).unwrap().to_rgb8();
+        img.pixels().any(|p| p.0 != [255, 255, 255])
+    }
+
+    /// **A Type3 glyph drawn as an image is text a render without images would leave out, so the
+    /// page is refused**, whether the glyph draws an inline image or an image XObject. A Type3
+    /// glyph drawn as a path is drawn, and the full render draws both.
+    #[test]
+    fn a_type3_glyph_drawn_as_an_image_refuses_a_render_without_images() {
+        let inline = "1.2 0 0 0 1 1 d1 q 1 0 0 1 0 0 cm BI /W 2 /H 2 /IM true /BPC 1 /F /AHx ID \
+                      0000> EI Q";
+        let xobject = "1.2 0 0 0 1 1 d1 q 1 0 0 1 0 0 cm /Im1 Do Q";
+        for glyph in [inline, xobject] {
+            let pdf = Pdf::new(type3_pdf(glyph)).unwrap();
+            let refused = render_page(&pdf, 1, Draw::WithoutImages).err();
+            assert_eq!(
+                refused.as_deref(),
+                Some(
+                    "page 1: its Type3 glyphs draw 3 image(s), which a render without images \
+                     leaves out, so text on the page would be missing"
+                ),
+                "{glyph}"
+            );
+            let full = render_page(&pdf, 1, Draw::Everything).unwrap();
+            assert!(
+                inked(&full.png),
+                "{glyph}: the full render draws the glyphs"
+            );
+        }
+        let path = Pdf::new(type3_pdf("1.2 0 0 0 1 1 d1 0 0 1 1 re f")).unwrap();
+        let drawn = render_page(&path, 1, Draw::WithoutImages).unwrap();
+        assert!(inked(&drawn.png), "a glyph drawn as a path is drawn");
     }
 
     /// Ghostscript's sizes for decision #123's pages, which hayro's floor would make 1 px short.

@@ -31,7 +31,7 @@ use hayro::hayro_syntax::Pdf;
 use crate::digest::{base64, sha256};
 use crate::json::{quote, Json};
 use crate::transport::{self, Failure};
-use crate::{render_page, RENDERER, REQUEST};
+use crate::{render_page, Draw, RENDERER, REQUEST};
 
 /// The replies file's shape version, its `ethos_assist_answers`.
 const ANSWERS_VERSION: i64 = 1;
@@ -508,7 +508,7 @@ pub fn ask(server: &str, file: &Path, pages: &str, model: Option<&str>) -> Resul
             eprintln!("page {n}: answered before; kept");
             continue;
         }
-        let page = match render_page(&pdf, n as usize) {
+        let page = match render_page(&pdf, n as usize, Draw::Everything) {
             Ok(page) => page,
             Err(e) => {
                 // A page the renderer cannot draw has no image to record or send; the run goes on.
