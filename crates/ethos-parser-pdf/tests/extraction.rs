@@ -5751,6 +5751,50 @@ fn a_stream_of_only_comments_draws_nothing_and_the_page_is_read() {
     );
 }
 
+/// **A comment followed by more white space than its line end is white space, and the page is
+/// read** (ParseBench-2 `case-0184`). `lopdf` 0.44.0 reads one line end after a comment and then
+/// requires a token, so a second line end — the stream's own before the `\n` that joins it to the
+/// next, or two inside one stream — or an indented line stopped its decoder, and the page was
+/// refused. A `%` inside a string is not a comment and stays in the text.
+#[test]
+fn a_comment_followed_by_more_white_space_reads_as_white_space() {
+    let stream = |data: &[u8]| {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let page = |contents: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F1 5 0 \
+             R >> >> /Contents {contents} >>"
+        )
+        .into_bytes()
+    };
+    let bytes = pdf_from_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page("[6 0 R 7 0 R]"),
+        page("8 0 R"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        stream(b"q %wrap\n"),
+        stream(b"BT /F1 12 Tf 10 100 Td (Joined) Tj ET\nQ"),
+        stream(b"q %wrap\n\nBT /F1 12 Tf 10 100 Td (50% off) Tj ET %indent\n   Q %end\n\n"),
+    ]);
+    let a = extracted(&bytes).expect("each comment is white space, and both pages are read");
+    let texts = |page: u32| {
+        runs(&a)
+            .iter()
+            .filter(|r| r.locator.page == page)
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(1), ["Joined"]);
+    assert_eq!(texts(2), ["50% off"]);
+}
+
 /// **A run's font declares bold and italic in its own dictionary** (decision #38): a bold style
 /// word in `/BaseFont`, a `/FontWeight` of 600 or more, the ForceBold flag, an italic style word.
 /// A plain face, and a weight of 500, declare neither.

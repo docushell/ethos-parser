@@ -4667,7 +4667,23 @@ pub(crate) fn content_operations(
         },
         other => other,
     };
-    let Some(tokens) = crate::tagging::tokenise_within(&content, limit).map_err(on_page)? else {
+    let tokens = match crate::tagging::tokenise_within(&content, limit) {
+        // A comment followed by a second line end, or by an indented line, stops `lopdf`'s
+        // decoder; read as the white space it is, the page is tokenised again. Only a page that
+        // failed pays for the two more walks.
+        Err(e) => {
+            let stranded = crate::tagging::stranded_comments(&content);
+            if stranded.is_empty() {
+                return Err(on_page(e));
+            }
+            for span in stranded {
+                content[span].fill(b' ');
+            }
+            crate::tagging::tokenise_within(&content, limit).map_err(on_page)?
+        }
+        Ok(tokens) => tokens,
+    };
+    let Some(tokens) = tokens else {
         return Ok(None);
     };
     crate::tagging::read_as_rendered(&content, &tokens, &ends).map_err(|detail| {
