@@ -85,8 +85,8 @@ and the metric is measuring its own denominator.
 untouched — and `elements_rule` does not move. `body_line_continues` is untouched, so a bold line
 still keeps its own block and decision #186's regression case still passes. A mark still cannot join
 two *different* lines. `inferred_heading` is set in exactly one production place in the workspace, in
-the PDF crate, so the legacy `.doc` occurrences of the same visible symptom are out of this change's
-reach and stay open. `markdown-blocks-v18` and `html-blocks-v18` move together, because both
+the PDF crate, so the clause this decision removes could only ever have fired on a PDF whose own
+structure the engine had to infer. `markdown-blocks-v18` and `html-blocks-v18` move together, because both
 projections call one `script_continues`.
 
 ### The Node SDK's stdout ceiling is Node's own string limit (decision #188)
