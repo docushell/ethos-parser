@@ -1,0 +1,122 @@
+# Reading a page from its pixels: accuracy where the text is known
+
+**Measured 2026-12-04** (decision #198) with a release build of `5000c4cb` (`ethos-parser
+0.67.0-dev.1`), the recognizer `ethos-parser-ocr` 0.1.0 (`ppocrv5-mobile-v2`) and
+`ethos-parser-assist` 0.1.0 (`hayro 0.7.1; pages-400dpi-5mp-v1`), on an Apple M4 Pro.
+
+## Why
+
+A PDF can draw text in a font that states no way back to its characters. The engine leaves those
+runs out rather than guess, counts them under `broken-font-encoding` and names each page on stderr.
+`--ocr` does not read such a page, because it has drawn text (`docs/07-VERIFY-BOUNDARY.md` §7).
+Two shipped commands read it from its pixels instead, and the stderr line names them:
+
+```bash
+ethos-parser-assist render FILE.pdf PAGE page.png
+ethos-parser markdown --source page.png --ocr
+```
+
+A broken-font page has no known text to score that reading against. So this measures the same two
+commands on pages whose text **is** known: born-digital pages whose own text layer the record does
+not doubt.
+
+## Method
+
+[`run.py`](run.py) takes page 1 of each file in a fixed shuffle and keeps the first N whose record
+names no code that doubts the text layer (`broken-font-encoding`, `unmapped-codes-read-from-font`,
+hidden, off-page, tiny and background-coloured text, and the rest listed in the script). That text
+layer, `markdown --unstyled --source PDF`, is the truth. pdfium's text of the same page checks it;
+opendataloader-bench's human ground truth checks both.
+
+| Set | Pages | What |
+| --- | --- | --- |
+| `ft` | 60 | ParseBench-2 `financial_tables` (47 of the first 107 files were left out: their text layer is doubted, 25 of them for `broken-font-encoding`) |
+| `dt` | 40 | ParseBench-2 `dense_tables` |
+| `t1` | 40 | ParseBench `table` |
+| `odl` | 60 | opendataloader-bench, with its human ground truth |
+| `fin` | 10 | every page of the seven made-up financial PDFs ([`../financial-en/`](../financial-en/README.md)) |
+
+[`score.py`](score.py) scores words with the bag-of-words scorer behind `docs/35-OCR-SCOPE.md`
+§3's word F1, and numbers **with their signs**: digits alone (L1), with separators (L2), and with a
+minus, brackets or `%` (L3). Currency signs are counted per page.
+
+## Results
+
+| Set | Words F1 | Numbers written | Not on the page as written (per 1,000) | Numbers found (recall) |
+| --- | --- | --- | --- | --- |
+| `fin` | .9873 | 798 | 13.8 | .9912 |
+| `ft` | .9813 | 7,056 | 14.7 | .9786 |
+| `t1` | .8185 | 6,815 | 58.4; **3.1** without one page turned upside down | .6222 |
+| `dt` | .7927 | 18,253 | 26.2 | .7256 |
+| `odl` | .9641 | 1,668 | 194.2, mostly text the text layer lacks (below) | .8895 |
+
+**"Not on the page as written" is an upper bound.** A random sample of each set's misses was read
+by eye, the recognized line beside the text layer's:
+
+| Set | Sampled | Real misreads | The text layer's side, or the scorer's | Unclear |
+| --- | --- | --- | --- | --- |
+| `ft` | 25 | 7 | 14 | 4 |
+| `dt` | 20 | 11 | 1 | 8 |
+| `t1` (without the turned page) | 15 | 6 | 8 | 1 |
+| `fin` | 12 | 12 | 0 | 0 |
+
+So about **4 to 7 numbers in 1,000** are misread on financial tables, 1 to 2 on ordinary tables
+(leaving out the turned page below), 14 on the made-up invoices, and 14 to 25 on dense tables.
+"The text layer's side" is a number the PDF's own text layer spaces or orders differently (`46 9`
+for `469`, `10 253` for `10253`, a minus sign set apart from its number), or text it lacks because
+it is drawn as paths (chart axes, drawing dimensions), which the recognizer reads correctly.
+
+**What the real misreads are**:
+
+- **The rupee sign is never read.** On the made-up documents all 19 `₹` were lost. Four amounts
+  gained a leading 7, so `₹4,93,098.50` became `74,93,098.50`, and one a 7 standing apart
+  (`7 5,81,856.23`); others became `†`, `√` or `F`.
+  `₹` is in the recognizer's alphabet, so this is the model's reading, not a missing character.
+- Zero read as the letter O, or the reverse: `O.8`, `2o17`, `1oo%`, `AC5O0V`, `Sch0ol`.
+- A digit added or lost: `20024` for `2024`, `AED 00` for `AED’000`.
+- A footnote marker joined to its number: `2018⁴` became `20184`, `$16.8m⁸` became `$16.8m³`.
+- On one small-print page, thousands commas read as full stops, 55 times: `2,487,431.98` became
+  `2.487.431.98`.
+- A minus sign lost in small print: 20 of 1,170 on dense tables; 1 of 775 on financial tables.
+
+**Text missed, not misread.** Eight table pages of small print, holding 1,567 to 4,507 words each,
+lost 37 to 69% of them (recall .31 to .63); on five of the eight, what was written was almost all
+right (precision .96 to 1.0). The page rule caps a page at 5 megapixels: about 231 dpi for a Letter
+page, and 53 to 85 dpi for the three oversized pages here.
+
+**Junk where nothing can be read.** One page of microscopic print gave invented words (`Rand is ie
+kadkntk`) instead of nothing. One upright, sparse table page was turned a half by the orientation
+model, which then read every line upside down (`E00-EE` for `BC-03E`): 378 of the 431 numbers it
+wrote match nothing on the page. It was 1 of 210 pages. A rendered page is always upright, so a
+lane that renders the page itself could skip that model.
+
+**Headings.** The recognized Markdown makes a heading of a bare number 172 times, against 89 in
+the text layer (63 against 20 on financial tables).
+
+**Against the human ground truth** (opendataloader-bench, 60 pages): the recognized text scores
+words F1 .976 and numbers .927; the engine's own text layer scores .975 and .876. The recognizer
+reads text the text layer lacks (chart labels, figure text) and joins numbers the text layer
+splits.
+
+**The truth checks out.** pdfium's numbers agree with the text layer at .998 precision and .995
+recall overall (.959 and .919 on opendataloader-bench, where figures and formulas differ).
+
+**Cost.** Rendering takes 0.03 to 0.11 s a page, a set's mean. Reading takes 4 to 14 s a page
+here, three pages at once on four threads each, while other work ran; `docs/35-OCR-SCOPE.md` §3
+has the recognizer's cost alone.
+
+**The same bytes twice.** A second run of the script gave identical PNG, text-layer and recognized
+Markdown files for all 210 pages.
+
+## Reproduce
+
+```bash
+python3 docs/measurements/financial-en/make_financial.py
+ETHOS_PARSER_OCR=$PWD/ocr/target/release/ethos-parser-ocr \
+PDFIUM_PYTHON=<a python with pypdfium2> \
+    python3 docs/measurements/rendered-ocr/run.py target/rendered-ocr
+python3 docs/measurements/rendered-ocr/score.py target/rendered-ocr
+```
+
+The audit is by eye. Per-page scores, every unmatched number and every sign difference are in
+`score.json`.

@@ -1063,25 +1063,33 @@ fn lost_pages(losses: &[ethos_parser_core::SourceLoss]) -> String {
 /// Name on stderr what the reader left out of a page and counted: one line per code, the
 /// document's count and each page with what it lost, and kept where that is counted. The
 /// projections carry the same counts as `source_losses`; stdout stays the artifact. A scanned page
-/// is [`hint_ocr`]'s, which names the reason and the flag.
+/// is [`hint_ocr`]'s, which names the reason and the flag. A page that lost text to its fonts
+/// names the two commands that read it from its pixels, since `--ocr` reads only a page with no
+/// drawn text.
 fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
     use ethos_parser_core::codes::FORM_XOBJECTS_NOT_DESCENDED;
     use ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
     let losses = repr.payload().assurance.source_losses();
-    for (code, what) in [
+    for (code, what, then) in [
         (
             BROKEN_FONT_ENCODING,
             "text run(s) could not be decoded and are left out, so the text is incomplete",
+            // Decision #198: the two shipped commands that read such a page from its pixels.
+            "; a page can be read from its pixels instead, as recognized text: \
+             `ethos-parser-assist render PDF PAGE page.png`, then \
+             `ethos-parser markdown --source page.png --ocr`",
         ),
         // Decision #193.
         (
             FORM_XOBJECTS_NOT_DESCENDED,
             "form XObject(s) were not entered, so any text they draw is left out",
+            "",
         ),
         // Decision #197. Why is in the record's limitation.
         (
             ethos_parser_core::codes::PAGE_NOT_READ,
             "page(s) could not be read and are left out, so the text is incomplete",
+            "",
         ),
     ] {
         let lost: Vec<_> = losses.iter().filter(|l| l.code == code).cloned().collect();
@@ -1091,7 +1099,7 @@ fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
         let count: u64 = lost.iter().map(|l| u64::from(l.lost)).sum();
         let _ = writeln!(
             std::io::stderr(),
-            "engine: {count} {what}: {} [{code}]",
+            "engine: {count} {what}: {}{then} [{code}]",
             lost_pages(&lost)
         );
     }

@@ -2667,7 +2667,8 @@ fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
 
 /// **Text the reader could not decode is named on stderr, once, by every command that reads or
 /// projects it.** The record counts the runs under `broken-font-encoding`, and a document that
-/// lost none gets no line.
+/// lost none gets no line. The line names the two commands that read such a page from its pixels
+/// (decision #198).
 #[test]
 fn text_that_could_not_be_decoded_is_named_on_stderr() {
     let dir = scratch("undecoded");
@@ -2697,6 +2698,10 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
         assert!(
             stderr.contains("1 text run(s)")
                 && stderr.contains("page 1 (1 lost, 1 kept)")
+                && stderr.contains(
+                    "`ethos-parser-assist render PDF PAGE page.png`, then \
+                     `ethos-parser markdown --source page.png --ocr`"
+                )
                 && stderr.contains("[broken-font-encoding]"),
             "{what}: {stderr}"
         );
@@ -2862,7 +2867,7 @@ fn the_undecoded_line_names_ten_pages_and_counts_the_rest() {
         stderr.contains("12 text run(s)")
             && stderr.contains("page 2 (1 lost, 1 kept)")
             && stderr.contains("page 10 (")
-            && stderr.contains(", 2 more page(s) [")
+            && stderr.contains(", 2 more page(s); a page can be read from its pixels")
             && !stderr.contains("page 11 ("),
         "{stderr}"
     );
