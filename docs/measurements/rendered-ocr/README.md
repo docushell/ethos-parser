@@ -9,15 +9,17 @@
 A PDF can draw text in a font that states no way back to its characters. The engine leaves those
 runs out rather than guess, counts them under `broken-font-encoding` and names each page on stderr.
 `--ocr` does not read such a page, because it has drawn text (`docs/07-VERIFY-BOUNDARY.md` §7).
-Two shipped commands read it from its pixels instead, and the stderr line names them:
+Two shipped commands read it from its pixels instead (decision #198):
 
 ```bash
 ethos-parser-assist render FILE.pdf PAGE page.png
 ethos-parser markdown --source page.png --ocr
 ```
 
-A broken-font page has no known text to score that reading against. So this measures the same two
-commands on pages whose text **is** known: born-digital pages whose own text layer the record does
+Since decision #199, `--ocr-undecoded` reads it in one command, and the stderr line names the
+flag; the two commands remain for a page the flag cannot read. A broken-font page has no known
+text to score that reading against. So this measures the same two commands on pages whose text
+**is** known: born-digital pages whose own text layer the record does
 not doubt.
 
 ## Method

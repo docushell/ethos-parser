@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use ethos_parser_core::{Sha256Hex, ASSIST_RENDERER, ASSIST_REQUEST_V1};
+use ethos_parser_core::{Sha256Hex, ASSIST_RENDERER, ASSIST_REQUEST_V1, RENDERED_PAGE_RENDERER};
 use serde_json::{json, Value};
 
 fn repo_root() -> PathBuf {
@@ -686,15 +686,19 @@ fn the_projections_show_what_the_guard_keeps() {
 
 /// **The record names the renderer and request the assist binary uses** (decisions #143-#145):
 /// the replies file is refused unless its `renderer` and `request` equal these two constants, so
-/// they must be the strings `ethos-parser-assist` writes. That binary lives in its own workspace
-/// (`assist/`), so this reads its source rather than linking it.
+/// they must be the strings `ethos-parser-assist` writes. So must the image-free renderer
+/// `--ocr-undecoded` refuses any other than (decision #199). That binary lives in its own
+/// workspace (`assist/`), so this reads its source rather than linking it.
 #[test]
 fn the_record_names_what_the_assist_binary_writes() {
     let main = std::fs::read_to_string(repo_root().join("assist/src/main.rs"))
         .expect("assist/src/main.rs is in the repository");
+    // A declaration may wrap, as rustfmt wraps a long one.
+    let main = main.split_whitespace().collect::<Vec<_>>().join(" ");
     for (name, value) in [
         ("RENDERER", ASSIST_RENDERER),
         ("REQUEST", ASSIST_REQUEST_V1),
+        ("RENDERER_WITHOUT_IMAGES", RENDERED_PAGE_RENDERER),
     ] {
         let line = format!("pub const {name}: &str = \"{value}\";");
         assert!(

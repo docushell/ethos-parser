@@ -3207,7 +3207,8 @@ pub struct RenderedPin {
 pub const RENDERED_PAGES_RULE_V1: &str = "rendered-pages-v1";
 
 /// The renderer `--ocr-undecoded` reads pages from: `ethos-parser-assist`'s
-/// `renderer_without_images`, as `assist/src/main.rs` states it; a test holds the two together.
+/// `renderer_without_images`, as `assist/src/main.rs` states it;
+/// `assist_cli`'s `the_record_names_what_the_assist_binary_writes` holds the two together.
 pub const RENDERED_PAGE_RENDERER: &str =
     "ethos-parser-assist 0.1.0; hayro 0.7.1 without images; pages-400dpi-5mp-v1";
 

@@ -4077,8 +4077,6 @@ mod tests {
         DocumentRepresentation::seal(p, geometry)
     }
 
-    /// Contract §6's placement rule is the seal's (`docs/35-OCR-SCOPE.md` §6): a recognized run
-    /// seals on a page of its own, and beside extracted text only where its box shares no area
     /// Decision #199: on a page `broken-font-page-recognized` names, the recognized runs stand in
     /// place of the extracted ones and may lie over them; the same overlap on a page it does not
     /// name is refused, and a name on a page holding no recognized run is refused too.
@@ -4142,6 +4140,8 @@ mod tests {
         assert!(e.to_string().contains("holds no recognized run"), "{e}");
     }
 
+    /// Contract §6's placement rule is the seal's (`docs/35-OCR-SCOPE.md` §6): a recognized run
+    /// seals on a page of its own, and beside extracted text only where its box shares no area
     /// with a drawn run's (decision #161); it is refused on drawn text, where a box is absent,
     /// under a drawn run's address, or as anything but a text run.
     #[test]

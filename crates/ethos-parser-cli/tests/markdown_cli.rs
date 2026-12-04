@@ -2681,8 +2681,9 @@ fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
 
 /// **Text the reader could not decode is named on stderr, once, by every command that reads or
 /// projects it.** The record counts the runs under `broken-font-encoding`, and a document that
-/// lost none gets no line. The line names the flag that reads such a page from its pixels
-/// (decision #199).
+/// lost none gets no line. The line names how to read such a page from its pixels (decision #199):
+/// the flag on a command that reads the source, the source read again with it on one that takes
+/// a record or none.
 #[test]
 fn text_that_could_not_be_decoded_is_named_on_stderr() {
     let dir = scratch("undecoded");
@@ -2695,15 +2696,17 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
     let one_step = engine(&["markdown", "--source", lossy]);
     let two_step = engine(&["markdown", record]);
     assert_eq!(one_step.stdout, two_step.stdout, "stdout is the artifact");
-    for (what, out) in [
-        ("extract", extracted),
-        ("markdown --source", one_step),
-        ("markdown", two_step),
-        ("html", engine(&["html", record])),
-        ("elements", engine(&["elements", record])),
+    let again = "with `extract --ocr-undecoded` or `markdown --source FILE --ocr-undecoded` [";
+    for (what, out, ask) in [
+        ("extract", extracted, "with `--ocr-undecoded` ["),
+        ("markdown --source", one_step, "with `--ocr-undecoded` ["),
+        ("markdown", two_step, again),
+        ("html", engine(&["html", record]), again),
+        ("elements", engine(&["elements", record]), again),
         (
             "elements --source",
             engine(&["elements", "--source", lossy]),
+            again,
         ),
     ] {
         assert_eq!(out.status.code(), Some(0), "{what}");
@@ -2712,7 +2715,8 @@ fn text_that_could_not_be_decoded_is_named_on_stderr() {
         assert!(
             stderr.contains("1 text run(s)")
                 && stderr.contains("page 1 (1 lost, 1 kept)")
-                && stderr.contains("as recognized text, with `--ocr-undecoded`")
+                && stderr.contains("as recognized text, ")
+                && stderr.contains(ask)
                 && stderr.contains("[broken-font-encoding]"),
             "{what}: {stderr}"
         );
@@ -3411,6 +3415,16 @@ fn a_page_ocr_undecoded_cannot_read_keeps_its_runs_and_says_why() {
                 "1 page(s) whose fonts left text undecoded were not read from their drawing, and \
                  keep their extracted text: {reason} (1) [broken-font-page-not-recognized]"
             )) && stderr.contains("[broken-font-encoding]"),
+            "{reason}: {stderr}"
+        );
+        // The flag has run and not read the page, so the line names the two commands, which
+        // draw the page's images, and not the flag again.
+        assert!(
+            stderr.contains(
+                "with its images drawn, as recognized text: \
+                 `ethos-parser-assist render PDF PAGE page.png`, then \
+                 `ethos-parser markdown --source page.png --ocr` [broken-font-encoding]"
+            ) && !stderr.contains("with `--ocr-undecoded`"),
             "{reason}: {stderr}"
         );
         let md: Value = serde_json::from_slice(&out.stdout).expect("an artifact");

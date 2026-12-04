@@ -318,8 +318,17 @@ Chinese, Arabic or Cyrillic, is not read correctly. On x86-64 it needs AVX2 and 
 [`docs/35-OCR-SCOPE.md`](docs/35-OCR-SCOPE.md).
 
 **A page whose fonts cannot be decoded** has drawn text, so `--ocr` does not read it. The engine
-leaves those runs out, counts them under `broken-font-encoding`, and names each page on stderr with
-the two commands that read the page from its pixels:
+leaves those runs out, counts them under `broken-font-encoding`, and names each page on stderr.
+`--ocr-undecoded` reads each such page whole from its drawing: `ethos-parser-assist`, beside
+`ethos-parser`, draws it without its images, and its recognized text stands in place of its
+extracted runs, which stay in the record:
+
+```bash
+ethos-parser markdown --source FILE.pdf --ocr-undecoded
+```
+
+A page it cannot read, such as one whose Type3 glyphs draw images, is named with the reason, and
+two commands still read it from its pixels with its images drawn:
 
 ```bash
 ethos-parser-assist render FILE.pdf PAGE page.png

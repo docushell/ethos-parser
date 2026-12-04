@@ -1052,7 +1052,7 @@ fn run_extract(args: ExtractArgs) -> ExitCode {
         None => repr,
     };
     emit_representation(repr.inspect(|r| {
-        hint_lost(r);
+        hint_lost(r, UNDECODED_ON_SOURCE);
         hint_undecoded(r);
         hint_ocr(r, OCR_ON_SOURCE);
     }))
@@ -1082,10 +1082,13 @@ fn lost_pages(losses: &[ethos_parser_core::SourceLoss]) -> String {
 /// document's count and each page with what it lost, and kept where that is counted. The
 /// projections carry the same counts as `source_losses`; stdout stays the artifact. A scanned page
 /// is [`hint_ocr`]'s, which names the reason and the flag. A page that lost text to its fonts
-/// names the flag that reads it from its pixels, since `--ocr` reads only a page with no drawn
-/// text; a page read so is [`hint_undecoded`]'s.
-fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
-    use ethos_parser_core::codes::{BROKEN_FONT_PAGE_RECOGNIZED, FORM_XOBJECTS_NOT_DESCENDED};
+/// names how to read it from its pixels, since `--ocr` reads only a page with no drawn text: `ask`
+/// for the flag on this command, or, once the flag has run and not read the page, the two
+/// commands of decision #198, which draw its images too. A page read so is [`hint_undecoded`]'s.
+fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation, ask: &str) {
+    use ethos_parser_core::codes::{
+        BROKEN_FONT_PAGE_NOT_RECOGNIZED, BROKEN_FONT_PAGE_RECOGNIZED, FORM_XOBJECTS_NOT_DESCENDED,
+    };
     use ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
     let limitations = &repr.payload().assurance.limitations;
     let read_instead = |page: u32| {
@@ -1094,14 +1097,27 @@ fn hint_lost(repr: &ethos_parser_core::DocumentRepresentation) {
                 && l.scope == ethos_parser_core::LimitationScope::Page(page)
         })
     };
+    // Under `--ocr-undecoded` every such page is named read or not read, so a page still lost is
+    // one the flag could not read.
+    let undecoded_ran = limitations.iter().any(|l| {
+        l.code == BROKEN_FONT_PAGE_RECOGNIZED || l.code == BROKEN_FONT_PAGE_NOT_RECOGNIZED
+    });
+    let read_undecoded = if undecoded_ran {
+        // Decision #198: the two shipped commands, the render drawing the page's images.
+        "; such a page can be read from its pixels with its images drawn, as recognized text: \
+         `ethos-parser-assist render PDF PAGE page.png`, then \
+         `ethos-parser markdown --source page.png --ocr`"
+            .to_string()
+    } else {
+        // Decision #199.
+        format!("; a page can be read from its pixels instead, as recognized text, with {ask}")
+    };
     let losses = repr.payload().assurance.source_losses();
     for (code, what, then) in [
         (
             BROKEN_FONT_ENCODING,
             "text run(s) could not be decoded and are left out, so the text is incomplete",
-            // Decision #199: the flag that reads such a page from its pixels.
-            "; a page can be read from its pixels instead, as recognized text, with \
-             `--ocr-undecoded`",
+            read_undecoded.as_str(),
         ),
         // Decision #193.
         (
@@ -1187,6 +1203,11 @@ fn hint_undecoded(repr: &ethos_parser_core::DocumentRepresentation) {
 const OCR_ON_SOURCE: &str = "--ocr";
 /// How it asks on a record, which `--ocr` cannot read: the source read again.
 const OCR_ON_RECORD: &str = "`extract --ocr` or `markdown --source FILE --ocr`";
+/// How [`hint_lost`] asks for a page read from its drawing on the command that read the source.
+const UNDECODED_ON_SOURCE: &str = "`--ocr-undecoded`";
+/// How it asks on a record, or on `elements`, which take no such flag: the source read again.
+const UNDECODED_ON_RECORD: &str =
+    "`extract --ocr-undecoded` or `markdown --source FILE --ocr-undecoded`";
 
 /// Name on stderr the scanned pages a read left unread (decision #132): one line, the count, each
 /// reason, and `ask` for the pages the recognizer was not asked to read. The record counts each
@@ -1600,7 +1621,14 @@ fn run_markdown(args: MarkdownArgs) -> ExitCode {
         Ok(r) => r,
         Err(e) => return fail(&e),
     };
-    hint_lost(&repr);
+    hint_lost(
+        &repr,
+        if args.source.is_some() {
+            UNDECODED_ON_SOURCE
+        } else {
+            UNDECODED_ON_RECORD
+        },
+    );
     hint_undecoded(&repr);
     hint_ocr(
         &repr,
@@ -1655,7 +1683,7 @@ fn run_elements(args: ElementsArgs) -> ExitCode {
             Ok(r) => r,
             Err(e) => return fail(&e),
         };
-    hint_lost(&repr);
+    hint_lost(&repr, UNDECODED_ON_RECORD);
     hint_undecoded(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
     let artifact = match ethos_parser_core::to_elements(&repr, &Profile::default().parser_version) {
@@ -1760,7 +1788,7 @@ fn run_html(args: HtmlArgs) -> ExitCode {
     if let Err(e) = repr.verify_fingerprint() {
         return fail(&e);
     }
-    hint_lost(&repr);
+    hint_lost(&repr, UNDECODED_ON_RECORD);
     hint_undecoded(&repr);
     hint_ocr(&repr, OCR_ON_RECORD);
 
