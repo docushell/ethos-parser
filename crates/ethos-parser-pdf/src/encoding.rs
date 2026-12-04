@@ -36,8 +36,10 @@
 //! under `/Identity-H` with no `/ToUnicode` whose `/CIDSystemInfo` names one of Adobe's
 //! collections.
 //!
-//! **Not vendored:** the Adobe predefined CJK CMaps (`UniJIS-UCS2-H` and its ~167 siblings). They
-//! are not decoded approximately — `docs/01-CONTRACT.md` §8, because approximate text is worse
+//! **Not vendored:** the Adobe predefined CJK CMaps (`GBK-EUC-H` and its siblings). Since decision
+//! #196 the eighteen `Uni*-UCS2` and `Uni*-UTF16` ones need no file for their text: their codes
+//! are their characters' Unicode values, read by [`crate::fonts`]. The rest are not decoded
+//! approximately — `docs/01-CONTRACT.md` §8, because approximate text is worse
 //! than no text here: a citation can be verified against it and appear to hold. A document drawing
 //! text with a font that names a predefined CMap is genuinely **refused**, at the first string
 //! shown with that font; one a page lists and never draws with refuses nothing. An

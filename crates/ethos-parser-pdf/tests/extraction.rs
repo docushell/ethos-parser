@@ -11155,6 +11155,79 @@ fn an_adobe_japan1_font_s_cids_read_through_adobe_s_table() {
     );
 }
 
+/// **A font under a `Uni*-UCS2` or `Uni*-UTF16` CMap reads its codes as the characters they are**
+/// (decision #196, `annex-d-encodings-6`). PDF 32000-1 Table 118 names eighteen predefined CMaps
+/// whose codes are Unicode, so no vendored table is needed for the text. A UTF-16 surrogate pair is
+/// one four-byte code; a surrogate standing alone is no character, so its run is omitted and
+/// counted. The CIDs `/W` is keyed by need the CMap file, so no run carries an advance, and
+/// `font-widths-absent` says so. Any other predefined CMap is still refused.
+#[test]
+fn a_font_under_a_unicode_cmap_reads_its_codes_as_unicode() {
+    let content = "BT /F1 12 Tf 1 0 0 1 72 720 Tm <4E2D65870041> Tj ET \
+                   BT /F2 12 Tf 1 0 0 1 72 700 Tm <D840DC000042> Tj ET \
+                   BT /F2 12 Tf 1 0 0 1 72 680 Tm <D8000043> Tj ET";
+    let extract = |ucs2: &str| {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+               /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /STSong /Encoding /{ucs2} \
+                 /DescendantFonts [7 0 R] >>"
+            )
+            .into_bytes(),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /STSong /Encoding /UniGB-UTF16-H \
+               /DescendantFonts [7 0 R] >>"
+                .to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /STSong \
+               /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 5 >> \
+               /W [1 [500 600]] >>"
+                .to_vec(),
+        ];
+        let profile = Profile::default();
+        let d = Document::open_bytes(&pdf_from_objects(&objects), &profile).expect("opens");
+        ethos_parser_pdf::extract(&d, &profile)
+    };
+    let a = extract("UniGB-UCS2-H").expect("extracts");
+    assert_eq!(
+        runs(&a)
+            .iter()
+            .map(|r| (r.text.as_str(), r.locator.advance.is_some()))
+            .collect::<Vec<_>>(),
+        [("中文A", false), ("\u{20000}B", false)]
+    );
+    let codes: Vec<&str> = a
+        .assurance
+        .limitations
+        .iter()
+        .map(|l| l.code.as_str())
+        .collect();
+    assert!(codes.contains(&"broken-font-encoding"), "{codes:?}");
+    assert!(codes.contains(&"font-widths-absent"), "{codes:?}");
+    assert!(
+        !codes.contains(&"composite-font-codes-from-tounicode"),
+        "these codes are split by the CMap's own codespace: {codes:?}"
+    );
+    // Written down the page, the same codes are the same characters, and no box is built for
+    // either direction (decision #80).
+    let v = extract("UniGB-UCS2-V").expect("extracts");
+    assert_eq!(
+        runs(&v).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        ["中文A", "\u{20000}B"]
+    );
+    assert!(
+        extract("GBK-EUC-H").is_err(),
+        "a predefined CMap whose codes are not Unicode is still refused"
+    );
+}
+
 /// **A run shown in a font under `/Identity-V` carries no advance and no box** (decision #80,
 /// `advance-over-font-envelope-v2`). Such a font writes down the page: PDF 32000-1 §9.7.4.3 moves
 /// its pen by `/W2` and `/DW2`, which this profile does not read, and `-v1` advanced it along x by

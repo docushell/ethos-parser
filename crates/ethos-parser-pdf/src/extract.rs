@@ -178,7 +178,10 @@ fn describe_fonts<'f>(
     font_limitations: &mut Vec<ethos_parser_core::Limitation>,
 ) {
     for font in fonts.filter(|f| f.refusal().is_none()) {
-        if font.kind == crate::fonts::FontKind::Composite {
+        // A `Uni*` CMap's codes are split by that CMap's own codespace, not `/ToUnicode`'s.
+        if font.kind == crate::fonts::FontKind::Composite
+            && !matches!(font.decoder, crate::fonts::Decoder::Unicode(_))
+        {
             *composite_fonts = declare(*composite_fonts, 1);
         }
         let mut declare_once = |entry: ethos_parser_core::Limitation| {

@@ -175,12 +175,16 @@ pub fn backend_limitations() -> Vec<Limitation> {
             PREDEFINED_CMAPS_NOT_VENDORED,
             "The Adobe predefined CJK CMaps are not vendored. A document that draws text with a \
              font naming one is refused with a named error rather than decoded approximately, \
-             because a substituted character is a character the document does not contain. If \
-             those files land, `cmap_data_version` changes and artifacts from before and after \
-             become correctly non-comparable. Adobe's CID-to-Unicode mappings for its own \
-             character collections are vendored (`annex-d-encodings-5`): a font under \
-             `/Identity-H` with no `/ToUnicode`, whose `/CIDSystemInfo` names Adobe-Japan1, \
-             -GB1, -CNS1, -Korea1 or -KR, is read through them.",
+             because a substituted character is a character the document does not contain — \
+             save the eighteen `Uni*-UCS2` and `Uni*-UTF16` CMaps of PDF 32000-1 Table 118, whose \
+             codes are their characters' own Unicode values and are read as such \
+             (`annex-d-encodings-6`); a font under one carries no widths, because its CIDs, by \
+             which `/W` is keyed, need the CMap file. If the CMap files land, \
+             `cmap_data_version` changes and artifacts from before and after become correctly \
+             non-comparable. Adobe's CID-to-Unicode mappings for its own character collections \
+             are vendored (`annex-d-encodings-5`): a font under `/Identity-H` with no \
+             `/ToUnicode`, whose `/CIDSystemInfo` names Adobe-Japan1, -GB1, -CNS1, -Korea1 or \
+             -KR, is read through them.",
         ),
     ]
 }
