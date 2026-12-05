@@ -38,6 +38,44 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A tagged list item is read through a `/Link` too (decision #202)
+
+**Decision #184 let `list_role` walk outward past a wrapper that states no structure of its own**
+— `/NonStruct`, `/Span`, `/P` — and stop at anything else, because a table cell or a figure inside
+a list item is not the item. `/Link` stopped the walk, and a hyperlinked list item is still the
+item: its text is the item's, not a structure beside it.
+
+**The effect was not a missing bullet. It was a shredded item.** A reference list whose author
+names each sit in their own `/Link` came out as eight blocks for one reference — the number a
+bullet, the first name a paragraph, the punctuation a bullet, and so on. A list of links put each
+item's label in a bullet, ejected its URL into a paragraph, and made the trailing description a
+second bullet. Both read as one item now.
+
+**A census chose the role, and refused the one the open question named.** `OPEN-WORK.md` called
+`/Div` the obvious absentee and asked for a count first. Over 4,966 distinct public documents —
+keyed by sha256, so the 1,542 paths ParseBench v1 and ParseBench-2 share count once — the role
+that stops the walk is `/Link` on 969 runs in 9 documents, `/L` on 265 in 4, `/Sect` on 26 in 1,
+and **`/Div` on none**. That is 1,260 runs missed against 59,407 resolved, and no document loses
+its list entirely. `/L` and `/Sect` stay refused on what they declare: an inner `/L` is a sub-list
+whose own items are the items, and `/Sect` states structure of its own.
+
+**What moves.** 8 of 5,086 distinct public documents, markdown and html the same 8.
+opendataloader-bench 0 of 200, office-resumes 0 of 20, financial-en 0 of 12, DocuShell's résumés
+and fixtures 0 of 84; the private set 4 of 128, all of them repairs with no document text lost.
+Every refusal is identical on both sides. ParseBench-2 rises in both lanes and nothing falls —
+formatting 0.7146226 → 0.7147468, text 0.5786410 → 0.5787394, overall 0.5473718 → 0.5474089.
+ParseBench v1's chart, layout and table are bit-identical over 194 metrics; `text_content` falls
+on 7 metrics (worst −0.0003922) and `text_formatting` on 4 (worst −0.0021552), which is **one rule
+on one document**: `text_simple__recommend`'s `is_underline`, where both sides write the underline
+and the matcher joins across a paragraph break but not across the two list items the candidate
+writes. The document declares all three runs under `LI/LBody`, so one item is the truth and this
+change fragments nothing new — it moves already-split runs into the list. Joining them wants a list
+item keyed by its `/LI` ancestor, which is its own decision.
+
+`markdown_rule` and `html_rule` reach `markdown-blocks-v19` and `html-blocks-v19`, and
+`profile_sha256` becomes `sha256:1d651d58…`. No other rule id moves. Determinism: 200 documents,
+two runs, 199 byte-identical over the whole envelope. Peak RSS −1.4% on minima, wall +0.4%.
+
 ### A raised or lowered mark holds its line inside an inferred heading too (decision #200)
 
 **`mark_pair_shares_a_unit` filtered out any run carrying `inferred_heading`**, on decision #131's

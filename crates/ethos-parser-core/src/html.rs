@@ -198,6 +198,11 @@ pub const HTML_RULE_BLOCKS_V17: &str = "html-blocks-v17";
 /// both.
 pub const HTML_RULE_BLOCKS_V18: &str = "html-blocks-v18";
 
+/// [`HTML_RULE_BLOCKS_V18`] with decision #202's change: a tagged list item is read through a
+/// `/Link` too, as in Markdown. Both ids move together, for the reason `-v5` gives — the two
+/// projections call one `crate::markdown::list_role`, so a change to it is a change to both.
+pub const HTML_RULE_BLOCKS_V19: &str = "html-blocks-v19";
+
 // -------------------------------------------------------------------------------------------
 // The artifact
 // -------------------------------------------------------------------------------------------

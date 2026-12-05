@@ -154,6 +154,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.2.0";
 /// | decision #185 | `markdown-blocks-v16` | a raised or lowered mark holds its line inside a tagged element, for the two reasons it did not: a mark set in a cut of the face the document draws **once** had no measure, so the branch refused before reading any geometry and stranded the rest of the line; and where the cut was measured, the mark's rise fell between `same_line`'s tenth of a glyph and `stepped`'s whole glyph, so the clause after it was read as a new line inside the element |
 /// | decision #186 | `markdown-blocks-v17` | a raised or lowered mark holds its line on a page that declares no structure too, where a run is **bold**: `script_continues` asked `body_line_continues`, whose unit filter excludes bold so that a bold line keeps its own block, and a mark off a bold line's baseline is no second line; and its own `glyph` read 0 where `pitch_reference` has no entry, collapsing the two-glyph bound, so an unmeasured run's glyph is measured from its own advance |
 /// | decision #200 | `markdown-blocks-v18` | a raised or lowered mark holds its line inside an **inferred heading** too: `mark_pair_shares_a_unit` excluded a heading run, so a footnote caller inside a heading left it written as two headings, `# Results` over `# and Discussion`, where the ground truth joins the caller to the heading's own text |
+/// | decision #202 | `markdown-blocks-v19` | a tagged list item is read through a `/Link` too: decision #184's wrapper set stopped at it, so a hyperlinked item was shredded — a reference whose author names each sit in a `/Link` came out as eight blocks, and a link list ejected each item's URL into a paragraph and made its description a second bullet. A census over 4,966 public documents chose the role: `/Link` stops the walk on 969 runs in 9 documents and `/Div`, which `OPEN-WORK.md` named the obvious absentee, on none |
 ///
 /// **The `slice` column above disagrees with the `value` column on two rows and did so before
 /// this slice** — `v1.1-S3` is listed against `-v4` and `v2.2-S0` against `-v3`. Left as found
@@ -329,6 +330,27 @@ pub const MARKDOWN_RULE_BLOCKS_V17: &str = "markdown-blocks-v17";
 /// and `body_line_continues` — which decides whether two *lines* are one block, and which keeps a
 /// bold line's own block — is untouched.
 pub const MARKDOWN_RULE_BLOCKS_V18: &str = "markdown-blocks-v18";
+
+/// [`MARKDOWN_RULE_BLOCKS_V18`] **with a tagged list item read through a `/Link` too**
+/// (decision #202).
+///
+/// Decision #184 let [`list_role`] walk outward past `/NonStruct`, `/Span` and `/P` — a wrapper
+/// that states no structure of its own — and stop at anything else, because a table cell or a
+/// figure inside a list item is not the item. `/Link` was among the roles that stopped it, and a
+/// hyperlinked list item is still the item: its text is the item's, not a structure beside it.
+///
+/// **The effect was not a missing bullet but a shredded item.** A reference list whose author
+/// names each sit in their own `/Link` projected `12. Robinson, S` as a paragraph, `- .,` as a
+/// bullet, `Turner, C` as a paragraph, and so on through eight blocks for one reference; a link
+/// list projected each item's label as a bullet, ejected its URL into a paragraph, and made the
+/// trailing description a second bullet. Both read as one item now.
+///
+/// **A census chose this role and refused `/Div`**, which `OPEN-WORK.md` had named the obvious
+/// absentee: over 4,966 distinct public documents, `/Div` stops the walk on **no** list item,
+/// while `/Link` stops it on 969 runs in 9 documents, `/L` on 265 in 4 and `/Sect` on 26 in 1.
+/// The two that remain are left out deliberately — an inner `/L` is a sub-list whose own items
+/// are the items, and `/Sect` is a section, which states structure of its own.
+pub const MARKDOWN_RULE_BLOCKS_V19: &str = "markdown-blocks-v19";
 
 // -------------------------------------------------------------------------------------------
 // The structural erasures GFM causes, as codes
@@ -1801,7 +1823,7 @@ pub(crate) fn list_role(node: &crate::Node) -> Option<ListRole> {
                 found = Some((false, true));
                 break;
             }
-            "NonStruct" | "Span" | "P" => {}
+            "NonStruct" | "Span" | "P" | "Link" => {}
             _ => return None,
         }
     }
@@ -8716,6 +8738,50 @@ pub(crate) mod tests {
         assert!(!a.anchor_map.is_invertible(marker, marker + 2));
         assert!(a.anchor_map.is_invertible(marker + 2, marker + 4));
         assert!(a.coverage.balances());
+    }
+
+    /// **A hyperlinked list item is still the item** (decision #202). Decision #184's wrapper set
+    /// stopped at `/Link`, so a producer that wraps an item's text in one — a reference list whose
+    /// author names are links, a list of links — had the item shredded into separate blocks
+    /// instead of losing a bullet. `/Div` is **not** in the set and stays out: a census over 4,966
+    /// public documents found it stopping the walk on no list item at all, where `/Link` stopped
+    /// it on 969 runs in 9 documents.
+    #[test]
+    fn a_tagged_list_item_is_read_through_a_link() {
+        let a = artifact_of(repr_of_paths(&[
+            ("1.", Some(&["Document", "L", "LI", "Lbl"])),
+            (
+                "Robinson, S.",
+                Some(&["Document", "L", "LI", "LBody", "Link"]),
+            ),
+            ("and others", Some(&["Document", "L", "LI", "LBody"])),
+        ]));
+        assert_eq!(
+            a.markdown, "- 1. Robinson, S. and others\n",
+            "before decision #202 the linked run stopped the walk, so the item came apart: the \
+             label a bullet, the link a paragraph, the tail a second bullet"
+        );
+        assert!(a.coverage.balances());
+
+        // The link carrying the whole body is one item too, with nothing beside it.
+        let whole = artifact_of(repr_of_paths(&[(
+            "https://example.invalid/a",
+            Some(&["Document", "L", "LI", "LBody", "Link"]),
+        )]));
+        assert_eq!(whole.markdown, "- https://example.invalid/a\n");
+
+        // What still stops the walk, and must: a role that states structure of its own. `/Div`
+        // is refused on the census, not on taste — nothing measured puts an item's text under one.
+        for role in ["Div", "TD", "Figure", "Sect"] {
+            let other = artifact_of(repr_of_paths(&[(
+                "Not an item",
+                Some(&["Document", "L", "LI", "LBody", role]),
+            )]));
+            assert_eq!(
+                other.markdown, "Not an item\n",
+                "a run under /{role} inside a list item is not the item's own text"
+            );
+        }
     }
 
     /// Depth comes from **nested `/L`**, never from an indent or a bullet glyph.
