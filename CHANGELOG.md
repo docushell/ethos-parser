@@ -52,7 +52,7 @@ item's label in a bullet, ejected its URL into a paragraph, and made the trailin
 second bullet. Both read as one item now.
 
 **A census chose the role, and refused the one the open question named.** `OPEN-WORK.md` called
-`/Div` the obvious absentee and asked for a count first. Over 4,966 distinct public documents —
+`/Div` the obvious absentee and asked for a count first. Over 4,970 distinct public documents —
 keyed by sha256, so the 1,542 paths ParseBench v1 and ParseBench-2 share count once — the role
 that stops the walk is `/Link` on 969 runs in 9 documents, `/L` on 265 in 4, `/Sect` on 26 in 1,
 and **`/Div` on none**. That is 1,260 runs missed against 59,407 resolved, and no document loses
