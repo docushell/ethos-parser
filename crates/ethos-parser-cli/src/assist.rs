@@ -61,6 +61,14 @@ pub(crate) fn ask(
         .arg("identity")
         .output()
         .map_err(|e| missing(format!("assist binary `{}`: {e}", path.display())))?;
+    if !named.status.success() {
+        return Err(missing(format!(
+            "assist binary `{}` did not state its identity ({}): {}",
+            path.display(),
+            named.status,
+            String::from_utf8_lossy(&named.stderr).trim()
+        )));
+    }
     let identity: serde_json::Value = serde_json::from_slice(&named.stdout).unwrap_or_default();
     if identity["renderer"] != ASSIST_RENDERER || identity["request"] != ASSIST_REQUEST_V1 {
         return Err(missing(format!(

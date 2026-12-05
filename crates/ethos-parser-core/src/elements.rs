@@ -139,9 +139,9 @@ pub struct ElementPage {
     pub width: i64,
     /// Height in integer centipoints, after rotation.
     pub height: i64,
-    /// Quarter turns clockwise beyond the declared rotation in which the page was read, its text
-    /// drawn turned (decision #155): the frame width, height and every `bbox` are in. Absent where
-    /// 0; see `PageRecord::to_declared`.
+    /// Degrees clockwise, 90, 180 or 270, beyond the declared rotation in which the page was read,
+    /// its text drawn turned (decision #155): the frame width, height and every `bbox` are in.
+    /// Absent where 0; see `PageRecord::to_declared`.
     #[serde(default, skip_serializing_if = "is_no_turn")]
     pub turn: i64,
     /// The box a viewer shows, where narrower than the page (decision #62).

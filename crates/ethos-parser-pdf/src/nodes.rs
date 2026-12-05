@@ -253,8 +253,8 @@ pub struct PageExtract {
     pub height: i64,
     /// Page rotation as declared: 0, 90, 180 or 270.
     pub rotation: i64,
-    /// Quarter turns clockwise beyond `rotation` in which the page is read (decision #155): 0
-    /// where its text reads as declared. Width, height and every box are in that frame. Absent
+    /// Degrees clockwise beyond `rotation` in which the page is read (decision #155): 90, 180 or
+    /// 270, or 0 where its text reads as declared. Width, height and every box are in that frame. Absent
     /// where 0, as on the representation's page.
     #[serde(default, skip_serializing_if = "is_no_turn")]
     pub turn: i64,

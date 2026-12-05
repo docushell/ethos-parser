@@ -1005,8 +1005,8 @@ fn the_assist_binarys_exits_are_named() {
 }
 
 /// **No page to ask asks nothing**, and without FILE the record is the engine's alone, said on
-/// stderr; and an assist binary that is missing, or another build, is refused by name before any
-/// page is asked.
+/// stderr; and an assist binary that is missing, another build, or failing as it states its
+/// identity is refused by name before any page is asked.
 #[cfg(unix)]
 #[test]
 fn extract_assist_asks_nothing_it_need_not_and_refuses_a_missing_binary() {
@@ -1059,6 +1059,24 @@ fn extract_assist_asks_nothing_it_need_not_and_refuses_a_missing_binary() {
         assert!(stderr(&out).contains(says), "{}", stderr(&out));
         assert!(!dir.join("asked").exists(), "{says}: nothing was asked");
     }
+
+    // The identity stated right, by a binary that then fails: what it printed is not taken.
+    let _ = std::fs::remove_file(dir.join("asked"));
+    let out = ask(
+        &["--assist-pages", "all"],
+        &[("FAKE_ASSIST_IDENTITY_EXIT", "3")],
+    );
+    assert_ne!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    assert!(
+        stderr(&out).contains("did not state its identity"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        !dir.join("asked").exists(),
+        "a failed identity: nothing was asked"
+    );
 }
 
 /// **A page `--max-pages` cut is never asked for**: it is left out before the assist binary runs,

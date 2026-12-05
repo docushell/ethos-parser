@@ -201,8 +201,9 @@ def _layout(extract: dict, grounding: dict) -> dict:
 
 
 def _declared(box: list, width: int, height: int, turn: int) -> list:
-    """Decision #155: `box` on a page read `turn` quarter turns clockwise beyond its declared rotation,
-    `width` by `height` in that frame, in the frame the rotation declares (`PageRecord::to_declared`)."""
+    """Decision #155: `box` on a page read `turn` degrees clockwise (90, 180 or 270) beyond its
+    declared rotation, `width` by `height` in that frame, in the frame the rotation declares
+    (`PageRecord::to_declared`)."""
     x0, y0, x1, y1 = box
     if turn == 90:
         return [y0, width - x1, y1, width - x0]

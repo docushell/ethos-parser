@@ -2432,7 +2432,7 @@ pub struct PageRecord {
     pub height: i64,
     /// Page rotation as declared: 0, 90, 180 or 270.
     pub rotation: i64,
-    /// **Quarter turns clockwise, beyond [`Self::rotation`], in which the page is read**
+    /// **Degrees clockwise, beyond [`Self::rotation`], in which the page is read**
     /// (decision #155): 90, 180 or 270 where the page's text is drawn turned and no rotation
     /// declares it, so the page is read upright. [`Self::width`], [`Self::height`] and every
     /// coordinate on the page are then in that frame — the declared one turned clockwise by this

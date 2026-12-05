@@ -227,7 +227,7 @@
         "width": { "type": "integer", "minimum": 1, "$comment": "Integer centipoints, AFTER rotation." },
         "height": { "type": "integer", "minimum": 1 },
         "rotation": { "type": "integer", "enum": [0, 90, 180, 270] },
-        "turn": { "type": "integer", "enum": [90, 180, 270], "$comment": "Decision #155. Quarter turns clockwise beyond `rotation` in which the page was read, its text drawn turned with no rotation declaring it: width, height and every coordinate on the page are in that frame, the declared one turned clockwise by this much (`PageRecord::to_declared` maps a box back). Computed from the text's direction under the profile's observation_rule `page-observations-v5`. Absent where 0." },
+        "turn": { "type": "integer", "enum": [90, 180, 270], "$comment": "Decision #155. Degrees clockwise beyond `rotation` in which the page was read, its text drawn turned with no rotation declaring it: width, height and every coordinate on the page are in that frame, the declared one turned clockwise by this much (`PageRecord::to_declared` maps a box back). Computed from the text's direction under the profile's observation_rule `page-observations-v5`. Absent where 0." },
         "visible": {
           "type": "array",
           "items": { "type": "integer" },

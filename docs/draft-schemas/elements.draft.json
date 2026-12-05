@@ -90,7 +90,7 @@
           "turn": {
             "type": "integer",
             "enum": [90, 180, 270],
-            "description": "Decision #155. Quarter turns clockwise beyond the declared rotation in which the page was read, its text drawn turned: the frame width, height and every `bbox` are in. Absent where 0."
+            "description": "Decision #155. Degrees clockwise, 90, 180 or 270, beyond the declared rotation in which the page was read, its text drawn turned: the frame width, height and every `bbox` are in. Absent where 0."
           },
           "visible": {
             "$ref": "urn:ethos-parser:draft-schema:geometry:0#/$defs/qrect",
