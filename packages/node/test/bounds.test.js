@@ -27,6 +27,7 @@
 
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { constants as bufferConstants } from "node:buffer";
 
 import { FIXTURE_PDF } from "./helpers.js";
 import * as sdk from "../src/index.js";
@@ -93,7 +94,10 @@ test("the defaults do not fire on a real document", () => {
   });
 });
 
-test("zero restores the old unbounded behaviour, by name", () => {
+test("zero means as much as this package can return, and still reads a document", () => {
+  // Until decision #188 this said "restores the old unbounded behaviour", and for the timeout it
+  // still does. For the byte ceiling it cannot: past `MAX_STRING_LENGTH` there is no string to
+  // return, so `0` is clamped and the named failure fires where Node's unnamed one used to.
   withEnv({ ETHOS_PARSER_TIMEOUT: "0", ETHOS_PARSER_MAX_BYTES: "0" }, () => {
     const artifact = sdk.extract(FIXTURE_PDF);
     assert.equal(artifact.artifact_type, sdk.REPRESENTATION_ARTIFACT_TYPE);
@@ -108,3 +112,31 @@ for (const bad of ["soon", "-1"]) {
     });
   });
 }
+
+test("the ceiling is Node's string limit, not a literal beside it", () => {
+  // The defect this pins: `512 * 1024 * 1024` is 536,870,912, which is 24 bytes ABOVE
+  // `MAX_STRING_LENGTH`. A record in that window passed `maxBuffer` and then threw Node's
+  // `ERR_STRING_TOO_LONG` from the `.toString("utf8")` instead of `ArtifactTooLarge`.
+  //
+  // The ceiling is private, so this reads it back out of the one place it is observable: the
+  // advice in the error, which names the largest ceiling worth asking for. Reinstating the
+  // literal fails here.
+  withEnv({ ETHOS_PARSER_MAX_BYTES: "64" }, () => {
+    assert.throws(() => sdk.extract(FIXTURE_PDF), (e) => {
+      assert.ok(e instanceof sdk.ArtifactTooLarge, `got ${e.name}: ${e.message}`);
+      assert.match(e.message, new RegExp(String(bufferConstants.MAX_STRING_LENGTH)));
+      assert.doesNotMatch(e.message, /536870912/);
+      return true;
+    });
+  });
+});
+
+test("an over-large ceiling is clamped rather than honoured", () => {
+  // Raising the override past the string limit used to widen the broken window. It now buys
+  // nothing and costs nothing: the document still reads, and the ceiling in force is Node's.
+  const tooMuch = String(bufferConstants.MAX_STRING_LENGTH * 4);
+  withEnv({ ETHOS_PARSER_MAX_BYTES: tooMuch }, () => {
+    const artifact = sdk.extract(FIXTURE_PDF);
+    assert.equal(artifact.artifact_type, sdk.REPRESENTATION_ARTIFACT_TYPE);
+  });
+});

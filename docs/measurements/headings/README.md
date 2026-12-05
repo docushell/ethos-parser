@@ -845,3 +845,165 @@ properties of the metrics cause it: MHS scores a document that writes no `#` lin
 edit distance is not monotone in the number of correct headings; NID counts a `#` marker and the
 block break around it as text. So on this corpus no heading change can both raise the mean and
 leave every document where it was — not even a perfect one.
+
+---
+
+## 18. `type-size-v9` — two of the appendix's three changes, landed (decision #187, 2026-12-03)
+
+The appendix above measured three changes together and refused all three, because three of the 107
+scored documents fell. **Separated, two of them fall on nothing but a metric artifact**, and those
+two are what ships. Measured on the tree of `8dda0a0`, release builds both sides.
+
+### What the separation shows
+
+Each line is the same opendataloader-bench run, 200 documents, scored with the harness's own
+evaluators; the per-document comparison is against the commit before, dimension by dimension.
+
+| | overall | NID | TEDS | MHS | documents down |
+| --- | ---: | ---: | ---: | ---: | --- |
+| `8dda0a0`, the baseline | 0.837265 | 0.898662 | 0.666615 | 0.714550 | — |
+| the line repair alone | 0.837947 | 0.898655 | 0.666615 | 0.720896 | **3** — 079, 080, 185 |
+| + a flat two-character floor | 0.839021 | 0.898677 | 0.666615 | 0.724870 | **2** — 007, 185 |
+| + the body em held on the baseline | 0.839213 | 0.898677 | 0.666615 | 0.725587 | **1** — 007 |
+| the floor replaced by the type test → **shipped** | **0.839213** | 0.898677 | 0.666615 | **0.725587** | **1** — 007 |
+| the appendix's bundle, for reference | 0.840460 | 0.898703 | 0.666615 | 0.731960 | 3 — 007, 036, 185 |
+
+**The last two rows are identical on this corpus and that is the point**: replacing the character
+floor with a type test costs nothing here and recovers five headings on ParseBench-2 that the floor
+was deleting. See "the floor was wrong" below.
+
+Three findings, each one the reason a change is in or out.
+
+**The caption narrowing is out.** It is the whole of `01030000000036`'s fall: its only ranked line
+*was* its caption, and one ranked line keeps every label at level 7, so narrowing it left the
+document writing no `#` at all. It raises the mean and costs a document, which the standing bar on
+this work forbids, so it stays refused and unbuilt. `OPEN-WORK.md` §4 carries it as a decision the owner has not been asked for.
+
+**A one-character test is in, because the line repair needs one.** `01030000000079`'s `I` and
+`01030000000080`'s `T` are drop caps at the head of a column: under the old grouping the body text
+beside them held the line's minimum em down, and the moment a line stopped being the whole baseline
+each letter became the document's level 1. Untested, the repair costs those two documents
+0.685 → 0.457 and 0.561 → 0.331. **But counting characters is the wrong test — see below.**
+
+**The body em's line count stays keyed by the baseline, and that is what retires `01030000000185`'s
+fall.** `EmTally` counts, per size, the lines a size runs on, and `body_em` takes the largest size
+holding a twentieth of the characters **and running on at least `BODY_MIN_LINES` = 10** of them.
+Splitting a two-column baseline in two roughly doubles every size's line count, so a size that ran
+on fewer than ten lines reaches ten and becomes the body — and on 185, a two-column paper, 11.96pt
+does exactly that, which lifts the cut above the 14.35pt title and demotes it to a label. Instrumented
+run by run: the title's sixteen runs go level 2 → 7, `Abstract` gains a level-7 verdict it did not
+have, and `1 Introduction` goes 3 → 2. **The repair is about which runs form a candidate line; the
+reference those lines are judged against is a separately calibrated rule, and ten was calibrated
+against the baseline count.** Moving it is a decision of its own and is not taken here.
+
+### The one document that falls, and why it is a metric artifact and not a loss
+
+`01030000000007` MHS **0.512073 → 0.434772**, and its NID rises 0.984893 → 0.985613.
+
+| | what the engine writes |
+| --- | --- |
+| ground truth | `# Narratives in Chuj`, `# Introduction to the Texts` |
+| before | `## Narratives in Chuj`, `# T` |
+| after | `# Narratives in Chuj` |
+
+Before, the document's real heading was written at level 2 because a one-letter drop cap held
+level 1 above it. After, it is written at level 1 — the ground truth's own level, with the ground
+truth's own text — and the drop cap is gone. The output moved strictly towards the ground truth on
+both the text and the level, and the tree edit distance preferred two nodes with one of them wrong
+to one node that is right. This is the non-monotonicity the appendix above measured directly: given
+the ground truth's exact 25 headings and nothing else, MHS still puts 2 documents down.
+
+### Everything else that was measured
+
+- **Public corpora, 7,670 documents**: 792 change — ParseBench-2 492, ParseBench v1 216, the
+  page-image corpus 78, opendataloader-bench 5, one sample. 66 are refused identically on both
+  sides. The reach is wide because the grouping changes on every page set in columns, which is why
+  the per-document bar matters more here than on a change of a few dozen documents.
+- **The private corpus, 201 documents**: 12 change — 8 documents and 4 resumes. All 12 keep their
+  **own text byte for byte**: the anchor map's `source` bytes are identical, and the emitted and
+  dropped character counters are identical on every one, so only Markdown syntax moved. The 5
+  documents refused are refused identically on both sides.
+- **`elements` moves**, on 693 of the public 7,670 and 10 of the private 201, and its rule id does
+  **not**: `ELEMENTS_RULE_V3`'s own contract says a change to a reader rule it reads — the layout
+  units, the furniture, **the headings**, the figures — moves the record's `profile_sha256` instead,
+  and that is what moves. `markdown_rule` and `html_rule` do not move either, for the same reason:
+  nothing in either projection changed.
+- **ParseBench v1**, 2,553 examples: every dimension's rule pass rate up or unmoved — `chart`
+  0.17299 and `table`'s record match 0.52614 unmoved, `layout` 0.76816 → 0.76851, `text_content`
+  0.65860 → 0.65861, `text_formatting` 0.45263 → **0.45312** — with **30 pages down against 55 up**,
+  worst `Official Statement_2025_0_p88` −0.1111 on layout. `text_formatting`'s composites rise with
+  its headline: title accuracy 0.483799 → 0.484994, semantic formatting 0.516439 → 0.516985, title
+  hierarchy 0.456489 → 0.458144 — **all three of which the refused floor pushed down**. What dips is
+  `text_content`'s faithfulness (0.675069 → 0.675001), text correctness (0.708288 → 0.708110) and
+  bag-of-digits (0.736051 → 0.734785), and three of layout's detection metrics: splitting lines
+  raises the prediction count, so `precision_Text` goes 0.405302 → 0.403449 while `recall_Section`
+  climbs 0.576363 → **0.592203**. The rises are the multi-column set by name
+  (`text_multicolumns__2colmercedes` +0.1333, `__4c` +0.0400, `__paper2` +0.0312), which is the
+  population this repair is about.
+- **ParseBench-2**, 4,317 examples over 13 subsets: overall 0.547004 → **0.547083**; `formatting`
+  0.713699 → 0.714186 and `forms` 0.684852 → 0.684943 up, `layout` 0.617549 → 0.617441 down,
+  `text`, `tables` and `charts` unmoved. 55 examples lose a metric against 72 that gain one, and 21
+  subset aggregates fall against 26 that rise. Worst single falls
+  `fillable_forms/sfn01059__p1` 0.5714 → 0.0000 on `form_kv_md_id_f1_lenient`,
+  `forms/filled__us--10_Schedule-C--p1__typed` −0.1818 on checkboxes, and
+  `dense_tables/dense_table_205` −0.1500 on heading formatting.
+
+### The floor was wrong, and a document at 1.0000 is what proved it
+
+The first build of the one-character test was a flat floor: two characters other than whitespace, or
+one decimal digit. It is **refused**, and the way it was caught is the reusable part.
+
+Having justified `01030000000007`'s fall by showing the output had moved closer to the ground truth,
+the same check had **not** been run on the ParseBench-2 falls, which were reported as ids and
+metrics with that one justification standing for all of them. The integration track asked about the
+two that fell from a **perfect 1.0000** — the one case where "the metric preferred the wrong shape"
+can never be the explanation, because the metric and the document agreed completely beforehand.
+Read directly, `ParseBench-2/data/text/text_misc__overlapping.md` heads its sections `# M`, `# O`,
+`# P` and `text_multicolumns__3collist.md` heads two with `# U` and `# V`. The baseline wrote all
+five. The floor wrote none of them. **A single letter heading an alphabetical index's section is a
+section of the document**, so the floor's own comment — "never a section of the document" — was
+false, and counting characters was the wrong question.
+
+What ships reads type instead, which is what every other clause of this rule does and what decision
+#29's rider requires, since a drop cap could otherwise be told from an index letter by position:
+
+| the line's one character | read as a heading? |
+| --- | --- |
+| a decimal digit | **always** — a chapter's number, `01030000000021`'s `# 2` |
+| a letter, the line under 2× the body em | **yes** — an index's section letter at heading size |
+| a letter, the line at 2× the body em or more | no — a drop cap, sunk into the lines it opens |
+| anything else, at any size | no — a folio's rule, a bullet, an ampersand, a dingbat |
+
+The `2×` is read off a drop cap's definition rather than fitted: a drop cap spans two or more of the
+lines it opens, which is what makes it a drop cap, so its type is at least twice theirs. The mark
+exclusion came out of testing rather than reasoning — the size test alone readmitted
+`01030000000184`'s bare `↑`, which sits a little over its body em and was that document's level 4.
+
+Measured: opendataloader-bench is **identical** under the floor and the type test, the private
+corpus changes one document fewer (11 of 201 rather than 12), the made-up office and financial sets
+move nothing either way, and both ParseBench-2 index documents return to **1.0000**. The
+calibration is four documents — two drop caps, two indexes — and the integration track found none in
+103 further runs over its own corpora, where all 184 single-glyph headings are digits in page-number
+columns. **So this is a bound with a reason and a thin corpus, not an optimum**, exactly as the
+1.2× heading cut is.
+
+**Both harnesses were run with each lane in its own output directory, and that is not a detail.**
+ParseBench v1 names its output after the pipeline and **skips any example whose output is already
+there**, so a second lane run in the same checkout scores the first lane's Markdown and reports
+`Skipped: 2023, Successful: 0` — it exits 1 with 55 unrelated JPEG refusals listed, which reads like
+a provider fault. The first run of this pair was contaminated the same way by an earlier session's
+leftovers (`Total: 2068 … Skipped: 10`) and was discarded and redone. **Check `Skipped: 0` before
+believing any ParseBench v1 number.** ParseBench-2 takes `--output_dir` and has no such trap.
+
+**What the owner decided, and on what grounds.** Shown the one opendataloader-bench fall with its
+before, its after and its ground truth, and the ParseBench pages, the owner landed it on decision
+#184's precedent: where being right about a document and scoring well pull apart on these metrics,
+the engine follows the document. They then chose to have the type test built rather than land the
+floor with the index case recorded as a limitation, which is why the five index headings are not a
+limitation in this release. The standing bar is unchanged for everything else.
+
+**One limitation this does not close**, recorded because the measurement above shows its shape: a
+drop cap drawn as **more than one character** — a large initial with the next letter set to match —
+is still read as a heading, because the test above only asks about a line of one character and the
+size clause's minimum em no longer has the body text beside it to hold the line down.
+`CAPABILITY.md`'s heading row says so.

@@ -253,8 +253,18 @@ test("stdout larger than one megabyte is not truncated", () => {
   // nobody chose, so the option is set and this is the assertion that it is set.
   // Matched on the spawn option itself. The pattern this replaced, `maxBuffer: Infinity`, matched
   // only a doc comment once the option became a bound, and so asserted nothing.
+  //
+  // Decision #188 made the option shorthand, because the clamp now happens before the spawn
+  // rather than inside the option. So all three facts are pinned instead of the one line: the
+  // option is passed, the ceiling comes from Node's own constant rather than a literal beside it,
+  // and an override is clamped to that ceiling instead of honoured above it.
   const source = readFileSync(join(PACKAGE_ROOT, "src", "engine.js"), "utf8");
-  assert.match(source, /maxBuffer:\s*maxBuffer === 0 \? Infinity : maxBuffer/);
+  assert.match(source, /^\s*maxBuffer,$/m);
+  assert.match(source, /MAX_ARTIFACT_BYTES = bufferConstants\.MAX_STRING_LENGTH/);
+  assert.match(source, /Math\.min\(asked, MAX_ARTIFACT_BYTES\)/);
+  // No negative assertion on `maxBuffer: Infinity`: the phrase survives in the doc comments that
+  // record why it was removed, and a pattern that cannot tell comment from code is the very
+  // failure this test's own history warns about.
 });
 
 // --- the surface this slice refused ------------------------------------------------------------

@@ -52,7 +52,8 @@
       "minLength": 1,
       "description": "Version id of the projection rule. `html-blocks-v4` (v2.2-S0) emits `<p>`, `<h1>`-`<h6>` from a PDF structure tree or an EPUB's own XHTML element name and from nowhere else — never from a font size, `<ul>`/`<li>` from a tagged `/L`, and `<table>` with the document's merges carried as `rowspan`/`colspan`. A cell is a `<td>`, and a header is written where a table's own spans say one is there (decision #99): a cell spanning columns, divided by the row under it into cells that span no rows, heads a column group, and those two rows are `<th>` in a `<thead>`, the rows below in a `<tbody>`. A cell the record flags a header (decision #167: a tagged `/TH`, a DOCX header row, a row a geometric rule read as its table's header) is a `<th>` too, wherever it stands, and the leading rows of such cells are a `<thead>` where a row of the table stands under them, stopped above the last row a merge in them reaches past (decision #169); a table takes the more header rows of the two. No `<th>` is written anywhere else. SEPARATE from `markdown_rule` and it moves independently — a change to how a `<td>` is spelled is not a change to how a GFM row is. Source bytes are ENTITY-ENCODED: `&`, `<` and `>` come out as `&amp;`, `&lt;`, `&gt;`, the whole entity sits inside the `source` segment because `&lt;` contains no `<` to label, and inverting a source segment therefore means HTML-unescaping it — a total, lossless transform. The census counts the CHARACTERS the document drew, not the bytes the entity took.",
       "examples": [
-        "html-blocks-v17"
+        "html-blocks-v17",
+        "html-blocks-v18"
       ]
     },
     "html": {
@@ -375,10 +376,10 @@
         "structural_erasures": []
       },
       "html": "<p>Hello Ethos</p>\n",
-      "html_rule": "html-blocks-v17",
+      "html_rule": "html-blocks-v18",
       "parser_version": "0.67.0-dev.1",
-      "profile_sha256": "sha256:252b79ea8152c41141b5a85fcf56564822e4a83103dbf4811bde2a3df02ceba8",
-      "representation_sha256": "sha256:c8ae484995f66323cf4148c1a3d3f3f17f37d50d22d8f005c0de9768313ef2ac",
+      "profile_sha256": "sha256:cc295e8969e6b77434d3fb71bf91b67d4f15fbaf8c4ff5a47cb7d06027798804",
+      "representation_sha256": "sha256:a1410b91caa9df63b3b7ae8018603c5eb509cd812ec33141a36632a7e5c63e51",
       "schema_version": "1.1.0",
       "source_losses": [],
       "source_sha256": "sha256:f2f6ab91c696a4dffd96512456184451634fda22e19face9f636f3b69c6286f3"

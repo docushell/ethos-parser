@@ -739,8 +739,11 @@ pub fn headings_inferred_from_type(
              no font and size recur so, the first such label over a paragraph, the text after it \
              opening in no lower-case letter and the next line after that text in reading order \
              set below it no farther than it is from the label, that names no figure or table, \
-             is level 1 alone.{ledes} A level \
-             deeper than 1 travels as \
+             is level 1 alone.{ledes} A line of one character is read by its type: a digit at any \
+             size, a letter unless the line is set at twice the body em or more — a drop cap, \
+             which is sunk into the lines it opens — and no other character at any size; and a \
+             line is the runs reading order puts on one baseline, never every run the page drew \
+             at that height. A level deeper than 1 travels as \
              `inferred_heading_level`. \
              {precondition} — so EVERY heading in this artifact is this engine's measurement of \
              type and NONE is the author's, and each level is a rank of type sizes, not the \

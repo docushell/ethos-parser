@@ -38,6 +38,181 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 artifact from any build of it names that pre-release in `parser_version` and is correctly not
 comparable with 0.66.0's.
 
+### A raised or lowered mark holds its line inside an inferred heading too (decision #200)
+
+**`mark_pair_shares_a_unit` filtered out any run carrying `inferred_heading`**, on decision #131's
+clause that a mark set beside a heading shares the heading's unit and is no line of it — a clause
+decision #186 looked at, kept deliberately, and dropped the **bold** one beside. **The effect was
+never a mark held off a heading: the heading was cut in two.** A heading carrying a footnote caller
+after its first word — `Results`, a raised `1`, ` and Discussion` — came out as `# Results` over
+`# and Discussion`, and the lone caller could rank as a heading of its own, a one-character digit
+line reading at any size under `type-size-v9`. The ground truth joins the caller to the heading's own
+text, so the exclusion was wrong about the documents and not only about the shape.
+
+**This is not a regression.** Binaries built before decision #187, at #187, and from a rejected
+grouping candidate all write those two headings. The narrow case — a heading whose first large letter
+is followed by a mark — came from CodeRabbit's review of PR 80; the general case is wider.
+
+**A grouping repair was built, measured and refused beside it.** `page_heading_lines` keys a
+candidate line by adjacency in reading order, so a mark splits the candidate line three ways where
+the older map had grouped the runs either side of it. Holding the open line per stream repairs that
+asymmetry — and produced **byte-identical Markdown on all 200 opendataloader-bench documents**.
+Candidacy is not what splits the output, so the change bought nothing and would have moved
+`profile_sha256`, which drags the npm pin. It is out of this commit.
+
+**Measured** in
+[`docs/measurements/raised-marks/200-2026-12-04.md`](docs/measurements/raised-marks/200-2026-12-04.md).
+opendataloader-bench: overall 0.839213 → 0.839276, MHS 0.725587 → 0.725806, NID 0.898677 →
+0.898684, TEDS identical, 7 document-metrics up and 1 down with none from a perfect 1.0000 and every
+mover read against its ground truth. ParseBench v1 and ParseBench-2, both lanes each, every side
+running its own inference: chart up on both benches, **nothing falls on ParseBench-2 at all**, and
+ParseBench v1's layout, table and text_formatting are bit-identical. The private corpus changes
+**0 of 250** outputs with no new refusal, crash or timeout; the made-up resume and financial sets
+move none of 1,074 and 992 scored fields; DocuShell's 214 made-up documents move 4, all of them this
+repair removing an orphan caller block. Determinism: 214 documents, two runs byte-identical over the
+whole artifact envelope. Peak RSS is flat; the time bars are bounded rather than resolved, because
+another worktree compiled throughout and the run-to-run spread exceeded the 5% bar.
+
+**Two ParseBench text_content examples dip, and the owner accepted both on 2026-12-04.** On both,
+the benchmark's own expected Markdown holds the line whole exactly as the candidate now does — an
+ordinal suffix and an affiliation marker, each torn in two before this change. Resolved to exact
+fractions, 35/38 → 34/37 and 106/110 → 105/109: the count of sentences the benchmark did not expect
+is **unchanged**, and only the denominator falls, by the one boundary the repair removed. Aggregate
+effect −0.0000003. Accepted on decision #184's grounds — the engine is right about the document
+and the metric is measuring its own denominator.
+
+**What does not move.** `heading_inference_rule` stays `type-size-v9` — heading candidacy is
+untouched — and `elements_rule` does not move. `body_line_continues` is untouched, so a bold line
+still keeps its own block and decision #186's regression case still passes. A mark still cannot join
+two *different* lines. `inferred_heading` is set in exactly one production place in the workspace, in
+the PDF crate, so the clause this decision removes could only ever have fired on a PDF whose own
+structure the engine had to infer. `markdown-blocks-v18` and `html-blocks-v18` move together, because both
+projections call one `script_continues`.
+
+### The Node SDK's stdout ceiling is Node's own string limit (decision #188)
+
+**`MAX_ARTIFACT_BYTES` was the literal `512 * 1024 * 1024` — 536,870,912 — which is 24 bytes above
+the `buffer.constants.MAX_STRING_LENGTH` of 536,870,888 it existed to respect on a 64-bit build, and
+twice the 268,435,440 of a 32-bit one.** A record landing in
+that window passed `spawnSync`'s `maxBuffer` and then threw Node's `ERR_STRING_TOO_LONG` out of the
+`.toString("utf8")`, instead of this package's named `ArtifactTooLarge`. The 24-byte window is
+unreachable by chance; the override was not — `ETHOS_PARSER_MAX_BYTES` raises the ceiling and `0`
+removed it, which is what a caller does when a document is genuinely large, and both widened the
+broken range rather than closing it. `extract` on the 733-page `nist-sp-800-53Ar5` gate fixture
+writes 1,127,317,160 bytes, so the size is not hypothetical.
+
+The ceiling is now read from Node rather than written down, and an override is clamped to it, `0`
+included, so `ArtifactTooLarge` is what a caller sees for any record too long to return. The error
+names the limit instead of advising a raise that cannot help. **No Rust code, no artifact and no
+`profile_sha256` is touched**, and the Python SDK has no equivalent limit. The limit is now declared
+in `packages/node/README.md`, which it never was. `bounds.test.js` pins the ceiling to Node's
+constant — reinstating the literal fails it — and the test that read `0` as "the old unbounded
+behaviour" now says what `0` means for the byte ceiling, with its assertion unchanged.
+
+### A heading-candidate line is the runs reading order puts on one baseline (decision #187)
+
+**`page_heading_lines`' own documentation said a line is `markdown.rs`'s `LineKey`, and the code
+keyed a `BTreeMap` instead**, so every run a page drew at one `origin_y` was one line however far
+apart they stood. On a two-column page the reading-order cut found no `region` for — 17 of the 19
+opendataloader-bench documents whose heading this engine writes as a bold line carry none — a
+heading in one column was joined to the other column's prose. The joined line was not all bold and
+ran to about twice a column's width, so neither the bold clause nor decision #47's label tier could
+read it. `01030000000189`'s one heading, `4.3.2 Alignment Tuning`, was never a candidate, while
+`01030000000188`'s siblings — the same style, on a page whose columns the cut did find — were. The
+lines are now built by walking the runs in reading order, which also retires the sort the map's key
+order needed.
+
+**A one-character line is now read by its type, because the repair makes that necessary.** The size
+clause keeps a line's *minimum* em so a drop cap beside body text cannot carry the line (§3.3), and
+that works only while the body text shares the line. Once a line is no longer the whole baseline, a
+drop cap at the head of a column is a line of its own and one letter would be the document's
+level 1 — `01030000000079`'s `I` and `01030000000080`'s `T` each did become one, costing those
+documents 0.685 → 0.457 and 0.561 → 0.331. So a line of one character is read as follows: a
+**decimal digit** at any size, because a page sets a chapter's number in digits and
+`01030000000021`'s ground truth opens `# 2` over `# The Lost Homeland`; a **letter** unless the line
+is set at twice the body em or more, which is what a drop cap is — sunk into the lines it opens, so
+its type spans two or more of them; and **no other character at any size**, because a mark standing
+alone is a folio's rule, a bullet, an ampersand between two halves of a title or a dingbat, never a
+section. The 2× bound is read off a drop cap's definition rather than fitted to documents, as
+`HEADING_CUT_NUM`'s 1.2× is.
+
+**A flat two-character floor was built first, measured, and refused.** It deleted five headings
+whose ground truth names them — the section letters of two alphabetical indexes, ParseBench-2's
+`text_misc__overlapping` (`# M`, `# O`, `# P`) and `text_multicolumns__3collist` (`# U`, `# V`) —
+taking the first from 1.0000 to 0.5000 on heading formatting and the second from 1.0000 to 0.8000.
+A single letter heading an index's section **is** a section of the document, so counting characters
+was the wrong question; the floor's own comment asserted the opposite and was wrong. Separating the
+two by type costs nothing elsewhere: opendataloader-bench is identical under both, and the private
+corpus changes one document fewer. The bold clause's own two-character floor is untouched and has
+stood since decision #38.
+
+**The body em's line count stays keyed by the baseline, deliberately.** `EmTally` counts the lines
+each size runs on and `BODY_MIN_LINES` is 10. Splitting a two-column baseline in two roughly doubles
+every count, so a size that ran on fewer than ten lines reaches ten and becomes the body — on
+`01030000000185`, a two-column paper, 11.96pt does exactly that, which lifts the cut above a 14.35pt
+title and demotes it to a label. Ten was calibrated against the baseline count, and moving the
+reference the ranks are read against is a decision of its own rather than a consequence of reading a
+candidate line correctly.
+
+**Measured, and the falls are shown rather than averaged away.** On opendataloader-bench's 200
+documents: overall 0.837265 → **0.839213**, MHS 0.714550 → **0.725587**, NID 0.898662 → 0.898677,
+TEDS identical. 189 goes 0.0000 → 0.9684 and 146 0.0000 → 0.2450; eight dimensions rise on five
+documents and **one falls** — `01030000000007` MHS 0.512073 → 0.434772, where the engine now writes
+`# Narratives in Chuj`, the ground truth's heading at the ground truth's level, in place of that
+line at level 2 plus a spurious `# T`. The output moved towards the ground truth on both text and
+level and the tree edit distance preferred two nodes with one of them wrong; the same document's NID
+rises. That corpus puts two documents down even when handed its own exact 25 headings, so no heading
+change on it can raise the mean and leave every document in place.
+
+**ParseBench v1 and ParseBench-2 both rise overall and both lose individual pages**, which is
+decision #184's shape exactly. On v1's 2,553 examples every dimension's rule pass rate is up or
+unmoved — `chart` 0.17299 and `table`'s record match 0.52614 do not move at all, `layout`
+0.76816 → 0.76851, `text_content` 0.65860 → 0.65861, `text_formatting` 0.45263 → **0.45312** — and
+`text_formatting`'s composites rise with it: title accuracy 0.483799 → 0.484994, semantic
+formatting 0.516439 → 0.516985, title hierarchy 0.456489 → 0.458144. **30 pages fall against 55
+that rise**, worst `Official Statement_2025_0_p88` −0.1111 on layout. What dips is `text_content`'s
+faithfulness (0.675069 → 0.675001), text correctness (0.708288 → 0.708110) and bag-of-digits
+(0.736051 → 0.734785), and three of layout's detection metrics: splitting lines raises the
+prediction count, so `precision_Text` goes 0.405302 → 0.403449 while `recall_Section` climbs
+0.576363 → **0.592203**. The rises are the multi-column set by name —
+`text_multicolumns__2colmercedes` +0.1333, `__4c` +0.0400, `__paper2` +0.0312 — which is the
+population the repair is about. On ParseBench-2's 4,317 examples across 13 subsets the overall goes
+0.547004 → **0.547083**, with `formatting` 0.713699 → 0.714186 and `forms` 0.684852 → 0.684943 up,
+`layout` 0.617549 → 0.617441 down, and `text`, `tables` and `charts` unmoved; 55 examples lose a
+metric against 72 that gain one, and 21 subset aggregates fall against 26 that rise. Worst
+`fillable_forms/sfn01059__p1` 0.5714 → 0.0000 on `form_kv_md_id_f1_lenient`, then
+`forms/filled__us--10_Schedule-C--p1__typed` −0.1818 on checkboxes and
+`dense_tables/dense_table_205` −0.1500 on heading formatting.
+
+**Each of the two ParseBench-2 documents that the refused floor took off a perfect score is back at
+1.0000**, which is the check that found the floor wrong: a document already scoring 1.0000 is the
+one case where "the metric preferred the wrong shape" cannot be the explanation, because the metric
+and the document agreed completely before the change.
+
+The private corpus changes 12 of 201 and **all 12 keep their own text byte for byte** — the anchor
+map's `source` bytes and the emitted and dropped counters are identical on every one, so only
+Markdown syntax moved. The made-up resume and financial sets move **0 of 1,743** numeric fields. The
+integration track's 82 made-up resumes are byte-identical and 48 of its 49 test PDFs are; its 27
+scored real resumes move 0 of 84 per-file cells, though three had an education block rewritten where
+the keys score 0 either way — so that corpus cannot detect an education regression, and a resume
+whose education reads correctly is untested anywhere. **Its corpora cannot reach the one-character
+clause at all**: 103 runs over 103 documents produce 184 single-glyph headings, every one a digit
+in a contents page's page-number column, no bare letter among them, and no short heading text lost
+anywhere — so a drop cap and an index letter are both rarer than that count suggests, and the
+clause's four calibration documents are four because the population is thin. Determinism: 878 documents, two runs
+byte-identical.
+
+**A third change measured beside these two is refused.** A caption ranking as no heading raises MHS
+to 0.731960, and takes `01030000000036` from 0.4350 to **0.0000**: its only ranked line *was* its
+caption, and one ranked line keeps every label at level 7, so narrowing it leaves the document
+writing no `#` at all. `docs/OPEN-WORK.md` §4 carries it as a question for the owner.
+
+`heading_inference_rule` moves `type-size-v8` → `type-size-v9` and `profile_sha256` with it.
+`markdown_rule`, `html_rule` and `elements_rule` do **not** move: nothing in those projections
+changed, and `ELEMENTS_RULE_V3`'s own contract sends a change to a reader rule it reads — the layout
+units, the furniture, the headings, the figures — to the record's `profile_sha256` instead. The
+`elements` view does change, on 693 of the 7,670 public documents and 10 of the private 201.
+
 ### A string is checked for escapes before it is copied
 
 **The canonical writer branched on every byte of every string and key**, and nearly none needs an

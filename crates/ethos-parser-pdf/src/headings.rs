@@ -277,6 +277,9 @@ pub(crate) struct Line {
     sentence: bool,
     /// The one fact of position `type-size-v3` reads, measured by its caller (decision #38).
     isolated: bool,
+    /// The line's one character other than whitespace, where it has exactly one (`type-size-v9`).
+    /// The verdict on it needs the body em and so belongs in [`Line::is_heading`], not here.
+    single_character: Option<char>,
     /// How deep the line's own section number goes: 2 for `2.1 Methods`, and 1 for a line with
     /// no number, a number of one part, or an appendix's (`B.1`, decision #174). [`section_depth`].
     depth: u8,
@@ -301,6 +304,13 @@ impl Line {
             letters: text.chars().filter(|c| c.is_alphabetic()).count() as u64,
             sentence: text.starts_with(char::is_lowercase) || text.ends_with('.'),
             isolated,
+            single_character: {
+                let mut seen = text.chars().filter(|c| !c.is_whitespace());
+                match (seen.next(), seen.next()) {
+                    (Some(one), None) => Some(one),
+                    _ => None,
+                }
+            },
             depth: section_depth(text),
             key: {
                 use std::hash::{Hash, Hasher};
@@ -322,18 +332,60 @@ impl Line {
     /// 2. at least one run has a measurable em;
     /// 3. the line's text is not whitespace only;
     /// 4. the page did not mark the line an `/Artifact`;
-    /// 5. no run of it is a table's.
+    /// 5. no run of it is a table's;
+    /// 6. where it holds **one** character other than whitespace, that character is a decimal digit
+    ///    or the line is not set at display size — [`Line::one_character_reads`] (`type-size-v9`).
     ///
-    /// The sixth — the document declares no structure — is the caller's, because it is a fact
+    /// The seventh — the document declares no structure — is the caller's, because it is a fact
     /// about the document and this sees one line.
     ///
     /// **The whole line, never its tallest run** (§3.3): a drop cap or a single display glyph set
     /// in body text makes a line's maximum large and leaves its minimum at body size, and a heading
-    /// is a line whose type is large throughout. That is why the reduction keeps the minimum.
+    /// is a line whose type is large throughout. That is why the reduction keeps the minimum — and
+    /// why clause 6 is needed as well: the minimum holds a drop cap down only while the body text
+    /// beside it is on the line, and a drop cap at the head of a column is a line of its own.
     pub(crate) fn is_heading(self, body_em: i64) -> bool {
         match self.min_em {
-            Some(em) if self.is_candidate() => HEADING_CUT_DEN * em >= HEADING_CUT_NUM * body_em,
+            Some(em) if self.is_candidate() && self.one_character_reads(em, body_em) => {
+                HEADING_CUT_DEN * em >= HEADING_CUT_NUM * body_em
+            }
             _ => false,
+        }
+    }
+
+    /// Clause 6: whether a line of **one** character other than whitespace is read at all. A line
+    /// of two or more passes; a line of none is no candidate.
+    ///
+    /// **A decimal digit always reads**: a page sets a chapter's number in digits, and
+    /// `01030000000021`'s ground truth opens `# 2` over `# The Lost Homeland`.
+    ///
+    /// **A single letter reads unless the line is set at display size**, at [`DROP_CAP_EM`] times
+    /// the body em or more. The two shapes this separates are both real and the constant is read
+    /// off the first one's definition rather than fitted to documents: a **drop cap** is sunk into
+    /// the lines it opens, so its type spans two or more of them and is at least twice the body's —
+    /// `01030000000079`'s `I` and `01030000000080`'s `T`, each of which became its document's
+    /// level 1 the moment a line stopped being the whole baseline. An **alphabetical index's
+    /// section letter** stands alone at heading size, a little above the body — ParseBench-2's
+    /// `text_misc__overlapping` heads its sections `# M`, `# O`, `# P` and
+    /// `text_multicolumns__3collist` heads two with `# U` and `# V`, in its ground truth, and a
+    /// flat floor on character count deleted all five.
+    ///
+    /// **Any other single character reads at no size.** A letter or a digit can be a section of a
+    /// document; a mark standing alone is a folio's rule, a bullet, an ampersand between two halves
+    /// of a title or a dingbat, and is none at any type size. `01030000000184` draws a bare `↑` a
+    /// little over its body em and it was the document's level 4; the size test alone would admit
+    /// it, because it is not drop-cap sized — it is excluded for what it is instead.
+    ///
+    /// **It reads type and nothing else**, as every other clause of this rule does: the body em
+    /// and the line's own minimum, both already in hand. A drop cap could be told from an index
+    /// letter by position — a drop cap has its paragraph beside it — and decision #29's rider
+    /// forbids this file from reading position, so it does not.
+    fn one_character_reads(self, em: i64, body_em: i64) -> bool {
+        match self.single_character {
+            None => true,
+            Some(one) if ethos_parser_core::assist::is_digit(one) => true,
+            Some(one) if one.is_alphabetic() => em < DROP_CAP_EM * body_em,
+            Some(_) => false,
         }
     }
 
@@ -406,6 +458,28 @@ pub(crate) fn section_number(text: &str) -> Option<u8> {
 fn section_depth(text: &str) -> u8 {
     section_number(text).unwrap_or(1)
 }
+
+/// Fewest characters other than whitespace a **bold** line may hold and still be read as a heading
+/// (`type-size-v3`, decision #38). One glyph is a folio, a bullet or an ampersand standing between
+/// two halves of a title; the bold clause has asked this since #38 and it is unchanged.
+///
+/// **The size clause does not ask it.** `type-size-v9` first gave it this floor too and that was
+/// wrong: a single letter heading an alphabetical index's section is a section of the document, and
+/// the floor deleted five such headings whose ground truth names them. The size clause asks
+/// [`Line::one_character_reads`] instead, which separates the two by type.
+pub(crate) const MIN_HEADING_CHARS: u64 = 2;
+
+/// How much larger than the body em a line of one character must be set for the size clause to read
+/// it as a **drop cap** rather than a heading: twice, or more.
+///
+/// **Read off a drop cap's definition, not fitted to a corpus.** A drop cap is sunk into the lines
+/// it opens — two at the least, which is what makes it a drop cap rather than a large initial — so
+/// its type is at least twice the type of the lines beside it. An alphabetical index's section
+/// letter is set at heading size, which clause 1 already puts at 1.2x the body and which no index
+/// measured here sets at twice. The two documents at each end are thin — four in all, and the
+/// integration track found none in 103 further runs — so this is a bound with a reason rather than
+/// an optimum, exactly as [`HEADING_CUT_NUM`] is.
+pub(crate) const DROP_CAP_EM: i64 = 2;
 
 /// Most characters a bold line may hold and still be read as a heading (`type-size-v3`): a
 /// section heading is a label, and a longer bold line is a bold sentence. LiteParse's figure.
@@ -549,7 +623,7 @@ impl Levels {
             && line.is_candidate()
             && line.all_bold
             && line.min_em.is_some_and(|em| bin(em) >= self.bold_em)
-            && (2..=BOLD_HEADING_MAX_CHARS).contains(&line.chars)
+            && (MIN_HEADING_CHARS..=BOLD_HEADING_MAX_CHARS).contains(&line.chars)
             && 2 * line.letters >= line.chars
             && !line.sentence
     }
@@ -563,10 +637,39 @@ impl Levels {
     }
 }
 
+/// [`Line::is_heading`] for a one-run line reading `text`, where what the characters *are* matters
+/// and not only how many — which [`is_heading`]'s stand-in text cannot say.
+#[cfg(test)]
+fn single(em: Option<i64>, text: &str, body_em: i64) -> bool {
+    Line::of(
+        &[Typed {
+            em,
+            chars: text.chars().count() as u64,
+            blank: text.trim().is_empty(),
+            artifact: false,
+            table_owned: false,
+            bold: false,
+        }],
+        text,
+        false,
+    )
+    .is_heading(body_em)
+}
+
 /// [`Line::of`] then [`Line::is_heading`], for a line whose runs are at hand.
 #[cfg(test)]
 fn is_heading(line: &[Typed], body_em: i64) -> bool {
-    Line::of(line, "", false).is_heading(body_em)
+    // The runs carry their character counts and whether they are whitespace, but not their text,
+    // and the size clause counts the line's characters other than whitespace — so the stand-in
+    // text is as long as the runs say the line is, and blank where they say it is blank.
+    let text: String = line
+        .iter()
+        .map(|run| {
+            let fill = if run.blank { ' ' } else { 'x' };
+            std::iter::repeat_n(fill, run.chars as usize).collect::<String>()
+        })
+        .collect();
+    Line::of(line, &text, false).is_heading(body_em)
 }
 
 #[cfg(test)]
@@ -772,6 +875,55 @@ mod tests {
     fn a_tall_glyph_does_not_make_a_line_a_heading() {
         let line = [run(Some(4000), "T"), run(Some(1000), "he rest of the line")];
         assert!(!is_heading(&line, 1000));
+    }
+
+    /// **A drop cap is no heading; an index's section letter is** (`type-size-v9`, decision #187).
+    ///
+    /// The size clause had no floor on characters at all, so where the line beside it did not hold
+    /// it down — a drop cap at the head of a column, read as its own line once a line stopped being
+    /// every run of the page at one baseline — one letter was the document's level 1. A flat
+    /// two-character floor fixed that and deleted five real headings: an alphabetical index heads
+    /// its sections with one letter, and ParseBench-2's ground truth names `# M`, `# O`, `# P`,
+    /// `# U` and `# V`. The two shapes are separated by type instead, at [`DROP_CAP_EM`] times the
+    /// body em.
+    #[test]
+    fn a_drop_cap_is_no_heading_and_an_index_letter_is() {
+        // Sunk into the lines it opens, so twice the body em at the least: a drop cap.
+        assert!(!single(Some(4000), "T", 1000), "a drop cap, 4x the body");
+        assert!(!single(Some(2000), "T", 1000), "a drop cap, exactly 2x");
+        // A mark standing alone is no section at any size: a folio's rule, a bullet, an ampersand
+        // between two halves of a title. `01030000000184`'s bare `\u{2191}` sits just over its
+        // body em, so the size test alone would admit it.
+        assert!(!single(Some(4000), "&", 1000), "a mark at display size");
+        assert!(
+            !single(Some(1300), "\u{2191}", 1000),
+            "a mark just over the body em"
+        );
+        // Standing alone a little over the body: an alphabetical index's section letter.
+        assert!(single(Some(1900), "M", 1000), "an index letter under 2x");
+        assert!(
+            single(Some(1200), "V", 1000),
+            "an index letter at the heading cut"
+        );
+        // Below the heading cut nothing is a heading, whatever the character.
+        assert!(!single(Some(1100), "M", 1000), "under the 1.2x cut");
+        // **A chapter's number reads at any size**: `01030000000021`'s ground truth opens `# 2`
+        // over `# The Lost Homeland`, and a page sets a chapter number in digits.
+        assert!(
+            single(Some(4000), "2", 1000),
+            "a chapter number at display size"
+        );
+        assert!(
+            single(Some(4000), "\u{667}", 1000),
+            "another script's digit"
+        );
+        // Two characters are read as they always were, display size or not.
+        assert!(is_heading(&[run(Some(4000), "IV")], 1000), "two characters");
+        // Whitespace does not make the count: `T ` is one character a reader sees.
+        assert!(!is_heading(
+            &[run(Some(4000), "T"), run(Some(4000), " ")],
+            1000
+        ));
     }
 
     /// A heading drawn as several runs is one heading: every run clears the cut.
