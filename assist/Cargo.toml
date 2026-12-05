@@ -18,3 +18,10 @@ debug = false
 # Its own workspace and its own toolchain (rust-toolchain.toml): a member of neither the engine's
 # workspace nor the recognizer's, so neither of their lockfiles moves for hayro's crates.
 [workspace]
+# The vendored crate is a dependency, not a member: it keeps upstream's formatting and lints.
+exclude = ["vendor"]
+
+# hayro 0.7.1 with a render that leaves images out, so its pixels are the same on every CPU:
+# vendor/hayro-0.7.1/ETHOS-PATCH.md. `render` itself draws as upstream does.
+[patch.crates-io]
+hayro = { path = "vendor/hayro-0.7.1" }

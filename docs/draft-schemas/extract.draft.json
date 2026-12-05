@@ -62,7 +62,7 @@
       "items": {
         "$ref": "#/$defs/page_extract"
       },
-      "$comment": "Per-page results for the PROCESSED pages only. A page missing from this list was not read, and `assurance.page_states` says which of the reasons applied — its absence here is never evidence that the page holds no text. A test asserts pages.length == coverage.pages_processed."
+      "$comment": "Per-page results for the pages READ. A page missing from this list was not read, and `assurance.page_states` says which of the reasons applied — its absence here is never evidence that the page holds no text, and neither is an empty run list on a page whose state is `unsupported` (decision #190): it was read, and every run it draws was lost."
     },
     "outlines": {
       "type": "array",

@@ -117,7 +117,9 @@ pub const MARKDOWN_ARTIFACT_TYPE: &str = "ethos.markdown.v1";
 /// that ignores unknown keys still reads every field it knew — but a reader that *needs* to know
 /// whether a merge was flattened can tell the two shapes apart, which is the only reason a shape
 /// version exists.
-pub const MARKDOWN_SCHEMA_VERSION: &str = "1.1.0";
+///
+/// `1.2.0` at decision #189: the artifact gained `source_losses`, always written.
+pub const MARKDOWN_SCHEMA_VERSION: &str = "1.2.0";
 
 /// The projection rule in force: block structure — GFM tables and tagged lists — with headings
 /// from what the document declares **or, since decision #29, from the type an untagged page
@@ -1266,6 +1268,10 @@ pub struct MarkdownArtifact {
     pub anchor_map: AnchorMap,
     /// The census of what reached the Markdown and what did not.
     pub coverage: Coverage,
+    /// What the source lost before the record, by page (decision #189):
+    /// [`crate::Assurance::source_losses`]. **An empty array rather than an absent key**, as
+    /// [`Coverage::structural_erasures`] is.
+    pub source_losses: Vec<crate::SourceLoss>,
     /// What of a drafting model's blocks this artifact writes and leaves out, page by page
     /// (decision #147). Present exactly where the record holds an `assist` key.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3784,6 +3790,13 @@ pub(crate) const PAGE_FURNITURE_NOT_PROJECTED: &str = "page-furniture-not-projec
 /// [`PAGE_FURNITURE_NOT_PROJECTED`] is, and only with the option.
 pub(crate) const FLAGGED_TEXT_NOT_PROJECTED: &str = "flagged-text-not-projected-v1";
 
+/// Extracted runs left out because their page was read from its drawing in their place (decision
+/// #199): every one on a page `broken-font-page-recognized` names, whose recognized runs are
+/// written instead. Counted as a page a drafting model's reading replaces is
+/// (`replaced-by-proposed-page-v1`); the representation keeps every run. Only on a record read
+/// with `--ocr-undecoded`.
+pub(crate) const REPLACED_BY_RECOGNIZED_PAGE: &str = "replaced-by-recognized-page-v1";
+
 /// Runs written without their style's marks because the caller asked for unstyled text (decision
 /// #158, [`ProjectionOptions::unstyled`]): counted once per run written where the styled text
 /// would have marked it — bold, italic, a strikeout, an underline, a superscript or a subscript —
@@ -5205,6 +5218,10 @@ pub(crate) fn markdown_of(
         .collect();
     furniture.extend(&repeated);
     furniture.extend(replaced.into_iter().flatten());
+    // Decision #199: a page read from its drawing writes its recognized runs, and its extracted
+    // runs, which the record keeps, go as a swapped page's do.
+    let read_instead = repr.runs_read_instead();
+    furniture.extend(&read_instead);
     let mut cursor = plan.map(crate::proposed::Plan::cursor);
     // Decision #138: the runs that open a list item on request, and the unit of the one open.
     let items = if options.infer_lists {
@@ -5234,6 +5251,8 @@ pub(crate) fn markdown_of(
                 REPEATED_TABLE_HEADER_NOT_PROJECTED
             } else if replaced.is_some_and(|r| r.contains(id)) {
                 crate::proposed::REPLACED_BY_PROPOSED_PAGE
+            } else if read_instead.contains(id) {
+                REPLACED_BY_RECOGNIZED_PAGE
             } else {
                 PAGE_FURNITURE_NOT_PROJECTED
             })
@@ -5253,6 +5272,7 @@ pub(crate) fn markdown_of(
             // ended them, so the blocks either side are the default's with that block cut out.
             if code == PAGE_FURNITURE_NOT_PROJECTED
                 || code == crate::proposed::REPLACED_BY_PROPOSED_PAGE
+                || code == REPLACED_BY_RECOGNIZED_PAGE
             {
                 open_item = None;
                 if last.is_some() {
@@ -5820,6 +5840,7 @@ pub(crate) fn markdown_of(
         markdown,
         anchor_map,
         coverage,
+        source_losses: payload.assurance.source_losses(),
         proposed: cursor.map(crate::proposed::Cursor::finish),
     };
     artifact.validate()?;

@@ -309,6 +309,14 @@ pub mod codes {
     /// profile that pins none, a page `--ocr` would read is counted here as `ocr-not-requested`
     /// (decision #132).
     pub const SCANNED_PAGE_NOT_RECOGNIZED: &str = "scanned-page-not-recognized";
+    /// A page its fonts left text undecoded on, read from its drawing instead under a profile that
+    /// pins a renderer (decision #199). Page-scoped. Its extracted runs stay in the record, in no
+    /// line, block or table, and Markdown, HTML and the element view write its recognized runs in
+    /// their place.
+    pub const BROKEN_FONT_PAGE_RECOGNIZED: &str = "broken-font-page-recognized";
+    /// Such a page not read from its drawing, its reason named in the detail (decision #199). It
+    /// keeps its extracted runs as they were.
+    pub const BROKEN_FONT_PAGE_NOT_RECOGNIZED: &str = "broken-font-page-not-recognized";
     /// Recognized words left unwritten because the page's visible box does not show where they lie.
     pub const RECOGNIZED_WORDS_OUTSIDE_VISIBLE_BOX: &str = "recognized-words-outside-visible-box";
     /// Recognized words left unwritten because a drawn run's box lies where they would, on a page
@@ -385,6 +393,16 @@ pub mod codes {
     /// statement, read as written, and counted because nothing downstream can otherwise tell it
     /// from a substitution.
     pub const REPLACEMENT_CHARACTER_IN_TEXT: &str = "replacement-character-in-text";
+    /// Text runs holding a control character that is not white space (decision #192).
+    ///
+    /// Document-scoped, conditional and counted, as [`REPLACEMENT_CHARACTER_IN_TEXT`] is: the
+    /// character is kept as read, mostly as a font of the document maps a code to it, and a font's
+    /// character map can be wrong in a way nothing downstream can otherwise see. A fact, not a
+    /// verdict on the text.
+    pub const CONTROL_CHARACTER_IN_TEXT: &str = "control-character-in-text";
+    /// Text runs holding a private-use character (decision #192). Counted as
+    /// [`CONTROL_CHARACTER_IN_TEXT`] is: Unicode gives such a value no meaning of its own.
+    pub const PRIVATE_USE_CHARACTER_IN_TEXT: &str = "private-use-character-in-text";
     /// `/ActualText`, `/Alt` and `/E` are not read (review 2026-09-26).
     ///
     /// **Document-scoped and conditional**: declared where a marked-content property list or a
@@ -532,6 +550,20 @@ pub mod codes {
     /// content would be text this engine authored.
     pub const STRUCTURE_ITEM_WITHOUT_CONTENT: &str = "structure-item-without-content";
 
+    /// The structure tree names an object **the file does not hold**.
+    ///
+    /// Document-scoped and conditional. A `/K` reference to an object the cross-reference table
+    /// lists as no object in use, as at offset 0, is read as the null PDF 32000-1 §7.3.10 makes it,
+    /// and counted. Whatever element the author meant there is in no role path.
+    pub const STRUCTURE_REFERENCE_UNDEFINED: &str = "structure-reference-undefined";
+
+    /// A page this reader could not read, while others in the document read (decision #197).
+    ///
+    /// Page-scoped and conditional, with `lost` 1: the page. Its state is `unsupported` or
+    /// `failed`, as the error was; the detail holds the error. A document none of whose pages
+    /// read is refused with its first page's error instead, as before.
+    pub const PAGE_NOT_READ: &str = "page-not-read";
+
     /// The structure tree describes a `/Table` that no detector found.
     ///
     /// Document-scoped and conditional. The tree's claim is reported and **no table is emitted
@@ -624,33 +656,38 @@ pub struct Limitation {
     pub detail: String,
     /// How far the limitation reaches.
     pub scope: LimitationScope,
+    /// How many of what `code` counts this page lost. Absent where the limitation counts no loss
+    /// (decision #189).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lost: Option<u32>,
+    /// How many of the same this page kept, where that is counted too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<u32>,
 }
 
 impl Limitation {
     /// A limitation of the profile itself.
     pub fn profile(code: &str, detail: impl Into<String>) -> Self {
-        Self {
-            code: code.to_string(),
-            detail: detail.into(),
-            scope: LimitationScope::Profile,
-        }
+        Self::new(code, detail, LimitationScope::Profile)
     }
 
     /// A limitation of this document under this profile.
     pub fn document(code: &str, detail: impl Into<String>) -> Self {
-        Self {
-            code: code.to_string(),
-            detail: detail.into(),
-            scope: LimitationScope::Document,
-        }
+        Self::new(code, detail, LimitationScope::Document)
     }
 
     /// A limitation of one 1-based page.
     pub fn page(index: u32, code: &str, detail: impl Into<String>) -> Self {
+        Self::new(code, detail, LimitationScope::Page(index))
+    }
+
+    fn new(code: &str, detail: impl Into<String>, scope: LimitationScope) -> Self {
         Self {
             code: code.to_string(),
             detail: detail.into(),
-            scope: LimitationScope::Page(index),
+            scope,
+            lost: None,
+            kept: None,
         }
     }
 
@@ -663,6 +700,25 @@ impl Limitation {
         list.sort();
         list.dedup();
     }
+}
+
+/// What one page of the source lost before the record, as every projection carries it (decision
+/// #189): a [`Limitation`] that counts a loss, without its prose.
+///
+/// **A fact the record states, not a census of its own.** [`crate::Coverage`] counts what a
+/// projection left out of the record; this is what the record never held.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SourceLoss {
+    /// The limitation's code, which says what is counted.
+    pub code: String,
+    /// The **1-based** page.
+    pub page: u32,
+    /// How many the page lost.
+    pub lost: u32,
+    /// How many it kept, where that is counted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kept: Option<u32>,
 }
 
 impl Capabilities {
@@ -1448,6 +1504,29 @@ impl Assurance {
         }
     }
 
+    /// What the source lost before the record: every page-scoped limitation that counts a loss, by
+    /// code and then page. Empty where nothing counted was lost.
+    ///
+    /// A document-scoped limitation is not one: a document's total is the sum of its pages', and
+    /// listing both would count each loss twice.
+    pub fn source_losses(&self) -> Vec<SourceLoss> {
+        let mut losses: Vec<SourceLoss> = self
+            .limitations
+            .iter()
+            .filter_map(|l| match (l.scope, l.lost) {
+                (LimitationScope::Page(page), Some(lost)) => Some(SourceLoss {
+                    code: l.code.clone(),
+                    page,
+                    lost,
+                    kept: l.kept,
+                }),
+                _ => None,
+            })
+            .collect();
+        losses.sort();
+        losses
+    }
+
     /// Whether every gap names a limitation this artifact actually declares.
     ///
     /// The cross-check that keeps page states and limitations from drifting: a page pointing at
@@ -1591,6 +1670,61 @@ mod tests {
     }
     use super::*;
     use crate::c14n::c14n_bytes;
+
+    /// **A loss is a page's count, in page order, and a limitation without one is none.** The list
+    /// of limitations sorts by `detail`, where page 2's `10 text run(s)` precedes page 1's `3`.
+    #[test]
+    fn source_losses_are_the_counted_pages_in_page_order() {
+        let counted = |page, lost, kept| Limitation {
+            lost: Some(lost),
+            kept,
+            ..Limitation::page(page, "b-code", format!("{lost} text run(s)"))
+        };
+        let mut limitations = vec![
+            Limitation {
+                lost: Some(13),
+                ..Limitation::document("b-code", "the document's total, which the pages state")
+            },
+            counted(1, 3, Some(4)),
+            counted(2, 10, None),
+            Limitation {
+                code: "a-code".into(),
+                ..counted(9, 1, None)
+            },
+            Limitation::page(3, "c-code", "a gap nobody counted"),
+        ];
+        Limitation::normalize(&mut limitations);
+        let state = |index| PageStateEntry {
+            index,
+            state: PageState::Processed,
+        };
+        let a = Assurance::new(
+            Capabilities::default(),
+            9,
+            (1..=9).map(state).collect(),
+            limitations,
+        )
+        .expect("nine processed pages reconcile");
+        let losses = serde_json::to_value(a.source_losses()).expect("serializes");
+        assert_eq!(
+            losses,
+            serde_json::json!([
+                { "code": "a-code", "page": 9, "lost": 1 },
+                { "code": "b-code", "page": 1, "lost": 3, "kept": 4 },
+                { "code": "b-code", "page": 2, "lost": 10 },
+            ])
+        );
+    }
+
+    /// The counts are keys only where something was counted, so a limitation that states none has
+    /// the bytes it always had.
+    #[test]
+    fn a_limitation_without_counts_writes_no_count_keys() {
+        let wire = serde_json::to_value(Limitation::page(1, "a-code", "nothing counted"))
+            .expect("serializes");
+        let keys: Vec<&String> = wire.as_object().expect("an object").keys().collect();
+        assert_eq!(keys, ["code", "detail", "scope"]);
+    }
 
     fn states(v: &[(u32, PageState)]) -> Vec<PageStateEntry> {
         v.iter()

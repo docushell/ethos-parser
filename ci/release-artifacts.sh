@@ -61,9 +61,9 @@
 # `ethos-parser-assist`, the assist lane's own process (assist/README.md), is a third workspace on
 # its own pinned compiler (assist/rust-toolchain.toml), built and staged beside the engine in the
 # same way. Its fingerprint row is `identity`, which names the build, hayro's version and the page
-# rule, so every runner must print the same one. Its `render` pixels are not compared: vello_cpu
-# picks SIMD paths at run time, and pixels on other CPUs are unmeasured (assist/README.md). Its
-# `ask` and `check` need a model server. An archive holds the three binaries, LICENSE, NOTICE and
+# rule, so every runner must print the same one. Its `render` pixels are not compared: with images
+# drawn they differ between CPUs, and `render --without-images` is pinned by ci.yml's
+# `assist-platforms` instead (assist/README.md). Its `ask` and `check` need a model server. An archive holds the three binaries, LICENSE, NOTICE and
 # README.md and nothing else (`archive_holds_only`), so no model file ships, whatever its name
 # (the owner, 2026-11-15). The lane's model runs in a server the user starts, and the
 # recognizer's models are built into its binary.

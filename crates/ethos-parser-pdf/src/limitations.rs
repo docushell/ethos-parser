@@ -173,14 +173,18 @@ pub fn backend_limitations() -> Vec<Limitation> {
         ),
         Limitation::profile(
             PREDEFINED_CMAPS_NOT_VENDORED,
-            "The Adobe predefined CJK CMaps are not vendored. A document that draws text with a \
-             font naming one is refused with a named error rather than decoded approximately, \
-             because a substituted character is a character the document does not contain. If \
-             those files land, `cmap_data_version` changes and artifacts from before and after \
-             become correctly non-comparable. Adobe's CID-to-Unicode mappings for its own \
-             character collections are vendored (`annex-d-encodings-5`): a font under \
-             `/Identity-H` with no `/ToUnicode`, whose `/CIDSystemInfo` names Adobe-Japan1, \
-             -GB1, -CNS1, -Korea1 or -KR, is read through them.",
+            "The Adobe predefined CJK CMaps are not vendored. A page that draws text with a font \
+             naming one is not read, and a document none of whose pages read is refused, with a \
+             named error, rather than decoded approximately, because a substituted character is \
+             a character the document does not contain — save the eighteen `Uni*-UCS2` and `Uni*-UTF16` CMaps of PDF 32000-1 Table 118, whose \
+             codes are their characters' own Unicode values and are read as such \
+             (`annex-d-encodings-6`); a font under one carries no widths, because its CIDs, by \
+             which `/W` is keyed, need the CMap file. If the CMap files land, \
+             `cmap_data_version` changes and artifacts from before and after become correctly \
+             non-comparable. Adobe's CID-to-Unicode mappings for its own character collections \
+             are vendored (`annex-d-encodings-5`): a font under `/Identity-H` with no \
+             `/ToUnicode`, whose `/CIDSystemInfo` names Adobe-Japan1, -GB1, -CNS1, -Korea1 or \
+             -KR, is read through them.",
         ),
     ]
 }
@@ -196,12 +200,14 @@ pub fn classify_limitations(sample_pages: u32) -> Vec<Limitation> {
 
     out.push(Limitation::profile(
         CLASSIFY_READS_NO_STRUCTURE_TREE,
-        "Classification reads no structure tree and interprets no text: it counts operators, \
-         images, paths and annotations over the sampled pages. A malformed structure tree — one \
-         whose elements cite each other in a cycle, say — is found by `extract`, which refuses \
-         the document for it. **So exit 0 here is not a prediction that `extract` will succeed**, \
-         and a caller that needs one must run `extract`. Measured over 297 PDFs: 1 classifies \
-         cleanly and is refused by `extract`.",
+        "Classification reads no structure tree, and interprets text only to count the runs a \
+         sampled page loses to its fonts and keeps: the rest is operators, images, paths and \
+         annotations, counted. Where it cannot interpret a page's text that page's two run counts \
+         are null, and `extract` does not read that page, and refuses the document if no page \
+         reads. A malformed structure tree — one whose elements cite each other in a cycle, \
+         say — is found by `extract`, which refuses the document for it. **So exit 0 here is \
+         not a prediction that `extract` will succeed**, and a caller that needs one must run \
+         `extract`. Measured over 297 PDFs: 1 classifies cleanly and is refused by `extract`.",
     ));
 
     out.push(Limitation::profile(
@@ -430,6 +436,62 @@ pub fn broken_font_encoding(runs_dropped: u32, detail: &str) -> Limitation {
              profile had no character for it. Whether the cause is a damaged font, an encoding this \
              profile does not vendor, or a defect in this reader is NOT decided here. Detail: \
              {detail}"
+        ),
+    )
+}
+
+/// The same gap as [`broken_font_encoding`], stated on the page it cost: how many runs the page
+/// lost and how many it kept. The document total names no page, so a page that kept 2 of its 317
+/// runs read as whole, and `page_binding_status` called a negative search over it a real
+/// observation. Two counts and no ratio: the reader judges.
+///
+/// `kept` counts runs read from the page's own text, not recognized ones.
+pub fn broken_font_encoding_on_page(page: u32, lost: u32, kept: u32) -> Limitation {
+    Limitation {
+        lost: Some(lost),
+        kept: Some(kept),
+        ..Limitation::page(
+            page,
+            BROKEN_FONT_ENCODING,
+            format!(
+                "{lost} text run(s) lost, {kept} kept: this profile could not map the lost runs' \
+                 character codes, so they are omitted and this page's text is incomplete. A short \
+                 or empty run list on this page is a declared gap, not a sparse page."
+            ),
+        )
+    }
+}
+
+/// A page its fonts left text undecoded on, read from its drawing instead (decision #199): drawn
+/// whole without its images and read by the recognizer the profile pins. Its `words` recognized
+/// runs are arranged as the page's text and written in Markdown, HTML and the element view; its
+/// `kept` extracted runs stay in the record, after them, in no line, block or table, and those
+/// views leave them out. No `lost`: [`broken_font_encoding_on_page`] counts what the fonts lost.
+pub fn broken_font_page_recognized(page: u32, words: u32, kept: u32) -> Limitation {
+    Limitation::page(
+        page,
+        ethos_parser_core::codes::BROKEN_FONT_PAGE_RECOGNIZED,
+        format!(
+            "This page's fonts left text undecoded, so the page was drawn without its images and \
+             read by the recognizer: its {words} recognized run(s) are the page's text in Markdown, \
+             HTML and the element view. Its {kept} extracted run(s) stay in this record, after \
+             them and in no line, block or table, and those views leave them out: text a font did \
+             decode may still not be the text the page shows."
+        ),
+    )
+}
+
+/// A page its fonts left text undecoded on that was not read from its drawing, and why (decision
+/// #199): the renderer would not draw it — `type3-glyph-images` where its Type3 glyphs draw images
+/// a drawing without images leaves out — or the recognizer did not read it. The page keeps its
+/// extracted runs as they were. The reason stays the first code in backticks of the detail.
+pub fn broken_font_page_not_recognized(page: u32, reason: &str) -> Limitation {
+    Limitation::page(
+        page,
+        ethos_parser_core::codes::BROKEN_FONT_PAGE_NOT_RECOGNIZED,
+        format!(
+            "This page's fonts left text undecoded, and the page was NOT read from its drawing: \
+             `{reason}`. Its text is its extracted runs, as without `--ocr-undecoded`."
         ),
     )
 }
@@ -725,6 +787,37 @@ pub fn structure_item_without_content(items: u32) -> Limitation {
              blank — only that the tree and the content stream disagree about what is marked."
         ),
     )
+}
+
+/// The document-scoped limitation for structure-tree references to objects the file does not hold.
+pub fn structure_reference_undefined(references: u32) -> Limitation {
+    Limitation::document(
+        ethos_parser_core::codes::STRUCTURE_REFERENCE_UNDEFINED,
+        format!(
+            "{references} reference(s) in this document's structure tree name an object the \
+             cross-reference table lists as no object in use, as a row at offset 0 does. Each is \
+             read as null, as PDF 32000-1 §7.3.10 reads a reference to an undefined object, so \
+             whatever element the author meant there is in no role path; a run it would have \
+             claimed is counted in `structure-mcid-unbound`. The text itself is read."
+        ),
+    )
+}
+
+/// A page this reader could not read, and why (decision #197). Its `lost` is 1, the page, so the
+/// projections carry it as `source_losses`.
+pub fn page_not_read(page: u32, error: &ethos_parser_core::EngineError) -> Limitation {
+    Limitation {
+        lost: Some(1),
+        ..Limitation::page(
+            page,
+            ethos_parser_core::codes::PAGE_NOT_READ,
+            format!(
+                "This page was NOT read, so nothing on it is in this artifact, and the \
+                 document's other pages are read. A page with no record here is a declared gap, \
+                 not a blank page. Why: {error}"
+            ),
+        )
+    }
 }
 
 /// The document-scoped limitation for `BDC` property lists supplied by name.
@@ -1047,32 +1140,46 @@ pub fn form_xobject_mcids_not_bound(sequences: u32) -> Limitation {
 /// The same gap as [`form_xobjects_not_descended`], stated on the page it cost (review 2026-09-26).
 /// Without the page, a page whose only drawing is an undescended form reads `processed` with
 /// no runs, and `page_binding_status` called a negative search over it a real observation.
+///
+/// Since decision #193 the count is the page's `lost` too, so the projections carry it as
+/// `source_losses`.
 pub fn form_xobjects_not_descended_on_page(page: u32, count: u32) -> Limitation {
-    Limitation::page(
-        page,
-        ethos_parser_core::codes::FORM_XOBJECTS_NOT_DESCENDED,
-        format!(
-            "{count} XObject(s) drawn on this page with `Do` were NOT entered, so any text they \
-             draw is absent from this page's runs. A short or empty run list on this page is a \
-             declared gap, not a sparse page."
-        ),
-    )
+    Limitation {
+        lost: Some(count),
+        ..Limitation::page(
+            page,
+            ethos_parser_core::codes::FORM_XOBJECTS_NOT_DESCENDED,
+            format!(
+                "{count} XObject(s) drawn on this page with `Do` were NOT entered, so any text \
+                 they draw is absent from this page's runs. A short or empty run list on this \
+                 page is a declared gap, not a sparse page."
+            ),
+        )
+    }
 }
 
 /// A scanned page the OCR profile's recognizer did not read, and why (v3, `docs/35-OCR-SCOPE.md`
 /// §7): never dropped in silence, because a page with no runs would otherwise read as blank. Read
 /// without `--ocr`, the reason is `ocr-not-requested` (decision #132).
-pub fn scanned_page_not_recognized(page: u32, reason: &str) -> Limitation {
-    Limitation::page(
-        page,
-        ethos_parser_core::codes::SCANNED_PAGE_NOT_RECOGNIZED,
-        format!(
-            "This page showed no text, or a few words over images that paint much of it \
-             (decision #161), and placed an image, and was NOT read by the recognizer: \
-             `{reason}`. The image's text, if it has any, is absent from this artifact. A run \
-             list empty or short on this page is a declared gap, not a blank page."
-        ),
-    )
+///
+/// `images` is the page's `lost` (decision #193): the images it draws, inline ones included, and
+/// any `Do` this reader could not resolve, none of them read. The projections carry it as
+/// `source_losses`. The reason stays the first code in backticks of the detail, where the CLI's
+/// hint reads it.
+pub fn scanned_page_not_recognized(page: u32, reason: &str, images: u32) -> Limitation {
+    Limitation {
+        lost: Some(images),
+        ..Limitation::page(
+            page,
+            ethos_parser_core::codes::SCANNED_PAGE_NOT_RECOGNIZED,
+            format!(
+                "This page showed no text, or a few words over images that paint much of it \
+                 (decision #161), and placed an image, and was NOT read by the recognizer: \
+                 `{reason}`. The image's text, if it has any, is absent from this artifact. A run \
+                 list empty or short on this page is a declared gap, not a blank page."
+            ),
+        )
+    }
 }
 
 /// Recognized words not written because no viewer shows where they lie (v3).
@@ -1231,6 +1338,37 @@ pub fn replacement_character_in_text(count: u32) -> Limitation {
              a run itself: a run holding a code no mapping names is omitted and counted under \
              `broken-font-encoding` instead, so a `U+FFFD` in this artifact's runs is always the \
              document's."
+        ),
+    )
+}
+
+/// Text runs holding a control character that is not white space (decision #192): a fact about
+/// the text, counted as [`replacement_character_in_text`] counts, and no judgement of it.
+pub fn control_character_in_text(count: u32) -> Limitation {
+    Limitation::document(
+        ethos_parser_core::codes::CONTROL_CHARACTER_IN_TEXT,
+        format!(
+            "{count} text run(s) hold a CONTROL CHARACTER that is not white space: a value in \
+             `U+0000`–`U+001F` or `U+007F`–`U+009F` other than tab, line feed, vertical tab, form \
+             feed, carriage return and next line. Each is kept as read: as a font of this document \
+             maps a code to it, or, in a recognized run, as the recognizer read it. A control \
+             character has no visible form, so what the glyph shows is named nowhere this reader \
+             looks."
+        ),
+    )
+}
+
+/// Text runs holding a private-use character (decision #192), counted as
+/// [`control_character_in_text`] is.
+pub fn private_use_character_in_text(count: u32) -> Limitation {
+    Limitation::document(
+        ethos_parser_core::codes::PRIVATE_USE_CHARACTER_IN_TEXT,
+        format!(
+            "{count} text run(s) hold a PRIVATE-USE character: a value in `U+E000`–`U+F8FF` or in \
+             planes 15 and 16. Each is kept as read: as a font of this document maps a code to it, \
+             or, in a recognized run, as the recognizer read it. Unicode gives such a value no \
+             meaning: what it stands for is agreed privately, by the font that draws it, and no \
+             other reader of this text is told."
         ),
     )
 }

@@ -495,6 +495,7 @@ fn simple_text_golden() {
     assert_eq!(p.path_operators, 0);
     assert_eq!(p.rectangles, 0);
     assert_eq!(p.annotations, 0);
+    assert_eq!((p.text_runs_lost, p.text_runs_kept), (Some(0), Some(1)));
 
     assert_eq!(exit_code(&Ok(c)), SIMPLE);
 }
@@ -589,6 +590,122 @@ fn an_acronym_dense_document_is_not_reported_as_textless() {
         "a document full of AC-2/SC-7 identifiers must not be reported as having no text"
     );
     assert!(!c.ocr_reasons.contains(&OcrNeedReason::SparseText));
+}
+
+/// **A page whose fonts lose its text names itself, with both counts** (decision #191).
+///
+/// Page 2 of this fixture draws the same seven runs as page 1 through a font that maps all but
+/// one. Nothing on either row said so, and a pipeline that routes on `ocr_reasons` kept both.
+#[test]
+fn a_page_that_loses_runs_is_named_with_both_counts() {
+    let c = run_ok(path_in("engine", "shared-content-stream/document.pdf"));
+    let rows: Vec<(Option<u32>, Option<u32>, bool)> = c
+        .pages
+        .iter()
+        .map(|p| {
+            let named = p.ocr_reasons.contains(&OcrNeedReason::BrokenFontEncoding);
+            (p.text_runs_lost, p.text_runs_kept, named)
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [(Some(0), Some(7), false), (Some(1), Some(6), true)],
+        "only the page that loses a run carries the reason"
+    );
+    assert!(c.ocr_reasons.contains(&OcrNeedReason::BrokenFontEncoding));
+    assert_eq!(exit_code(&Ok(c)), NEEDS_ATTENTION);
+}
+
+/// The reason is the limitation's code, so a caller matches one string on every surface.
+#[test]
+fn the_reason_is_spelled_as_the_record_spells_it() {
+    assert_eq!(
+        OcrNeedReason::BrokenFontEncoding.as_str(),
+        ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING
+    );
+}
+
+/// **A page with no text holds no runs, and a document that keeps none still classifies.**
+/// `extract` refuses the second, because its artifact would read as a blank document; a row that
+/// says 1 lost and 0 kept does not.
+#[test]
+fn a_page_that_keeps_nothing_is_told_from_a_page_that_draws_nothing() {
+    let blank = run_ok(conformance("failure/image-only-or-blank-page/document.pdf"));
+    for p in &blank.pages {
+        assert_eq!((p.text_runs_lost, p.text_runs_kept), (Some(0), Some(0)));
+    }
+    let bytes = with_page_content(|stream| {
+        stream.dict.remove(b"Filter");
+        // Codes the font's `/Encoding` gives no character.
+        stream.set_content(b"BT /F1 24 Tf (\\201\\215) Tj ET".to_vec());
+    });
+    let profile = Profile::default();
+    let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+    let c = ethos_parser_pdf::classify(&doc, &profile).expect("classifies");
+    let row = &c.pages[0];
+    assert_eq!((row.text_runs_lost, row.text_runs_kept), (Some(1), Some(0)));
+    assert!(row.ocr_reasons.contains(&OcrNeedReason::BrokenFontEncoding));
+    assert!(!row.ocr_reasons.contains(&OcrNeedReason::NoText));
+    ethos_parser_pdf::extract(&doc, &profile).expect_err("no run survives to extract");
+}
+
+/// **A page whose text is not interpreted has no counts, and answers as it did before there were
+/// any.** `extract` refuses the document, whose page shows text in a font it does not name. A zero
+/// here would say nothing was lost.
+#[test]
+fn a_page_whose_text_is_not_interpreted_states_no_counts() {
+    let bytes = with_page_content(|stream| {
+        stream.dict.remove(b"Filter");
+        stream.set_content(b"BT /NoSuchFont 24 Tf (text) Tj ET".to_vec());
+    });
+    let profile = Profile::default();
+    let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+    let c = ethos_parser_pdf::classify(&doc, &profile).expect("classifies");
+    let row = &c.pages[0];
+    assert_eq!((row.text_runs_lost, row.text_runs_kept), (None, None));
+    assert_eq!((row.text_operators, row.ocr_reasons.len()), (1, 0));
+    assert_eq!(exit_code(&Ok(c)), SIMPLE);
+    ethos_parser_pdf::extract(&doc, &profile).expect_err("extract refuses");
+}
+
+/// **The counts are `extract`'s own**, on every fixture both read: what a row says a page loses
+/// and keeps is what the record says it lost and kept.
+#[test]
+fn classify_counts_the_runs_extract_loses_and_keeps() {
+    let profile = Profile::default();
+    let (mut pages, mut lossy) = (0, 0);
+    for dir in std::fs::read_dir(repo_root().join("fixtures/engine")).expect("fixtures") {
+        let path = dir.expect("entry").path().join("document.pdf");
+        let Ok(doc) = Document::open(&path, &profile) else {
+            continue;
+        };
+        let (Ok(c), Ok(e)) = (
+            ethos_parser_pdf::classify(&doc, &profile),
+            ethos_parser_pdf::extract(&doc, &profile),
+        ) else {
+            continue;
+        };
+        let losses = e.assurance.source_losses();
+        for row in &c.pages {
+            let page = e.pages.iter().find(|p| p.index == row.index);
+            let kept = page.map_or(0, |p| p.runs.len()) as u32;
+            let lost = losses.iter().find(|l| l.page == row.index);
+            let lost = lost.map_or(0, |l| l.lost);
+            assert_eq!(
+                (row.text_runs_lost, row.text_runs_kept),
+                (Some(lost), Some(kept)),
+                "{} page {}",
+                path.display(),
+                row.index
+            );
+            pages += 1;
+            lossy += u32::from(lost > 0);
+        }
+    }
+    assert!(
+        pages > 50 && lossy > 1,
+        "{pages} pages, {lossy} of them lossy"
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -740,6 +857,15 @@ fn classification_declares_that_its_exit_0_is_not_an_extract_preflight() {
         assert!(
             declared[0].contains("not a prediction that `extract` will succeed"),
             "the declaration must say what it is for: {}",
+            declared[0]
+        );
+        // Decision #197: a page whose text cannot be interpreted fails alone (PR 83's review).
+        assert!(
+            declared[0].contains(
+                "`extract` does not read that page, and refuses the document if \
+                 no page reads"
+            ),
+            "{}",
             declared[0]
         );
     }

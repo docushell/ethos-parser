@@ -166,6 +166,10 @@ from its own lockfile, assist/Cargo.lock, and each release archive carries it
 beside ethos-parser. It holds no model, and no release carries a model file:
 the model runs in a server the user starts.
 
+assist/vendor/hayro-0.7.1 is hayro 0.7.1 (Apache-2.0 OR MIT, used here under
+Apache-2.0, Copyright (c) The Hayro Authors), with the changes recorded in
+assist/vendor/hayro-0.7.1/ETHOS-PATCH.md.
+
 Its renderer, hayro, builds in data that is not a crate:
 
 - hayro-interpret 0.7.0's standard-14 fonts, extracted from PDFium, under this

@@ -2057,7 +2057,7 @@ impl<'a> Interpreter<'a> {
             if !dropped {
                 match font.decode_code(code) {
                     Ok(s) => {
-                        text.push_str(s);
+                        text.push_str(&s);
                         kept_codes.push(code);
                         code_chars.push(s.chars().count());
                     }

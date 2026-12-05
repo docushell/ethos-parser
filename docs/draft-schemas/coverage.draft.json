@@ -69,7 +69,7 @@
         "pages_unsupported": {
           "type": "integer",
           "minimum": 0,
-          "description": "The page holds something this profile does not claim to handle. Distinct from failed: the page may be perfectly valid and the gap is ours."
+          "description": "The page holds something this profile does not claim to handle. Distinct from failed: the page may be perfectly valid and the gap is ours. Since decision #190 a page that draws text and kept no run of it, under `broken-font-encoding`."
         },
         "pages_quarantined": {
           "type": "integer",

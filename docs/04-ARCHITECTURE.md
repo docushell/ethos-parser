@@ -198,7 +198,7 @@ values.
 
 | Lane | Plugs in as | Impact on what exists |
 | --- | --- | --- |
-| **OCR (v3)** | A node source authoring `Recognized` nodes only where the deterministic reader found no text layer, under its own profile | None. The derivation class exists and the profile hash already isolates |
+| **OCR (v3)** | A node source authoring `Recognized` nodes only where the deterministic reader found no text layer, or, under `--ocr-undecoded` (decision #199), on a whole page whose fonts left text undecoded, which a limitation names, under its own profile | None. The derivation class exists and the profile hash already isolates |
 | **Assist (v4)** | Authors `Proposed` nodes only. Never overwrites, never citable | None |
 | **A new format (v2)** | A new locator variant, adapter profile, fixtures and inspection behaviour | None downstream — provided `ethos-parser-grounding` never learned about pages |
 | **A second backend** | A trait seam with backend identity in the profile | Design the seam early; implement one side |

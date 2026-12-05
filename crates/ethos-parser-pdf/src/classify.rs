@@ -54,7 +54,11 @@ use crate::thresholds as th;
 pub const CLASSIFICATION_ARTIFACT_TYPE: &str = "ethos.parser.classification.v0";
 
 /// Shape version of the classification artifact. **DRAFT**.
-pub const CLASSIFICATION_SCHEMA_VERSION: &str = "0.1.0";
+///
+/// `0.2.0` is decision #191's: a page row states the runs it loses and keeps, and the OCR axis names
+/// `broken-font-encoding`. A `0.1.0` row holds neither, so this reader refuses it rather than read
+/// its silence as none lost.
+pub const CLASSIFICATION_SCHEMA_VERSION: &str = "0.2.0";
 
 /// What the source was, bound by digest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +94,12 @@ pub struct PageClassification {
     pub rectangles: u32,
     /// Annotations on the page.
     pub annotations: u32,
+    /// Text runs holding a code this profile maps to no character, which `extract` omits
+    /// (decision #191): runs as `extract` counts them, not operators. `None` where this profile
+    /// cannot interpret the page's text, because a count nobody made is not zero.
+    pub text_runs_lost: Option<u32>,
+    /// Text runs `extract` keeps, read from the page's own text. `None` as above.
+    pub text_runs_kept: Option<u32>,
     /// OCR-need reasons observed on this page, sorted.
     pub ocr_reasons: Vec<OcrNeedReason>,
     /// Layout-hard reasons observed on this page, sorted.
@@ -200,6 +210,8 @@ struct PageTally {
     path_operators: u32,
     rectangles: u32,
     annotations: u32,
+    /// Runs lost and kept: [`count_runs`].
+    runs: Option<(u32, u32)>,
 }
 
 /// Classify a document under a profile.
@@ -334,8 +346,8 @@ pub fn classify(doc: &Document, profile: &Profile) -> Result<Classification, Eng
 
 /// Walk one page's content stream and resources, counting.
 ///
-/// Counting only. No text is decoded, no position computed, no operator interpreted — that is
-/// M3.
+/// Counting only: nothing here is emitted as text, and the page's text is interpreted to count the
+/// runs it loses and for nothing else ([`count_runs`]).
 ///
 /// # Errors
 ///
@@ -381,9 +393,40 @@ fn tally_page(
         };
         let names = crate::images::page_xobjects(doc.inner(), dict);
         forms.walk(&operations, &names, &mut t)?;
+        t.runs = if t.text_operators == 0 {
+            Some((0, 0))
+        } else {
+            count_runs(doc, dict, page_number, &operations, names)
+        };
     }
 
     Ok(t)
+}
+
+/// The text runs a page loses to its fonts and keeps, as `extract` counts them: its own interpreter
+/// over the same operations, fonts and forms (decision #191).
+///
+/// `None` where that refuses. `extract` refuses the document there; a count is no reason to, so
+/// classification answers as it did before it counted. The content budget is the page's own: the
+/// document's has been charged for these forms already, by the walk that counted them.
+fn count_runs(
+    doc: &Document,
+    dict: &lopdf::Dictionary,
+    page_number: u32,
+    operations: &[lopdf::content::Operation],
+    xobjects: std::collections::BTreeMap<String, lopdf::ObjectId>,
+) -> Option<(u32, u32)> {
+    let content = crate::budget::ContentBudget::default();
+    let fonts = crate::fonts::load_page_fonts(doc, dict).ok()?;
+    let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(operations.len());
+    let forms = crate::form_xobjects::PageForms::new(doc, dict, page_number, &content, allowance);
+    let resolve = |id| forms.resolve(id);
+    let mut interp = crate::content::Interpreter::new(&fonts)
+        .with_xobjects(xobjects)
+        .with_forms(&resolve, allowance);
+    interp.run(operations).ok()?;
+    let kept = interp.shown.iter().filter(|run| !run.text.is_empty());
+    Some((interp.dropped_runs, kept.count() as u32))
 }
 
 /// Count one stream's operations into `t`.
@@ -574,6 +617,10 @@ fn page_row(index: u32, t: PageTally) -> PageClassification {
     if has_images {
         ocr.push(OcrNeedReason::EmbeddedImages);
     }
+    // Any lost run, with no threshold: the counts are on the row and the caller's policy is its own.
+    if t.runs.is_some_and(|(lost, _)| lost > 0) {
+        ocr.push(OcrNeedReason::BrokenFontEncoding);
+    }
     if t.annotations > 0 {
         ocr.push(OcrNeedReason::AnnotationText);
     }
@@ -598,6 +645,8 @@ fn page_row(index: u32, t: PageTally) -> PageClassification {
         path_operators: t.path_operators,
         rectangles: t.rectangles,
         annotations: t.annotations,
+        text_runs_lost: t.runs.map(|(lost, _)| lost),
+        text_runs_kept: t.runs.map(|(_, kept)| kept),
         ocr_reasons: ocr,
         layout_reasons: layout,
     }

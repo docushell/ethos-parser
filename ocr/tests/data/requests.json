@@ -137,5 +137,21 @@
    "decode": null,
    "image_mask": false
   }
+ },
+ {
+  "id": "rendered-png",
+  "file": "nist-171r3-p55.png",
+  "image": {
+   "kind": "rendered"
+  },
+  "orientation": 0
+ },
+ {
+  "id": "rendered-turned-not-stood-up",
+  "file": "nist-171r3-p55-turned.png",
+  "image": {
+   "kind": "rendered"
+  },
+  "orientation": 0
  }
 ]

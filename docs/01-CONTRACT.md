@@ -230,14 +230,17 @@ without laundering into born-digital certainty.
 | --- | --- | --- | --- |
 | **`Extracted`** | Read from the source's own encoding | Text, origins, font identity, `mcid` | The only class v0 produces |
 | **`Computed`** | Derived deterministically from `Extracted` values by a versioned rule | Reading order, line grouping, boxes from font metrics (§5.3), a structure tag this engine wrote and read back ([`23-AUTO-TAGGING-SCOPE.md`](23-AUTO-TAGGING-SCOPE.md)) | The rule's version is part of the profile |
-| **`Recognized`** | Produced by a recognition engine over pixels | OCR text and geometry | v3 (decision #120, `--ocr`), own profile. **May author only where the deterministic reader found no drawn text: on a canvas with no text layer at all, or, on a scan carrying a few drawn words (decision #161), outside every drawn run's box** |
+| **`Recognized`** | Produced by a recognition engine over pixels | OCR text and geometry | v3 (decision #120, `--ocr`), own profile. **May author only where the deterministic reader found no drawn text: on a canvas with no text layer at all, or, on a scan carrying a few drawn words (decision #161), outside every drawn run's box; and, under `--ocr-undecoded` (decision #199), over a whole page whose fonts left text undecoded, which a limitation names** |
 | **`Proposed`** | Suggested by a model | Nothing citable, ever | v4. Never evidence. Since decision #145, a drafting model's reply blocks, carried in the record's `assist` key and never as nodes, under a profile that pins the model |
 
 Four hard rules:
 
 1. **Nothing overwrites `Extracted`.** Not merged, not preferred, not reconciled. A surveyed parser
    merges OCR into the native text stream, discriminated only by an omittable nullable field. That is
-   the bug.
+   the bug. The one exception is opt-in and named (decision #199): on a page `--ocr-undecoded` reads
+   from its drawing, the projections write the recognized text and leave the extracted runs out,
+   under `replaced-by-recognized-page-v1`. The record keeps every extracted run, and a limitation
+   names the page.
 2. **`Proposed` overwrites nothing** — not `Computed`, not `Recognized`, not another `Proposed`. A
    suggestion may sit beside evidence and may never replace it, including replacing an earlier
    suggestion a reviewer may already have seen. This is numbered separately because the first
@@ -287,10 +290,14 @@ Callers match on these, so they are named here rather than left to the implement
 | --- | --- |
 | `assurance` | The envelope, on every classification and representation |
 | `assurance.capabilities` | The producing profile's capability set |
-| `assurance.limitations[]` | `{code, detail, scope}`, where `scope` is `{kind: profile\|document\|page, value?}` |
+| `assurance.limitations[]` | `{code, detail, scope, lost?, kept?}`, where `scope` is `{kind: profile\|document\|page, value?}`, and `lost` and `kept` are counts in the unit `code` names, on a page whose loss was counted (decision #189) |
 | `assurance.coverage` | `pages_authorized` plus five disposition buckets |
 | `assurance.page_states[]` | `{index, state}` for **every** authorized page, 1-based |
 | `assurance.terminal_state` | `complete` \| `partial` \| `refused` |
+
+Since decision #190 a page that draws text and kept no run of it is `unsupported`, and the run
+`partial`; a page that kept any run is `processed`, and its `lost` and `kept` say the rest, with no
+threshold.
 
 Four rules, each with a test rather than a convention behind it:
 

@@ -96,6 +96,39 @@ fn exit_one_when_a_reason_fires() {
     assert!(!v["layout_reasons"].as_array().expect("array").is_empty());
 }
 
+/// **A page whose text its fonts lose is named on stdout, with both counts** (decision #191), so a
+/// pipeline can send that page to OCR. Null is not zero: the row says which.
+#[test]
+fn a_page_that_loses_text_is_named_and_exits_one() {
+    let path = repo_root().join("fixtures/engine/shared-content-stream/document.pdf");
+    let out = classify(&[path.to_str().unwrap()]);
+    assert_eq!(code(&out), 1);
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).expect("stdout is JSON");
+    assert_eq!(v["identity"]["schema_version"], "0.2.0");
+    assert_eq!(
+        v["ocr_reasons"],
+        serde_json::json!(["broken-font-encoding"])
+    );
+    let rows: Vec<_> = v["pages"].as_array().expect("rows").iter().collect();
+    assert_eq!(
+        rows.iter()
+            .map(|r| (
+                &r["text_runs_lost"],
+                &r["text_runs_kept"],
+                &r["ocr_reasons"]
+            ))
+            .collect::<Vec<_>>(),
+        [
+            (&0.into(), &7.into(), &serde_json::json!([])),
+            (
+                &1.into(),
+                &6.into(),
+                &serde_json::json!(["broken-font-encoding"])
+            )
+        ]
+    );
+}
+
 #[test]
 fn exit_two_for_every_could_not_read_case() {
     for (label, path) in [

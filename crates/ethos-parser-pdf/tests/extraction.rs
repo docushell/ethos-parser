@@ -2089,7 +2089,10 @@ fn a_broken_font_encoding_drops_its_run_and_declares_it() {
         .assurance
         .limitations
         .iter()
-        .find(|l| l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING)
+        .find(|l| {
+            l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING
+                && l.scope == ethos_parser_core::LimitationScope::Document
+        })
         .expect("a dropped run must be declared, not silently absent");
     assert!(
         lim.detail.contains("1 text run"),
@@ -2109,6 +2112,42 @@ fn a_broken_font_encoding_drops_its_run_and_declares_it() {
         lim.detail.contains("must not infer"),
         "the declaration must warn against reading absence as blankness: {}",
         lim.detail
+    );
+}
+
+/// **A page that lost runs says which page it is, how many it lost and how many it kept.**
+///
+/// The document total names no page, so a page that kept 6 of its 7 runs read as whole. Page 2 of
+/// this fixture draws the same seven runs as page 1 through a font that maps all but one; page 1
+/// must get no entry, and a query bound to page 2 is no longer a real observation.
+#[test]
+fn a_page_that_lost_runs_names_itself_and_both_counts() {
+    use ethos_parser_core::{LimitationScope, PageBindingResult};
+    let a = extract_ok(engine_fx("shared-content-stream"));
+    let code = ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
+    let (pages, document): (Vec<_>, Vec<_>) = a
+        .assurance
+        .limitations
+        .iter()
+        .filter(|l| l.code == code)
+        .partition(|l| l.scope != LimitationScope::Document);
+    assert_eq!(pages.len(), 1, "only the page that lost a run: {pages:?}");
+    assert_eq!(pages[0].scope, LimitationScope::Page(2));
+    assert!(
+        pages[0].detail.starts_with("1 text run(s) lost, 6 kept:"),
+        "{}",
+        pages[0].detail
+    );
+    // The counts are fields, so no consumer reads a number out of prose; and the document's entry
+    // carries none, being the sum of the pages'.
+    assert_eq!((pages[0].lost, pages[0].kept), (Some(1), Some(6)));
+    assert_eq!((document[0].lost, document[0].kept), (None, None));
+    assert_eq!(a.assurance.page_binding_status(1), PageBindingResult::Ok);
+    assert_eq!(
+        a.assurance.page_binding_status(2),
+        PageBindingResult::CapabilityLimited {
+            limitation_code: code.to_string()
+        }
     );
 }
 
@@ -2158,21 +2197,26 @@ fn a_document_that_decodes_nothing_is_refused_rather_than_emptied() {
 /// are computed, so the document is genuinely well-formed and the only thing wrong with it is the
 /// encoding.
 fn pdf_with_only_unmappable_text() -> Vec<u8> {
-    let widths: String = std::iter::repeat_n("500", 95).collect::<Vec<_>>().join(" ");
-    let stream = b"BT /F1 24 Tf 1 0 0 1 72 40 Tm (\\310\\311\\312) Tj ET";
+    pdf_of_pages(&[UNMAPPABLE])
+}
 
-    let objects: Vec<Vec<u8>> = vec![
+/// A show no font here maps: three codes `/Differences` names after glyphs that do not exist.
+const UNMAPPABLE: &str = "BT /F1 24 Tf 1 0 0 1 72 40 Tm (\\310\\311\\312) Tj ET";
+
+/// One page per content stream, all drawn through the font [`UNMAPPABLE`] needs.
+fn pdf_of_pages(contents: &[&str]) -> Vec<u8> {
+    let widths = vec!["500"; 95].join(" ");
+    let kids: Vec<String> = (0..contents.len())
+        .map(|i| format!("{} 0 R", 4 + 2 * i))
+        .collect();
+    let mut objects: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] \
-           /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
-            .to_vec(),
-        format!("<< /Length {} >>\nstream\n", stream.len())
-            .into_bytes()
-            .into_iter()
-            .chain(stream.iter().copied())
-            .chain(b"\nendstream".iter().copied())
-            .collect(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count {} >>",
+            kids.join(" "),
+            kids.len()
+        )
+        .into_bytes(),
         format!(
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding \
              /BaseEncoding /WinAnsiEncoding /Differences [200 /nonexistentglyphone \
@@ -2181,7 +2225,131 @@ fn pdf_with_only_unmappable_text() -> Vec<u8> {
         )
         .into_bytes(),
     ];
+    for (i, content) in contents.iter().enumerate() {
+        objects.push(
+            format!(
+                "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] \
+                 /Resources << /Font << /F1 3 0 R >> >> /Contents {} 0 R >>",
+                5 + 2 * i
+            )
+            .into_bytes(),
+        );
+        objects.push(
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+        );
+    }
     pdf_from_objects(&objects)
+}
+
+/// **A page that kept no run of its text is not `processed`, and the rest of the document is.**
+///
+/// Page 2 draws text and none of it could be mapped, so its empty run list says nothing about the
+/// page; `unsupported` says so in its state, and the run is partial. Page 1 lost a run and kept
+/// one: its counts say so and no threshold does, so it stays processed. Page 3 is blank, which is
+/// the page an emptied one must not be confused with.
+#[test]
+fn a_page_that_kept_no_run_is_unsupported() {
+    use ethos_parser_core::{PageState, ProcessingTerminalState};
+    let some = format!("BT /F1 24 Tf 1 0 0 1 72 110 Tm (Readable) Tj ET {UNMAPPABLE}");
+    let a = extract_bytes(&pdf_of_pages(&[&some, UNMAPPABLE, ""])).expect("two pages read");
+    let code = ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING;
+    let states: Vec<&PageState> = a.assurance.page_states.iter().map(|e| &e.state).collect();
+    assert_eq!(
+        states,
+        [
+            &PageState::Processed,
+            &PageState::Unsupported(code.into()),
+            &PageState::Processed
+        ]
+    );
+    assert!(
+        matches!(a.assurance.terminal_state, ProcessingTerminalState::Partial(g)
+            if g.pages_not_processed == 1 && g.first_gap_page == 2),
+        "{:?}",
+        a.assurance.terminal_state
+    );
+    assert!(a.assurance.every_gap_names_a_declared_limitation());
+    // The page keeps its record: only its state says its text is missing.
+    assert_eq!(a.pages.len(), 3);
+    let losses: Vec<(u32, u32, Option<u32>)> = a
+        .assurance
+        .source_losses()
+        .iter()
+        .map(|l| (l.page, l.lost, l.kept))
+        .collect();
+    assert_eq!(losses, [(1, 1, Some(1)), (2, 1, Some(0))]);
+}
+
+/// **A page this reader cannot read fails alone, and the pages that read are kept** (decision
+/// #197). Page 2 ends inside a string, which its tokeniser cannot read, and page 3 shows text
+/// before any `Tf`, which is malformed; each refused the whole document, and pages 1 and 4 with
+/// it. Each is now `unsupported` or `failed` as its error was, under `page-not-read`, which holds
+/// the error and reaches every projection as a lost page. A document none of whose pages read is
+/// still refused, with its first page's error.
+#[test]
+fn a_page_that_cannot_be_read_fails_alone() {
+    use ethos_parser_core::{EngineError, PageState, ProcessingTerminalState};
+    let read = "BT /F1 24 Tf 1 0 0 1 72 110 Tm (Readable) Tj ET";
+    let unended = "BT /F1 24 Tf 1 0 0 1 72 110 Tm (Unended Tj ET";
+    let fontless = "BT 1 0 0 1 72 110 Tm (Fontless) Tj ET";
+    let a =
+        extract_bytes(&pdf_of_pages(&[read, unended, fontless, read])).expect("pages 1 and 4 read");
+    let code = ethos_parser_core::codes::PAGE_NOT_READ;
+    let states: Vec<&PageState> = a.assurance.page_states.iter().map(|e| &e.state).collect();
+    assert_eq!(
+        states,
+        [
+            &PageState::Processed,
+            &PageState::Unsupported(code.into()),
+            &PageState::Failed(code.into()),
+            &PageState::Processed
+        ]
+    );
+    assert!(
+        matches!(a.assurance.terminal_state, ProcessingTerminalState::Partial(g)
+            if g.pages_not_processed == 2 && g.first_gap_page == 2),
+        "{:?}",
+        a.assurance.terminal_state
+    );
+    assert!(a.assurance.every_gap_names_a_declared_limitation());
+    assert_eq!(
+        runs(&a).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        ["Readable", "Readable"]
+    );
+    let losses: Vec<(String, u32, u32, Option<u32>)> = a
+        .assurance
+        .source_losses()
+        .into_iter()
+        .map(|l| (l.code, l.page, l.lost, l.kept))
+        .collect();
+    assert_eq!(
+        losses,
+        [(code.into(), 2, 1, None), (code.into(), 3, 1, None)]
+    );
+    let detail = |page: u32| {
+        a.assurance
+            .limitations
+            .iter()
+            .find(|l| l.code == code && l.scope == ethos_parser_core::LimitationScope::Page(page))
+            .map(|l| l.detail.clone())
+            .unwrap_or_default()
+    };
+    assert!(
+        detail(2).contains("content stream tokeniser: page 2"),
+        "{}",
+        detail(2)
+    );
+    assert!(detail(3).contains("before any Tf"), "{}", detail(3));
+    let e = extract_bytes(&pdf_of_pages(&[unended, fontless])).expect_err("no page reads");
+    assert!(
+        matches!(&e, EngineError::Unsupported { what, detail }
+            if what == "content stream tokeniser" && detail.starts_with("page 1:")),
+        "{e:?}"
+    );
 }
 
 /// **A figure region and an image name the runs drawn inside them, and the runs stay text**
@@ -5057,6 +5225,75 @@ fn labels_heading_recurring_sections_head_a_document_nothing_else_heads() {
     );
 }
 
+/// **A structure-tree reference to an object the file does not hold is null, and counted**
+/// (ParseBench-2 `complex_header_094`). An element at cross-reference offset 0 refused the whole
+/// document, while `/Contents` already read such an object as the null PDF 32000-1 §7.3.10 makes
+/// it. One at offset 0 and one past the table's end are read as null; the element the file does
+/// hold still gives its run a role path, and the run the missing one would have claimed is read.
+#[test]
+fn a_structure_reference_to_an_object_not_in_use_is_null_and_counted() {
+    let content = "/P << /MCID 0 >> BDC BT /F1 12 Tf 72 700 Td (Held) Tj ET EMC\n\
+                   /P << /MCID 1 >> BDC BT /F1 12 Tf 72 680 Td (Orphan) Tj ET EMC";
+    let bytes = pdf_from_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Resources << /Font << /F1 5 0 R \
+           >> >> /Contents 4 0 R >>"
+            .to_vec(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        )
+        .into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K [7 0 R 8 0 R 99 0 R] >>".to_vec(),
+        b"<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".to_vec(),
+        b"<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 1 >>".to_vec(),
+    ]);
+    // Object 8's row, the eighth after the free head, rewritten to offset 0: listed, not held.
+    let head = b"0000000000 65535 f \n";
+    let rows = bytes
+        .windows(head.len())
+        .position(|w| w == head)
+        .expect("the table")
+        + head.len();
+    let row = rows + 7 * 20;
+    let mut bytes = bytes;
+    bytes[row..row + 20].copy_from_slice(b"0000000000 00000 n \n");
+
+    let a = extracted(&bytes).expect("a reference to no object is null, and the rest is read");
+    let held = runs(&a)
+        .into_iter()
+        .map(|r| {
+            let path = match &r.structural {
+                Some(ethos_parser_core::StructuralLocator::PdfTagged(t)) => t.role_path.clone(),
+                _ => Vec::new(),
+            };
+            (r.text.as_str(), path)
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        held,
+        [("Held", vec!["P".to_string()]), ("Orphan", Vec::new())]
+    );
+    let counted = a
+        .assurance
+        .limitations
+        .iter()
+        .find(|l| l.code == ethos_parser_core::codes::STRUCTURE_REFERENCE_UNDEFINED)
+        .expect("the null references are declared");
+    assert!(
+        counted.detail.starts_with("2 reference(s)"),
+        "{}",
+        counted.detail
+    );
+    assert!(a
+        .assurance
+        .limitations
+        .iter()
+        .any(|l| l.code == ethos_parser_core::codes::STRUCTURE_MCID_UNBOUND));
+}
+
 /// **Heading runs a tree cites stay as its elements put them** (decision #141). The projections
 /// join heading runs across marked-content sequences no tree cites by the unit clauses an untagged
 /// page's take; a tree that tags no heading, so the heading rule reads its type, but cites a
@@ -5649,6 +5886,50 @@ fn a_stream_of_only_comments_draws_nothing_and_the_page_is_read() {
         runs(&a).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
         ["Scanned"]
     );
+}
+
+/// **A comment followed by more white space than its line end is white space, and the page is
+/// read** (ParseBench-2 `case-0184`). `lopdf` 0.44.0 reads one line end after a comment and then
+/// requires a token, so a second line end — the stream's own before the `\n` that joins it to the
+/// next, or two inside one stream — or an indented line stopped its decoder, and the page was
+/// refused. A `%` inside a string is not a comment and stays in the text.
+#[test]
+fn a_comment_followed_by_more_white_space_reads_as_white_space() {
+    let stream = |data: &[u8]| {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let page = |contents: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F1 5 0 \
+             R >> >> /Contents {contents} >>"
+        )
+        .into_bytes()
+    };
+    let bytes = pdf_from_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        page("[6 0 R 7 0 R]"),
+        page("8 0 R"),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        stream(b"q %wrap\n"),
+        stream(b"BT /F1 12 Tf 10 100 Td (Joined) Tj ET\nQ"),
+        stream(b"q %wrap\n\nBT /F1 12 Tf 10 100 Td (50% off) Tj ET %indent\n   Q %end\n\n"),
+    ]);
+    let a = extracted(&bytes).expect("each comment is white space, and both pages are read");
+    let texts = |page: u32| {
+        runs(&a)
+            .iter()
+            .filter(|r| r.locator.page == page)
+            .map(|r| r.text.as_str())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(1), ["Joined"]);
+    assert_eq!(texts(2), ["50% off"]);
 }
 
 /// **A run's font declares bold and italic in its own dictionary** (decision #38): a bold style
@@ -6515,6 +6796,23 @@ fn an_image_that_did_not_load_as_a_stream_is_counted_unresolved_not_as_a_form() 
     assert_eq!(declared(&form, unresolved, document_scope), None);
     let detail = declared(&form, forms, page_one).expect("counted on its page");
     assert!(detail.starts_with("1 XObject(s)"), "{detail}");
+    // Decision #193: and the count is the page's `lost`, so every projection carries it.
+    let on_page = form
+        .assurance
+        .limitations
+        .iter()
+        .find(|l| l.code == forms && l.scope == page_one)
+        .expect("counted on its page");
+    assert_eq!((on_page.lost, on_page.kept), (Some(1), None));
+    assert_eq!(
+        form.assurance.source_losses(),
+        [ethos_parser_core::SourceLoss {
+            code: forms.into(),
+            page: 1,
+            lost: 1,
+            kept: None
+        }]
+    );
 }
 
 /// **A composite font's widths come from its descendant, and the CID is the key** (v2.2-S3).
@@ -9914,7 +10212,10 @@ fn a_dropped_run_still_advances_the_pen() {
             a.assurance
                 .limitations
                 .iter()
-                .filter(|l| l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING)
+                .filter(|l| {
+                    l.code == ethos_parser_pdf::limitations::BROKEN_FONT_ENCODING
+                        && l.scope == ethos_parser_core::LimitationScope::Document
+                })
                 .count()
                 .to_string(),
             box_of,
@@ -10349,6 +10650,90 @@ fn a_replacement_character_a_font_maps_a_code_to_is_read_and_counted() {
     let b = extracted(&document("0042")).expect("reads");
     assert_eq!(runs(&b)[0].text, "AB");
     assert!(declared(&b).is_empty(), "no U+FFFD, nothing declared");
+}
+
+/// **A control or private-use character a font maps a code to is read as written and counted**
+/// (decision #192). Each is the document's own statement, a font's character map that may be
+/// wrong, and nothing downstream can otherwise see it. Counted per run, as `U+FFFD` is; white space
+/// is not a control character here.
+#[test]
+fn control_and_private_use_characters_a_font_maps_codes_to_are_read_and_counted() {
+    let stream = |data: &[u8]| {
+        [
+            format!("<< /Length {} >>\nstream\n", data.len()).as_bytes(),
+            data,
+            b"\nendstream",
+        ]
+        .concat()
+    };
+    let document = |destination: &str| {
+        pdf_from_objects(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F1 5 0 R \
+               >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream(b"BT /F1 24 Tf 72 72 Td (AB) Tj 0 -30 Td (BA) Tj ET"),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>".to_vec(),
+            stream(
+                format!(
+                    "begincmap 1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar \
+                     <41> <0041> <42> <{destination}> endbfchar endcmap"
+                )
+                .as_bytes(),
+            ),
+        ])
+    };
+    let counted = |a: &ExtractArtifact| {
+        [
+            ethos_parser_core::codes::CONTROL_CHARACTER_IN_TEXT,
+            ethos_parser_core::codes::PRIVATE_USE_CHARACTER_IN_TEXT,
+        ]
+        .map(|code| {
+            let found: Vec<_> = a
+                .assurance
+                .limitations
+                .iter()
+                .filter(|l| l.code == code)
+                .collect();
+            assert!(found.len() <= 1, "declared once: {found:?}");
+            found.first().map(|l| {
+                assert_eq!(l.scope, ethos_parser_core::LimitationScope::Document);
+                l.detail.split(' ').next().unwrap_or_default().to_string()
+            })
+        })
+    };
+    let texts = |a: &ExtractArtifact| runs(a).iter().map(|r| r.text.clone()).collect::<Vec<_>>();
+
+    let control = extracted(&document("0001")).expect("reads");
+    assert_eq!(texts(&control), ["A\u{1}", "\u{1}A"], "read as written");
+    assert_eq!(counted(&control), [Some("2".into()), None]);
+
+    let private = extracted(&document("E000")).expect("reads");
+    assert_eq!(
+        texts(&private),
+        ["A\u{E000}", "\u{E000}A"],
+        "read as written"
+    );
+    assert_eq!(counted(&private), [None, Some("2".into())]);
+
+    // Plane 15, as a `/ToUnicode` CMap writes it: a UTF-16BE surrogate pair.
+    let astral = extracted(&document("DB80DC00")).expect("reads");
+    assert_eq!(texts(&astral), ["A\u{F0000}", "\u{F0000}A"]);
+    assert_eq!(counted(&astral), [None, Some("2".into())]);
+
+    // White space is not counted, `U+0085` included, though it is a control character too.
+    for spacing in ["0009", "000A", "0085"] {
+        let a = extracted(&document(spacing)).expect("reads");
+        assert_eq!(counted(&a), [None, None], "{spacing}: {:?}", texts(&a));
+    }
+    let plain = extracted(&document("0042")).expect("reads");
+    assert_eq!(texts(&plain), ["AB", "BA"]);
+    assert_eq!(
+        counted(&plain),
+        [None, None],
+        "nothing to count, nothing declared"
+    );
 }
 
 /// **A tagged document whose tree tags no heading has its headings read from type; one whose
@@ -10835,6 +11220,79 @@ fn an_adobe_japan1_font_s_cids_read_through_adobe_s_table() {
     assert!(
         page("Identity").is_err(),
         "Adobe-Identity names no published table: nothing decodes, so the document is refused"
+    );
+}
+
+/// **A font under a `Uni*-UCS2` or `Uni*-UTF16` CMap reads its codes as the characters they are**
+/// (decision #196, `annex-d-encodings-6`). PDF 32000-1 Table 118 names eighteen predefined CMaps
+/// whose codes are Unicode, so no vendored table is needed for the text. A UTF-16 surrogate pair is
+/// one four-byte code; a surrogate standing alone is no character, so its run is omitted and
+/// counted. The CIDs `/W` is keyed by need the CMap file, so no run carries an advance, and
+/// `font-widths-absent` says so. Any other predefined CMap is still refused.
+#[test]
+fn a_font_under_a_unicode_cmap_reads_its_codes_as_unicode() {
+    let content = "BT /F1 12 Tf 1 0 0 1 72 720 Tm <4E2D65870041> Tj ET \
+                   BT /F2 12 Tf 1 0 0 1 72 700 Tm <D840DC000042> Tj ET \
+                   BT /F2 12 Tf 1 0 0 1 72 680 Tm <D8000043> Tj ET";
+    let extract = |ucs2: &str| {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] \
+               /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            format!(
+                "<< /Length {} >>\nstream\n{content}\nendstream",
+                content.len()
+            )
+            .into_bytes(),
+            format!(
+                "<< /Type /Font /Subtype /Type0 /BaseFont /STSong /Encoding /{ucs2} \
+                 /DescendantFonts [7 0 R] >>"
+            )
+            .into_bytes(),
+            b"<< /Type /Font /Subtype /Type0 /BaseFont /STSong /Encoding /UniGB-UTF16-H \
+               /DescendantFonts [7 0 R] >>"
+                .to_vec(),
+            b"<< /Type /Font /Subtype /CIDFontType2 /BaseFont /STSong \
+               /CIDSystemInfo << /Registry (Adobe) /Ordering (GB1) /Supplement 5 >> \
+               /W [1 [500 600]] >>"
+                .to_vec(),
+        ];
+        let profile = Profile::default();
+        let d = Document::open_bytes(&pdf_from_objects(&objects), &profile).expect("opens");
+        ethos_parser_pdf::extract(&d, &profile)
+    };
+    let a = extract("UniGB-UCS2-H").expect("extracts");
+    assert_eq!(
+        runs(&a)
+            .iter()
+            .map(|r| (r.text.as_str(), r.locator.advance.is_some()))
+            .collect::<Vec<_>>(),
+        [("中文A", false), ("\u{20000}B", false)]
+    );
+    let codes: Vec<&str> = a
+        .assurance
+        .limitations
+        .iter()
+        .map(|l| l.code.as_str())
+        .collect();
+    assert!(codes.contains(&"broken-font-encoding"), "{codes:?}");
+    assert!(codes.contains(&"font-widths-absent"), "{codes:?}");
+    assert!(
+        !codes.contains(&"composite-font-codes-from-tounicode"),
+        "these codes are split by the CMap's own codespace: {codes:?}"
+    );
+    // Written down the page, the same codes are the same characters, and no box is built for
+    // either direction (decision #80).
+    let v = extract("UniGB-UCS2-V").expect("extracts");
+    assert_eq!(
+        runs(&v).iter().map(|r| r.text.as_str()).collect::<Vec<_>>(),
+        ["中文A", "\u{20000}B"]
+    );
+    assert!(
+        extract("GBK-EUC-H").is_err(),
+        "a predefined CMap whose codes are not Unicode is still refused"
     );
 }
 

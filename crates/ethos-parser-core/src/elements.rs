@@ -88,8 +88,9 @@ use crate::{
 /// The artifact type this emits.
 pub const ELEMENTS_ARTIFACT_TYPE: &str = "ethos.parser.elements.v0";
 
-/// Its schema version.
-pub const ELEMENTS_SCHEMA_VERSION: &str = "0.1.0";
+/// Its schema version. `0.2.0` at decision #189: the artifact gained `source_losses`, always
+/// written.
+pub const ELEMENTS_SCHEMA_VERSION: &str = "0.2.0";
 
 /// The rule that groups, labels and orders the elements, carried on the artifact.
 ///
@@ -123,6 +124,8 @@ pub struct Elements {
     pub elements: Vec<Element>,
     /// What no element carries, by reason, in [`OmissionReason`] order. Empty when nothing is.
     pub omitted: Vec<Omitted>,
+    /// What the source lost before the record, as [`crate::MarkdownArtifact::source_losses`].
+    pub source_losses: Vec<crate::SourceLoss>,
 }
 
 /// One page, as the representation declares it.
@@ -136,9 +139,9 @@ pub struct ElementPage {
     pub width: i64,
     /// Height in integer centipoints, after rotation.
     pub height: i64,
-    /// Quarter turns clockwise beyond the declared rotation in which the page was read, its text
-    /// drawn turned (decision #155): the frame width, height and every `bbox` are in. Absent where
-    /// 0; see `PageRecord::to_declared`.
+    /// Degrees clockwise, 90, 180 or 270, beyond the declared rotation in which the page was read,
+    /// its text drawn turned (decision #155): the frame width, height and every `bbox` are in.
+    /// Absent where 0; see `PageRecord::to_declared`.
     #[serde(default, skip_serializing_if = "is_no_turn")]
     pub turn: i64,
     /// The box a viewer shows, where narrower than the page (decision #62).
@@ -321,6 +324,9 @@ pub enum OmissionReason {
     /// A figure region with no measured box. A region is no node: `count` counts regions and
     /// `node_ids` is empty.
     FigureNotMeasured,
+    /// An extracted run on a page read from its drawing in its place (decision #199): the page's
+    /// recognized runs are its elements.
+    ReplacedByRecognizedPage,
 }
 
 /// What no element carries, for one reason.
@@ -532,9 +538,17 @@ pub fn to_elements(
         .map(NodeId::as_str)
         .collect();
 
+    // Decision #199: the extracted runs of a page read from its drawing, each a block of its own
+    // so no unit mixes them with the recognized runs written in their place.
+    let read_instead = repr.runs_read_instead();
+    let standalone: BTreeSet<&str> = tabled.union(&read_instead).copied().collect();
     let mut units: Vec<Unit> = Vec::new();
-    for block in geometric_blocks(nodes, &tabled) {
+    for block in geometric_blocks(nodes, &standalone) {
         let first = &nodes[block.members[0]];
+        if read_instead.contains(first.id.as_str()) {
+            omit(OmissionReason::ReplacedByRecognizedPage, &block.members);
+            continue;
+        }
         match first.kind {
             NodeKind::TextRun => {}
             // Decision #163: an element each, below.
@@ -851,6 +865,7 @@ pub fn to_elements(
             .collect(),
         elements: out,
         omitted: omissions,
+        source_losses: payload.assurance.source_losses(),
     })
 }
 

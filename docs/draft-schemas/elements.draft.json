@@ -17,7 +17,8 @@
     "coordinate_system",
     "pages",
     "elements",
-    "omitted"
+    "omitted",
+    "source_losses"
   ],
   "properties": {
     "artifact_type": {
@@ -25,7 +26,7 @@
     },
     "schema_version": {
       "type": "string",
-      "const": "0.1.0"
+      "const": "0.2.0"
     },
     "parser_version": {
       "type": "string",
@@ -89,7 +90,7 @@
           "turn": {
             "type": "integer",
             "enum": [90, 180, 270],
-            "description": "Decision #155. Quarter turns clockwise beyond the declared rotation in which the page was read, its text drawn turned: the frame width, height and every `bbox` are in. Absent where 0."
+            "description": "Decision #155. Degrees clockwise, 90, 180 or 270, beyond the declared rotation in which the page was read, its text drawn turned: the frame width, height and every `bbox` are in. Absent where 0."
           },
           "visible": {
             "$ref": "urn:ethos-parser:draft-schema:geometry:0#/$defs/qrect",
@@ -104,6 +105,9 @@
       "items": {
         "$ref": "#/$defs/element"
       }
+    },
+    "source_losses": {
+      "$ref": "urn:ethos-parser:draft-schema:limitation:0#/$defs/source_losses"
     },
     "omitted": {
       "type": "array",
@@ -123,9 +127,10 @@
               "whitespace-only",
               "annotation",
               "image-not-painted",
-              "figure-not-measured"
+              "figure-not-measured",
+              "replaced-by-recognized-page"
             ],
-            "description": "`no-measured-box`: text runs on a page none of whose block has a measured box, as `ground` omits them. `whitespace-only`: a DOCX paragraph holding nothing but whitespace. `annotation`: an annotation's text, markup over the page. `image-not-painted`: an image whose placement is not an axis-aligned rectangle the record states. `figure-not-measured`: a figure region with no measured box; a region is no node, so `count` counts regions and `node_ids` is empty."
+            "description": "`no-measured-box`: text runs on a page none of whose block has a measured box, as `ground` omits them. `whitespace-only`: a DOCX paragraph holding nothing but whitespace. `annotation`: an annotation's text, markup over the page. `image-not-painted`: an image whose placement is not an axis-aligned rectangle the record states. `figure-not-measured`: a figure region with no measured box; a region is no node, so `count` counts regions and `node_ids` is empty. `replaced-by-recognized-page`: an extracted run on a page read from its drawing in its place (decision #199), whose recognized runs are its elements."
           },
           "count": {
             "type": "integer",
@@ -422,10 +427,11 @@
           "width": 30000
         }
       ],
-      "parser_version": "0.66.0",
-      "profile_sha256": "sha256:f6ce9066e963c0860d44be1f998397b891bc677cf4546e911154dbb4af0c83e3",
-      "representation_sha256": "sha256:62cd6f2a9f8e20825e785358ba086d55bafa64cc1d80b48dbf37a079c46d511d",
-      "schema_version": "0.1.0",
+      "parser_version": "0.67.0-dev.1",
+      "profile_sha256": "sha256:cc295e8969e6b77434d3fb71bf91b67d4f15fbaf8c4ff5a47cb7d06027798804",
+      "representation_sha256": "sha256:5194547b683fd00f416215c01429a220d33ce7f826c2b9315de047c9e51d09ff",
+      "schema_version": "0.2.0",
+      "source_losses": [],
       "source_sha256": "sha256:63dacd4e68465fb9fa955a67357fff611c53127849acfc118a346f623edf27c1"
     }
   ]

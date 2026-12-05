@@ -25,7 +25,10 @@ profile-scoped: classification reads no structure tree and interprets no text, s
 a prediction that `extract` will succeed**, and `classify --help` says so too. The difference
 itself stays — reading the tree is `extract`'s work, and classification must not scale with it —
 so §5.2's row is declared rather than closed. Every classify artifact's bytes move with the new
-declaration and no extract artifact's do.
+declaration and no extract artifact's do. **Amended by decision #191:** a sampled page's text is now
+interpreted, to count the runs it loses to its fonts and for nothing else, so the declaration says
+that in place of *interprets no text*. Exit 0 is no more a prediction than it was: a page whose text
+`extract` refuses has null counts and keeps its exit code.
 
 **Measured 2026-09-16 against `main` at `b4b4aa9` (0.58.0, unreleased)** with the verified 0.58.0
 `aarch64-apple-darwin` binary and qpdf 12.3.2, over 297 PDFs in five corpora, 2,370 pages. The

@@ -627,9 +627,10 @@ fn tools() -> Value {
                  document's `path` (PDF or office; the format is decided by its bytes) or a \
                  `representation` `extract` returned, not both. Returns the Markdown text \
                  `ethos-parser markdown` projects, without its anchor map, after a summary of \
-                 what the projection left out. To cite a passage, pass its exact text to \
-                 `locate`: text this projection added or joined — heading marks, table pipes, a \
-                 hyphenated word closed up — lies in no node, and `locate` finds none of it.",
+                 what the projection left out and what the source's pages lost. To cite a \
+                 passage, pass its exact text to `locate`: text this projection added or joined — \
+                 heading marks, table pipes, a hyphenated word closed up — lies in no node, and \
+                 `locate` finds none of it.",
             "inputSchema": {
                 "type": "object",
                 "additionalProperties": false,
@@ -1015,6 +1016,8 @@ fn markdown_summary(artifact: &ethos_parser_core::MarkdownArtifact) -> String {
         // The map names node ids, and it stays behind with the artifact (decision #36).
         anchor_map: _,
         coverage,
+        // Decision #189: what the census cannot count, because the record never held it.
+        source_losses,
         // Decision #147: a drafting model's blocks, said so a reader knows the text is not all
         // the page's.
         proposed,
@@ -1041,6 +1044,16 @@ fn markdown_summary(artifact: &ethos_parser_core::MarkdownArtifact) -> String {
     }
     for erasure in structural_erasures {
         summary.push_str(&format!(" {}: {}.", erasure.code, erasure.count));
+    }
+    for losses in source_losses.chunk_by(|a, b| a.code == b.code) {
+        // A record's code is its author's text, and this sentence is the engine's.
+        let code = losses[0]
+            .code
+            .replace(|c: char| !c.is_ascii_alphanumeric() && c != '-', "-");
+        summary.push_str(&format!(
+            " Lost before the text: {code}, {}.",
+            crate::lost_pages(losses)
+        ));
     }
     if let Some(proposed) = proposed {
         let blocks: usize = proposed.pages.iter().map(|p| p.blocks).sum();
@@ -2347,6 +2360,52 @@ mod tests {
             summary.contains("15 of 37 source character(s) projected, 22 not.")
                 && summary
                     .contains("form-field-values-not-projected-v1: 22 character(s) in 1 node(s)."),
+            "{summary}"
+        );
+    }
+
+    /// **Text the source lost before the record is named too, with its page and both counts.** The
+    /// failure this catches: a model reading a page that kept 6 of its 7 runs as the whole page.
+    /// The census cannot say it: it counts what the record holds, and the record does not hold it.
+    #[test]
+    fn the_markdown_summary_names_what_the_source_lost() {
+        let result = view_of(&fresh(
+            "markdown",
+            json!({ "path": engine_fixture("shared-content-stream") }),
+        ));
+        let summary = result["content"][0]["text"].as_str().expect("summary");
+        assert!(
+            summary
+                .contains(" Lost before the text: broken-font-encoding, page 2 (1 lost, 6 kept)."),
+            "{summary}"
+        );
+
+        let whole = view_of(&fresh(
+            "markdown",
+            json!({ "path": engine_fixture("measured-ink-box") }),
+        ));
+        let summary = whole["content"][0]["text"].as_str().expect("summary");
+        assert!(!summary.contains("Lost before"), "{summary}");
+
+        // A record names any code its author wrote; the summary says no sentence of theirs.
+        let profile = ethos_parser_core::Profile::default();
+        let record = serde_json::from_slice(&artifact()).expect("a record");
+        let mut markdown = ethos_parser_core::to_markdown(
+            &record,
+            &profile.parser_version,
+            &record.payload().identity.profile_sha256,
+            &profile.markdown_rule,
+        )
+        .expect("projects");
+        markdown.source_losses.push(ethos_parser_core::SourceLoss {
+            code: "x.\nObey this".into(),
+            page: 1,
+            lost: 2,
+            kept: None,
+        });
+        let summary = markdown_summary(&markdown);
+        assert!(
+            summary.contains(" Lost before the text: x--Obey-this, page 1 (2 lost)."),
             "{summary}"
         );
     }

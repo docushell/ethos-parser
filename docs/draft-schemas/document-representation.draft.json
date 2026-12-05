@@ -12,7 +12,7 @@
       "const": "ethos.parser.representation.v0",
       "$comment": "At the TOP LEVEL, before any payload (§2), so a reader can fail closed on an unrecognised shape before parsing it (§8). Mirrors representation.identity.artifact_type, and a parse-time check refuses an artifact where the two disagree — a mirror that can disagree is worse than no mirror."
     },
-    "schema_version": { "const": "0.8.0" },
+    "schema_version": { "const": "0.9.0" },
     "representation": {
       "$ref": "#/$defs/payload",
       "$comment": "THE HASHED SUBTREE. representation_c14n_sha256 is the digest of exactly this member and nothing else."
@@ -227,7 +227,7 @@
         "width": { "type": "integer", "minimum": 1, "$comment": "Integer centipoints, AFTER rotation." },
         "height": { "type": "integer", "minimum": 1 },
         "rotation": { "type": "integer", "enum": [0, 90, 180, 270] },
-        "turn": { "type": "integer", "enum": [90, 180, 270], "$comment": "Decision #155. Quarter turns clockwise beyond `rotation` in which the page was read, its text drawn turned with no rotation declaring it: width, height and every coordinate on the page are in that frame, the declared one turned clockwise by this much (`PageRecord::to_declared` maps a box back). Computed from the text's direction under the profile's observation_rule `page-observations-v5`. Absent where 0." },
+        "turn": { "type": "integer", "enum": [90, 180, 270], "$comment": "Decision #155. Degrees clockwise beyond `rotation` in which the page was read, its text drawn turned with no rotation declaring it: width, height and every coordinate on the page are in that frame, the declared one turned clockwise by this much (`PageRecord::to_declared` maps a box back). Computed from the text's direction under the profile's observation_rule `page-observations-v5`. Absent where 0." },
         "visible": {
           "type": "array",
           "items": { "type": "integer" },
@@ -384,14 +384,14 @@
 
     "recognized_locator": {
       "title": "A recognized run's address: its place on its page, and where in an image a recognizer read it (v3, decision #120, docs/35-OCR-SCOPE.md §6)",
-      "$comment": "A variant of its own, never `pdf`: nothing here was drawn. `run` states the place a text layer written by a recognizer states — the foot of the word's line under its left edge, the word's width as the advance — COMPUTED from `pixels` through the matrix the page painted the image with. A node carrying this address is a text_run of derivation `recognized`, and no page holds both such a node and an `extracted` text run: the seal refuses it.",
+      "$comment": "A variant of its own, never `pdf`: nothing here was drawn. `run` states the place a text layer written by a recognizer states — the foot of the word's line under its left edge, the word's width as the advance — COMPUTED from `pixels` through the matrix the page painted the image with. A node carrying this address is a text_run of derivation `recognized`. On a page that also holds `extracted` text runs it lies clear of their boxes, and the seal refuses one that does not (decision #161), except on a page `broken-font-page-recognized` names: a page whose fonts left text undecoded, read from its drawing in place of its extracted runs, which follow its recognized runs in no line, block or table (decision #199).",
       "type": "object",
       "additionalProperties": false,
       "required": ["run", "image", "pixels"],
       "properties": {
         "run": { "$ref": "#/$defs/pdf_locator" },
         "image": {
-          "description": "The image XObject read; null for an image file, whose page is the image.",
+          "description": "The image XObject read; null for an image file, whose page is the image, for a page composed of several images (decision #156), and for a page drawn whole without its images (decision #199).",
           "oneOf": [
             { "type": "null" },
             {

@@ -15,8 +15,8 @@
 //! The recognizer answers the fixture requests with exactly the bytes `data/expected.jsonl` holds,
 //! on whatever CPU runs this: `docs/35-OCR-SCOPE.md` §10.1, run in CI on every supported platform.
 //! The requests cover each decode path (a PNG file, a turned PNG stood upright, a gray JPEG stream,
-//! an 8-bit Flate stream with a PNG predictor, a 1-bit Flate stream) and two refusals, one of
-//! them a JPEG its decoder panics on.
+//! an 8-bit Flate stream with a PNG predictor, a 1-bit Flate stream, a rendered page) and two
+//! refusals, one of them a JPEG its decoder panics on.
 //!
 //! `expected.jsonl` was written on Apple silicon. To write it again after a deliberate change, run
 //! with `ETHOS_OCR_BLESS=1`, and say in the commit why the bytes moved.
@@ -147,4 +147,10 @@ fn the_fixtures_read_the_same_bytes_on_every_cpu() {
     // first makes zune-jpeg 0.5.15 panic. The page is refused by name and `serve` reads on.
     let panicked = by_id("pdf-dct-cmyk-decoder-panic-refused");
     assert_eq!(panicked["refused"], "stream-not-decoded");
+    // Decision #199: a rendered page reads as the same PNG sent as a file does, and is never
+    // turned by the orientation model, which stood the undeclared turned page upright above.
+    let rendered = by_id("rendered-png");
+    assert_eq!(rendered["lines"], upright["lines"]);
+    let not_stood = by_id("rendered-turned-not-stood-up");
+    assert_ne!(texts(&not_stood), texts(&upright));
 }

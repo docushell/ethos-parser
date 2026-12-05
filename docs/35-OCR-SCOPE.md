@@ -530,3 +530,47 @@ modes in `f32` and takes the fused `f32::mul_add` only where `target_feature = "
 compile time, which this workspace does not set; the two spellings differ on 200,999 of 800,000
 samples over the 9/7 lifting constants, so adopting it needs the same-bytes bar re-measured on
 Linux x86-64 first.
+
+## 17. A page whose fonts left text undecoded (2026-12-04, decision #199)
+
+**The rule.** `--ocr` reads only where no text was drawn, so a page counted under
+`broken-font-encoding` keeps the runs its fonts decoded, and on some such pages those runs are not
+the text the page shows. `--ocr-undecoded` reads each such page whole:
+`ethos-parser-assist render --without-images - PAGE -` draws it, and the PNG goes to the
+recognizer as a `{"kind":"rendered"}` image, read as a file is. A rendered page is upright, so the
+orientation model (§13) is not run on it, and its words land on the page's visible box turned as
+the page is read.
+
+**On the wire.** The profile is `--ocr`'s with a `rendered` pin: the rule `rendered-pages-v1` and
+the renderer's identity, which the engine compares with what `ethos-parser-assist identity`
+states. On a page read so, the recognized runs come first and take the reading order, and the
+extracted runs follow, kept, in no line, block or table; a table the page's structure tree
+declares is not read there. `broken-font-page-recognized` names the page with both counts. A page
+not read keeps its runs and is named `broken-font-page-not-recognized` with the reason:
+`type3-glyph-images` (its Type3 glyphs draw images, which a drawing without images leaves out),
+`render-failed`, `render-not-png`, `image-size-mismatch`, `nothing-recognized`, or the
+recognizer's own refusal. Markdown and HTML count the kept runs
+under `replaced-by-recognized-page-v1`, and the element view lists them under
+`replaced-by-recognized-page`. The seal admits a recognized run over an extracted one only on a
+named page (`docs/07-VERIFY-BOUNDARY.md` §7). The page's recognized words join into layout units
+even on a document that declares its structure: no tree binds them, and without units each word
+would be a paragraph of its own. The recognized words are read in the order the page's drawn text
+reads. Each word takes the place the order rule gives the drawn run its box overlaps most. That
+place is read on the drawn runs alone, with the recognized page's tables. A word over no drawn run
+follows the word the recognizer read before it. So a page drawn column by column reads down its
+columns, where the recognizer reads each line across them.
+
+**Measured** (`docs/measurements/rendered-ocr/README.md`, stage 3). On 210 pages whose text is
+known, read this way instead of with the two commands of decision #198, words and numbers are
+read as well or better on every set, with fewer misreads (17 numbers in 1,000 against 38), and the
+order of the words is kept better on 42 pages and worse on 13. Read in the drawn text's order, words
+in order against opendataloader-bench's human ground truth go from .9005 to .9277. The text
+layer's own is .9339. Against stage 3, 43 pages read better and 3 worse.
+
+**Known limits.**
+- **Tables.** A table no rule accepts among the recognized words, at the page's size, reads as the
+  drawn page reads without its tables. A dense table, or a column of labels beside a column of
+  values, can then read column by column. The table detectors are not run on the drawn runs: they
+  would spend node ids on tables the page does not keep.
+- **Images.** Text inside a raster image on the page is not read, since the page is drawn
+  without its images.

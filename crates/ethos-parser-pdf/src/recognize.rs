@@ -45,6 +45,19 @@ pub trait Recognize {
     fn read(&mut self, request: &RecognitionRequest) -> Result<Recognition, EngineError>;
 }
 
+/// What draws a page whose fonts left text undecoded, for the recognizer to read whole (decision
+/// #199): `ethos-parser-assist render --without-images`, implemented by the CLI over that binary;
+/// by a function in tests.
+pub trait RenderPage {
+    /// The renderer the binary states. Extraction refuses to start unless it is the one the
+    /// profile pins ([`ethos_parser_core::RenderedPin::renderer`]).
+    fn identity(&self) -> &str;
+    /// Page `page`, from 1, drawn as a PNG. `Ok(Err(reason))` is a page it does not draw, by a
+    /// reason code, counted against the page, which keeps its extracted runs; `Err` is a failure
+    /// of the renderer itself, which ends the extraction.
+    fn render(&mut self, page: u32) -> Result<Result<Vec<u8>, String>, EngineError>;
+}
+
 /// One request: the JSON header `ethos-parser-ocr serve` reads, and the image's bytes after it.
 #[derive(Clone, Debug, Serialize)]
 pub struct RecognitionRequest {
@@ -76,6 +89,10 @@ pub enum ImageSpec {
     /// white raster `width` by `height` pixels; the bytes are each image's stream, and its soft
     /// mask's after it, in layer order.
     Composite(CompositeSpec),
+    /// A PNG of a whole page a [`RenderPage`] drew (decision #199): read as a file is, and stood
+    /// only as `orientation` says, since a page drawn as a viewer shows it needs no orientation
+    /// model to find which way is up.
+    Rendered,
 }
 
 /// A page to compose (decision #156).
@@ -352,6 +369,30 @@ pub(crate) fn whole_page(page_id: lopdf::ObjectId, width: u32, height: u32) -> C
     }
 }
 
+/// The request for a page a [`RenderPage`] drew (decision #199), `turn` quarter turns clockwise
+/// standing it upright (decision #155), with the pixel size its PNG states. `Err` is a reason code:
+/// a PNG whose header states no size is not read.
+pub(crate) fn rendered_request(
+    png: Vec<u8>,
+    turn: i64,
+    page_number: u32,
+) -> Result<(RecognitionRequest, (u32, u32)), String> {
+    let size = image_file_size(&png)
+        .filter(|&(w, h)| w > 0 && h > 0 && png.starts_with(b"\x89PNG"))
+        .ok_or("render-not-png")?;
+    Ok((
+        RecognitionRequest {
+            ocr_request: 1,
+            id: format!("page {page_number}"),
+            image: ImageSpec::Rendered,
+            orientation: u8::try_from(turn.rem_euclid(4)).expect("0 to 3"),
+            bytes: png.len() as u64,
+            data: png,
+        },
+        size,
+    ))
+}
+
 /// A page the trigger took: no text-showing operator, and exactly one image placed (§4), or
 /// several, each image and rectangle fill it painted composed into one raster (decision #156).
 #[derive(Clone, Debug)]
@@ -369,6 +410,31 @@ pub(crate) struct Candidate {
 }
 
 impl Candidate {
+    /// A page drawn whole as a viewer shows it (decision #199): its raster lies over the visible
+    /// box, which `visible` gives in the frame the page is read in, `turn` quarter turns clockwise
+    /// from that view (decision #155). Each quarter turn moves each of the raster's corners one
+    /// corner on, clockwise.
+    pub(crate) fn rendered(
+        page_id: lopdf::ObjectId,
+        visible: (f64, f64, f64, f64),
+        turn: i64,
+    ) -> Self {
+        let (x0, y0, x1, y1) = visible;
+        // The visible box's corners clockwise from its top left.
+        let ring = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)];
+        let k = usize::try_from(turn.rem_euclid(4)).expect("0 to 3");
+        // The raster's bottom-left, bottom-right, top-right and top-left corners, which stand at
+        // the ring's bottom-left, bottom-right, top-right and top-left unturned.
+        let at = |corner: usize| ring[(corner + k) % 4];
+        Candidate {
+            page_id,
+            object: (0, 0),
+            corners: [at(3), at(2), at(1), at(0)],
+            visible,
+            composite: None,
+        }
+    }
+
     /// A page painted with several images, composed over its visible box (decision #156).
     pub(crate) fn composed(
         page_id: lopdf::ObjectId,
@@ -2941,6 +3007,174 @@ mod tests {
         );
         assert_eq!(world.locator.advance, None);
         crate::to_representation(&artifact, &profile).expect("seals");
+    }
+
+    /// **A page drawn whole lies over its visible box, turned as the page is read** (decision
+    /// #199). The drawing is the page as a viewer shows it, 300 by 144 pixels here; a page read a
+    /// quarter turn clockwise (decision #155) is 144 by 300 in its own frame, and the drawing's top
+    /// left corner stands at its top right, as a sheet turned clockwise carries it.
+    #[test]
+    fn a_drawn_page_lies_over_its_visible_box_turned_as_it_is_read() {
+        let (w, h) = (300.0, 144.0);
+        // Where pixel corner (px, py) of the drawing lands, as [`place`] maps it.
+        let at = |c: &Candidate, (px, py): (f64, f64)| {
+            let [c00, c10, _, c01] = c.corners;
+            let (u, v) = (px / w, 1.0 - py / h);
+            (
+                c00.0 + u * (c10.0 - c00.0) + v * (c01.0 - c00.0),
+                c00.1 + u * (c10.1 - c00.1) + v * (c01.1 - c00.1),
+            )
+        };
+        let corners = [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)];
+        for (turn, visible, landed) in [
+            (
+                0,
+                (0.0, 0.0, w, h),
+                [(0.0, 0.0), (w, 0.0), (w, h), (0.0, h)],
+            ),
+            (
+                1,
+                (0.0, 0.0, h, w),
+                [(h, 0.0), (h, w), (0.0, w), (0.0, 0.0)],
+            ),
+            (
+                2,
+                (0.0, 0.0, w, h),
+                [(w, h), (0.0, h), (0.0, 0.0), (w, 0.0)],
+            ),
+            (
+                3,
+                (0.0, 0.0, h, w),
+                [(0.0, w), (0.0, 0.0), (h, 0.0), (h, w)],
+            ),
+        ] {
+            let c = Candidate::rendered((1, 0), visible, turn);
+            assert_eq!(corners.map(|p| at(&c, p)), landed, "turn {turn}");
+            assert_eq!((c.object, c.visible), ((0, 0), visible));
+        }
+        // A request stands the drawing up by the same turn, and states the PNG's size.
+        let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x01\x2c\0\0\0\x90".to_vec();
+        let (request, size) = rendered_request(png.clone(), 3, 4).unwrap();
+        assert_eq!(
+            (request.orientation, size, request.bytes),
+            (3, (300, 144), 24)
+        );
+        assert_eq!(request.id, "page 4");
+        assert_eq!(
+            serde_json::to_value(&request.image).unwrap(),
+            serde_json::json!({"kind": "rendered"})
+        );
+        assert_eq!(
+            rendered_request(b"\xff\xd8 a JPEG".to_vec(), 0, 4).unwrap_err(),
+            "render-not-png"
+        );
+    }
+
+    /// A renderer that is a function: it draws every page as a 20 by 10 PNG header.
+    struct FakeRenderer;
+
+    impl RenderPage for FakeRenderer {
+        fn identity(&self) -> &str {
+            ethos_parser_core::RENDERED_PAGE_RENDERER
+        }
+        fn render(&mut self, _page: u32) -> Result<Result<Vec<u8>, String>, EngineError> {
+            Ok(Ok(
+                b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x14\0\0\0\x0a".to_vec()
+            ))
+        }
+    }
+
+    /// A made-up page drawing `ops`, with `F1` Helvetica and `F2` a Helvetica whose codes 200 to
+    /// 202 name glyphs no font holds, so text set in `F2` is lost to its font.
+    fn with_lost_font(ops: &str) -> Vec<u8> {
+        use lopdf::dictionary;
+        page_with_resources(ops, |doc, resources| {
+            let lost = doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                "Encoding" => dictionary! {
+                    "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding",
+                    "Differences" => vec![
+                        200.into(),
+                        lopdf::Object::Name(b"nonexistentglyphone".to_vec()),
+                        lopdf::Object::Name(b"nonexistentglyphtwo".to_vec()),
+                        lopdf::Object::Name(b"nonexistentglyphthree".to_vec()),
+                    ],
+                },
+            });
+            let fonts = resources
+                .get_mut(b"Font")
+                .and_then(lopdf::Object::as_dict_mut)
+                .expect("fonts");
+            fonts.set("F2", lost);
+        })
+    }
+
+    /// **A profile naming a rule this build does not run draws nothing** (decision #199, PR 83's
+    /// review): the renderer it pins is the right one, but its record would name a rule that did
+    /// not run, so it is refused before any page is drawn or asked.
+    #[test]
+    fn a_rendered_pin_under_another_rule_is_refused() {
+        let pdf = with_lost_font(
+            "BT /F1 11 Tf 72 700 Td (A made-up line of text.) Tj ET \
+             BT /F2 11 Tf 72 680 Td <c8c9ca> Tj ET",
+        );
+        let mut profile = Profile::ocr_rendered_v0();
+        let doc = Document::open_bytes(&pdf, &profile).expect("opens");
+        let mut fake = Fake::new();
+        crate::extract_rendered(&doc, &profile, &mut fake, &mut FakeRenderer)
+            .expect("the shipped rule extracts");
+        assert_eq!(fake.requests.len(), 1, "the lost page is asked");
+
+        for rule in [ethos_parser_core::NOT_RUN, "rendered-pages-v0"] {
+            profile.rendered.as_mut().expect("a rendered pin").rule = rule.into();
+            let mut fake = Fake::new();
+            let e = crate::extract_rendered(&doc, &profile, &mut fake, &mut FakeRenderer)
+                .expect_err("refused");
+            assert!(
+                e.to_string().contains(rule)
+                    && e.to_string()
+                        .contains(ethos_parser_core::RENDERED_PAGES_RULE_V1),
+                "{e}"
+            );
+            assert!(fake.requests.is_empty(), "{rule}: nothing is asked");
+        }
+    }
+
+    /// **A page read turned is drawn and asked by its quarter turns, not its degrees** (decision
+    /// #199, PR 83's review). Its text runs up the page, or down it, on five lines, one of them
+    /// in glyphs its font names no character for: the page reads a quarter turn round, or three,
+    /// and the recognizer is asked to stand the drawing up by as many.
+    #[test]
+    fn a_page_read_turned_is_drawn_and_asked_by_its_quarter_turns() {
+        for (tm, quarters) in [("0 1 -1 0", 1), ("0 -1 1 0", 3)] {
+            let (start, x) = if quarters == 1 { (10, 30) } else { (90, 170) };
+            let mut ops = String::new();
+            for i in 0..4 {
+                let x = if quarters == 1 {
+                    x + 20 * i
+                } else {
+                    x - 20 * i
+                };
+                ops.push_str(&format!(
+                    "BT /F1 8 Tf {tm} {x} {start} Tm (Turned line {i}) Tj ET "
+                ));
+            }
+            let x = if quarters == 1 { 120 } else { 80 };
+            ops.push_str(&format!("BT /F2 8 Tf {tm} {x} {start} Tm <c8c9ca> Tj ET"));
+            let pdf = with_lost_font(&ops);
+            let profile = Profile::ocr_rendered_v0();
+            let doc = Document::open_bytes(&pdf, &profile).expect("opens");
+            let mut fake = Fake::new();
+            let artifact = crate::extract_rendered(&doc, &profile, &mut fake, &mut FakeRenderer)
+                .expect("extracts");
+            assert!(
+                codes(&artifact).contains(&ethos_parser_core::codes::BROKEN_FONT_PAGE_RECOGNIZED),
+                "{:?}",
+                codes(&artifact)
+            );
+            assert_eq!(fake.requests.len(), 1);
+            assert_eq!(fake.requests[0].orientation, quarters, "{tm}");
+        }
     }
 
     #[test]

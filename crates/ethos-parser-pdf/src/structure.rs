@@ -162,6 +162,9 @@ pub struct StructureTree {
     /// How many of them carry `/ActualText`, `/Alt` or `/E` (review 2026-09-26), none of
     /// which this profile reads.
     pub alternate_texts: usize,
+    /// How many `/K` references name an object the cross-reference table lists as no object in
+    /// use, each read as null (PDF 32000-1 §7.3.10).
+    pub undefined_references: usize,
     /// What the tree said about elements carrying this engine's own attribute (auto-tagging S1).
     ///
     /// `None` when no element carries `/O /EthosParser` under `/A` or through `/C` — every
@@ -282,8 +285,9 @@ impl StructureTree {
 ///
 /// # Errors
 ///
-/// [`EngineError::Malformed`] if `/K` cycles, nests past [`MAX_DEPTH`], or names an object that
-/// cannot be resolved. Fail closed: a structure tree this reader cannot follow to the end is not
+/// [`EngineError::Malformed`] if `/K` cycles, nests past [`MAX_DEPTH`], or names an object the
+/// cross-reference table lists in use that cannot be resolved; one it lists as no object in use is
+/// null, and counted. Fail closed: a structure tree this reader cannot follow to the end is not
 /// a structure tree it may report half of.
 pub fn read(doc: &lopdf::Document) -> Result<Option<StructureTree>, EngineError> {
     let Ok(catalog) = doc.catalog() else {
@@ -496,12 +500,22 @@ impl Walker<'_> {
                         ),
                     });
                 }
-                let obj = self.doc.get_object(*id).map_err(|e| {
-                    malformed(
-                        "structure element",
-                        &format!("object {} {} R does not resolve: {e}", id.0, id.1),
-                    )
-                })?;
+                let obj = match self.doc.get_object(*id) {
+                    Ok(obj) => obj,
+                    // No in-use cross-reference entry, as at offset 0: an undefined object, which
+                    // PDF 32000-1 §7.3.10 reads as null, as `/Contents` does. Null cites nothing.
+                    Err(_) if !crate::extract::in_use(self.doc, *id) => {
+                        self.on_path.remove(id);
+                        self.tree.undefined_references += 1;
+                        return Ok(());
+                    }
+                    Err(e) => {
+                        return Err(malformed(
+                            "structure element",
+                            &format!("object {} {} R does not resolve: {e}", id.0, id.1),
+                        ))
+                    }
+                };
                 // A resolved dictionary is dispatched with the id it was reached through, so a
                 // refusal about the element can name the object; anything else takes the
                 // general arm.

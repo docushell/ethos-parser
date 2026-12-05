@@ -2055,9 +2055,9 @@ pub const FORM_ANNOTATION_RULE_V3: &str = "form-annotations-v3";
 /// PDF 32000-1 Annex D encoding tables — `WinAnsiEncoding`, the ASCII range of
 /// `StandardEncoding`, and a glyph-name subset — held in `ethos-parser-pdf`'s `encoding` module.
 ///
-/// The Adobe predefined CJK CMaps are **not** carried, so a document drawing text with a font
-/// naming one is refused rather than decoded approximately. That is a declared limitation: it travels as the code
-/// `predefined-cmaps-not-vendored` in `assurance.limitations`, and it is argued in
+/// The Adobe predefined CJK CMaps are **not** carried, so a page drawing text with a font naming
+/// one is refused rather than decoded approximately. That is a declared limitation: it travels as
+/// the code `predefined-cmaps-not-vendored` in `assurance.limitations`, and it is argued in
 /// `vendor/README.md`. The list was called `not_decoded` at M3 and M4 absorbed it into the L1
 /// gate, so the old name named nothing from M4 until this sentence was repaired at v2-S13.3.
 /// Being profile-scoped it rides on **classify and extract alike**, not only on an extract —
@@ -2091,7 +2091,12 @@ pub const FORM_ANNOTATION_RULE_V3: &str = "form-annotations-v3";
 /// CIDs through that collection's table. Page text changes wherever such a font draws: its runs
 /// were omitted and counted, or the document refused where nothing else decoded, and are now
 /// read.
-pub const CMAP_DATA_VERSION: &str = "annex-d-encodings-5";
+///
+/// `-6` (decision #196): no data joins, but a rule that turns codes into characters does. A
+/// composite font under one of the eighteen `Uni*-UCS2` and `Uni*-UTF16` CMaps of PDF 32000-1 Table
+/// 118 reads each code as the character its UCS-2 or UTF-16 value is. Page text changes wherever
+/// such a font draws with no `/ToUnicode`: the document was refused, and is now read.
+pub const CMAP_DATA_VERSION: &str = "annex-d-encodings-6";
 
 /// Identity of the vendored **font metric** data — Adobe's Core-14 AFMs in `vendor/afm/`.
 ///
@@ -3210,7 +3215,40 @@ pub struct Profile {
     /// it is still refused.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub assist: Option<AssistPin>,
+    /// The renderer whose pages the recognizer read whole where a page's text did not decode
+    /// (decision #199, `--ocr-undecoded`), or absent where the run was not asked to.
+    /// [`Profile::with_rendered`] pins one, on the OCR profile.
+    ///
+    /// **Optional, as [`Self::assist`] is, and for its reason.** Absent claims that no page was
+    /// read from a render, which is true of every profile written before this key, so their bytes
+    /// and hashes do not move. An unknown key inside it is still refused.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rendered: Option<RenderedPin>,
 }
+
+/// What reads a page whole from its pixels where its text did not decode (decision #199): which
+/// pages, and the renderer that drew them for the recognizer [`Profile::recognizer`] pins.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RenderedPin {
+    /// The rule that picks the pages and puts their recognized text in place of their extracted
+    /// runs: [`RENDERED_PAGES_RULE_V1`].
+    pub rule: String,
+    /// The program and page rule that drew each page: `ethos-parser-assist`'s image-free render,
+    /// [`RENDERED_PAGE_RENDERER`].
+    pub renderer: String,
+}
+
+/// Decision #199's rule: a page counted under `broken-font-encoding` is rendered without images
+/// and read whole, and its recognized text stands in the projections in place of its extracted
+/// runs, which stay in the record.
+pub const RENDERED_PAGES_RULE_V1: &str = "rendered-pages-v1";
+
+/// The renderer `--ocr-undecoded` reads pages from: `ethos-parser-assist`'s
+/// `renderer_without_images`, as `assist/src/main.rs` states it;
+/// `assist_cli`'s `the_record_names_what_the_assist_binary_writes` holds the two together.
+pub const RENDERED_PAGE_RENDERER: &str =
+    "ethos-parser-assist 0.1.0; hayro 0.7.1 without images; pages-400dpi-5mp-v1";
 
 /// The drafting model an assisted record's `Proposed` blocks come from, and how its replies were
 /// asked for and read (decision #145).
@@ -3343,6 +3381,7 @@ impl Default for Profile {
             verifier: VerifierPin::NotPinned,
             recognizer: RecognizerPin::NotPinned,
             assist: None,
+            rendered: None,
         }
     }
 }
@@ -3367,6 +3406,20 @@ impl Profile {
         Self {
             assist: Some(pin),
             ..self
+        }
+    }
+
+    /// The OCR profile with decision #199's rendered pages pinned: the profile `--ocr-undecoded`
+    /// reads under. It differs from [`Self::ocr_v0`] in [`Self::rendered`] alone, so a record that
+    /// may hold pages read from a render never shares a `profile_sha256` with one that cannot
+    /// (contract §6, rule 4).
+    pub fn ocr_rendered_v0() -> Self {
+        Self {
+            rendered: Some(RenderedPin {
+                rule: RENDERED_PAGES_RULE_V1.into(),
+                renderer: RENDERED_PAGE_RENDERER.into(),
+            }),
+            ..Self::ocr_v0()
         }
     }
 
@@ -4093,14 +4146,15 @@ mod tests {
             object.keys().map(String::as_str).collect()
         }
 
-        // Pinned, so the verifier's and the recognizer's struct variants are on the wire too, and
-        // assisted, so the optional `assist` pin is (decision #145).
+        // Pinned, so the verifier's and the recognizer's struct variants are on the wire too,
+        // assisted, so the optional `assist` pin is (decision #145), and rendered, so the optional
+        // `rendered` pin is (decision #199).
         let profile = Profile {
             verifier: VerifierPin::pinned(
                 "ethos 0.6.0",
                 Sha256Hex::from_hex(&"0".repeat(64)).expect("hex"),
             ),
-            ..Profile::ocr_v0()
+            ..Profile::ocr_rendered_v0()
         }
         .with_assist(a_pin());
         let bytes = profile.canonical_bytes().expect("canonical");
@@ -4141,7 +4195,15 @@ mod tests {
                 verifier,
                 recognizer,
                 assist,
+                rendered,
             })
+        );
+        let Some(rendered) = &profile.rendered else {
+            panic!("the rendered profile pins its renderer");
+        };
+        assert_eq!(
+            keys(&wire["rendered"]),
+            declared!(rendered => RenderedPin { rule, renderer })
         );
         let Some(pin) = &profile.assist else {
             panic!("the assisted profile pins its model");
@@ -4377,6 +4439,7 @@ mod tests {
             verifier: _,
             recognizer: _,
             assist: _,
+            rendered: _,
         } = &base;
 
         /// One named single-field mutation.
@@ -4525,6 +4588,12 @@ mod tests {
                 // identity: an assisted record must never be comparable with an engine-only one.
                 "assist",
                 Box::new(|p: &mut Profile| p.assist = Some(a_pin())),
+            ),
+            (
+                // Decision #199. Whether a page may be read whole from a render, and by which
+                // renderer, is part of the run's identity.
+                "rendered",
+                Box::new(|p: &mut Profile| p.rendered = Profile::ocr_rendered_v0().rendered),
             ),
             (
                 "backend.name",
@@ -4683,12 +4752,12 @@ mod tests {
         // `recognizer` the same way, and forty-nine since decision #135, which added
         // `table_detection.office` the same way. Fifty since decision #145, which added `assist`
         // the same way, and fifty-one since decision #168, which added `drawn_box_rule` the same
-        // way.
+        // way. Fifty-two since decision #199, which added `rendered` the same way.
         assert_eq!(
             mutations.len(),
-            51,
-            "{} single-field mutation(s); fifty-one is the number at decision #168, which added \
-             `drawn_box_rule` with its mutation",
+            52,
+            "{} single-field mutation(s); fifty-two is the number at decision #199, which added \
+             `rendered` with its mutation",
             mutations.len()
         );
 
@@ -4743,7 +4812,7 @@ mod tests {
         let bytes = Profile::default().canonical_bytes().unwrap();
         assert_eq!(
             String::from_utf8(bytes).unwrap(),
-            r#"{"backend":{"components":{"flate2":"1.1.9","read-fonts":"0.36.0","skrifa":"0.39.0","unicode-bidi":"0.3.18"},"name":"lopdf","version":"0.44.0"},"capabilities":{"annotations":true,"char_offsets":true,"figures":true,"form_fields":true,"html":true,"images":true,"markdown":true,"measured_ink_boxes":true,"multi_column_reading_order":true,"outlines":true,"page_screenshots":false,"spans":true,"structural_locators":true,"tables":true},"classify_sample_pages":8,"cmap_data_version":"annex-d-encodings-5","coordinate_system":{"origin":"top-left","unit":"centipoint"},"drawn_box_rule":"drawn-boxes-v1","figure_rule":"figure-regions-v1","font_metrics_data_version":"core14-afm-2","form_annotation_rule":"form-annotations-v3","furniture_rule":"margin-bands-v1","heading_inference_rule":"type-size-v9","html_rule":"html-blocks-v18","layout_unit_rule":"line-units-v7","locate_rule":"locate-scalar-exact-v1","markdown_rule":"markdown-blocks-v18","observation_rule":"page-observations-v5","outline_rule":"outlines-v3","page_budget":{"mode":"unlimited"},"parser_version":"0.67.0-dev.1","quantum_per_point":100,"raster_dpi":{"mode":"not_emitted"},"reading_order_rule":"gutter-columns-v5","recognizer":{"mode":"not_pinned"},"right_to_left_rule":"right-to-left-lines-v1","struct_tree_rule":"struct-tree-v3","table_detection":{"charts":"bar-labels-v3","lines":"point-labels-v1","pies":"slice-labels-v1","ruled":"ruled-rects-v14","stroke_ruled":"stroke-ruled-v2","tagged":"tagged-tables-v2","tracks":"whitespace-tracks-v16","unruled":"unruled-align-v1"},"text_box_rule":"advance-over-font-envelope-v2","text_code_rule":"declared-font-codes-v5","unicode_data_version":"std-unicode-16.0.0","verifier":{"mode":"not_pinned"},"xref_repair":{"mode":"pad-19-to-20-and-trim-after-eof-v1"}}"#,
+            r#"{"backend":{"components":{"flate2":"1.1.9","read-fonts":"0.36.0","skrifa":"0.39.0","unicode-bidi":"0.3.18"},"name":"lopdf","version":"0.44.0"},"capabilities":{"annotations":true,"char_offsets":true,"figures":true,"form_fields":true,"html":true,"images":true,"markdown":true,"measured_ink_boxes":true,"multi_column_reading_order":true,"outlines":true,"page_screenshots":false,"spans":true,"structural_locators":true,"tables":true},"classify_sample_pages":8,"cmap_data_version":"annex-d-encodings-6","coordinate_system":{"origin":"top-left","unit":"centipoint"},"drawn_box_rule":"drawn-boxes-v1","figure_rule":"figure-regions-v1","font_metrics_data_version":"core14-afm-2","form_annotation_rule":"form-annotations-v3","furniture_rule":"margin-bands-v1","heading_inference_rule":"type-size-v9","html_rule":"html-blocks-v18","layout_unit_rule":"line-units-v7","locate_rule":"locate-scalar-exact-v1","markdown_rule":"markdown-blocks-v18","observation_rule":"page-observations-v5","outline_rule":"outlines-v3","page_budget":{"mode":"unlimited"},"parser_version":"0.67.0-dev.1","quantum_per_point":100,"raster_dpi":{"mode":"not_emitted"},"reading_order_rule":"gutter-columns-v5","recognizer":{"mode":"not_pinned"},"right_to_left_rule":"right-to-left-lines-v1","struct_tree_rule":"struct-tree-v3","table_detection":{"charts":"bar-labels-v3","lines":"point-labels-v1","pies":"slice-labels-v1","ruled":"ruled-rects-v14","stroke_ruled":"stroke-ruled-v2","tagged":"tagged-tables-v2","tracks":"whitespace-tracks-v16","unruled":"unruled-align-v1"},"text_box_rule":"advance-over-font-envelope-v2","text_code_rule":"declared-font-codes-v5","unicode_data_version":"std-unicode-16.0.0","verifier":{"mode":"not_pinned"},"xref_repair":{"mode":"pad-19-to-20-and-trim-after-eof-v1"}}"#,
             "the v0 profile changed. Expected causes: a crate version bump (parser_version is \
              part of identity, so a new build IS a new profile — that is by design), or a new \
              field or rule id. Update this vector and the hash below from this test's own output \
@@ -4753,7 +4822,7 @@ mod tests {
         );
         assert_eq!(
             Profile::default().profile_sha256().unwrap().to_string(),
-            "sha256:f6ce9066e963c0860d44be1f998397b891bc677cf4546e911154dbb4af0c83e3"
+            "sha256:cc295e8969e6b77434d3fb71bf91b67d4f15fbaf8c4ff5a47cb7d06027798804"
         );
     }
 

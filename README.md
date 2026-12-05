@@ -317,6 +317,29 @@ recognition model and alphabet are PP-OCRv5's English ones, so text in another s
 Chinese, Arabic or Cyrillic, is not read correctly. On x86-64 it needs AVX2 and FMA. Scope:
 [`docs/35-OCR-SCOPE.md`](docs/35-OCR-SCOPE.md).
 
+**A page whose fonts cannot be decoded** has drawn text, so `--ocr` does not read it. The engine
+leaves those runs out, counts them under `broken-font-encoding`, and names each page on stderr.
+`--ocr-undecoded` reads each such page whole from its drawing: `ethos-parser-assist`, beside
+`ethos-parser`, draws it without its images, and its recognized text stands in place of its
+extracted runs, which stay in the record:
+
+```bash
+ethos-parser markdown --source FILE.pdf --ocr-undecoded
+```
+
+A page it cannot read, such as one whose Type3 glyphs draw images, is named with the reason, and
+two commands still read it from its pixels with its images drawn:
+
+```bash
+ethos-parser-assist render FILE.pdf PAGE page.png
+ethos-parser markdown --source page.png --ocr
+```
+
+That text is recognized, not the document's own: use it in place of the page, not beside it. On
+financial tables whose text is known it misreads about 4 to 7 numbers in 1,000, misses small print,
+and never reads `₹`. Measured in
+[`docs/measurements/rendered-ocr/`](docs/measurements/rendered-ocr/README.md).
+
 **The assist lane** is opt-in. A model server you run reads the pages you choose. Its text reaches
 Markdown and HTML inside a block labelled *Proposed*, never as evidence and never citable. No assist
 model ships; setup is in [`assist/README.md`](assist/README.md).

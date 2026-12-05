@@ -28,6 +28,7 @@
 //! Keeping them separate matters because they fail separately. A font can have perfect widths and
 //! no metrics, and conflating the two is how `height = font_size` gets written.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -139,6 +140,79 @@ pub enum Decoder {
     /// omitted and counted under `broken-font-encoding`, as a simple font's undecodable run is, and
     /// the document is refused only where nothing else decodes (ParseBench, 2026-10-03).
     Undecodable(String),
+    /// A predefined CMap whose codes are their characters' own UCS-2 or UTF-16 values (decision
+    /// #196): each code is read as the character it is, with no table. Its CIDs, by which `/W`
+    /// is keyed, need Adobe's CMap file, which is not vendored, so the font's widths are absent
+    /// (`load_cid_widths`).
+    Unicode(UnicodeCmap),
+}
+
+/// The predefined CMaps of PDF 32000-1 Table 118 whose codes are Unicode (decision #196).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UnicodeCmap {
+    /// `Uni*-UCS2-*`: every code two bytes, its character's UCS-2 value.
+    Ucs2,
+    /// `Uni*-UTF16-*`: two bytes, or four for a surrogate pair, in UTF-16BE.
+    Utf16,
+}
+
+impl UnicodeCmap {
+    /// The form an `/Encoding` name reads its codes in, for the eighteen Table 118 names.
+    fn named(name: &[u8]) -> Option<Self> {
+        match name {
+            b"UniGB-UCS2-H" | b"UniGB-UCS2-V" | b"UniCNS-UCS2-H" | b"UniCNS-UCS2-V"
+            | b"UniJIS-UCS2-H" | b"UniJIS-UCS2-V" | b"UniJIS-UCS2-HW-H" | b"UniJIS-UCS2-HW-V"
+            | b"UniKS-UCS2-H" | b"UniKS-UCS2-V" => Some(Self::Ucs2),
+            b"UniGB-UTF16-H" | b"UniGB-UTF16-V" | b"UniCNS-UTF16-H" | b"UniCNS-UTF16-V"
+            | b"UniJIS-UTF16-H" | b"UniJIS-UTF16-V" | b"UniKS-UTF16-H" | b"UniKS-UTF16-V" => {
+                Some(Self::Utf16)
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A string under a `Uni*-UTF16` CMap, split as its codespace divides it (§9.7.6.2): two bytes,
+/// or four where a high surrogate is followed by a low one. A lone last byte is read as
+/// [`Font::split_codes`] reads one, and counted.
+fn utf16_codes(bytes: &[u8]) -> (Vec<u32>, usize) {
+    let unit = |i: usize| {
+        bytes
+            .get(i..i + 2)
+            .map(|b| (u32::from(b[0]) << 8) | u32::from(b[1]))
+    };
+    let mut codes = Vec::with_capacity(bytes.len() / 2 + 1);
+    let mut i = 0;
+    while i < bytes.len() {
+        match (unit(i), unit(i + 2)) {
+            (Some(high @ 0xD800..=0xDBFF), Some(low @ 0xDC00..=0xDFFF)) => {
+                codes.push((high << 16) | low);
+                i += 4;
+            }
+            (Some(unit), _) => {
+                codes.push(unit);
+                i += 2;
+            }
+            (None, _) => {
+                codes.push(u32::from(bytes[i]));
+                return (codes, 1);
+            }
+        }
+    }
+    (codes, 0)
+}
+
+/// The character a `Uni*` CMap's code is: its own value, or the scalar a four-byte code's
+/// surrogate pair encodes. A surrogate standing alone is no character.
+fn unicode_char(code: u32) -> Option<char> {
+    let (high, low) = (code >> 16, code & 0xFFFF);
+    if high == 0 {
+        return char::from_u32(code);
+    }
+    if !(0xD800..=0xDBFF).contains(&high) || !(0xDC00..=0xDFFF).contains(&low) {
+        return None;
+    }
+    char::from_u32(0x10000 + ((high - 0xD800) << 10) + (low - 0xDC00))
 }
 
 /// What kind of font a resource declares itself to be (v1-S6.1).
@@ -272,9 +346,10 @@ impl Font {
         let width = match self.kind {
             FontKind::Simple => 1,
             FontKind::Composite => match &self.decoder {
+                Decoder::Unicode(UnicodeCmap::Utf16) => return utf16_codes(bytes),
                 Decoder::ToUnicode(t) => t.code_bytes().max(1),
                 Decoder::Simple(_) | Decoder::Refused(_) => 1,
-                Decoder::Undecodable(_) => 2,
+                Decoder::Undecodable(_) | Decoder::Unicode(UnicodeCmap::Ucs2) => 2,
             },
         };
         if width == 1 {
@@ -294,26 +369,41 @@ impl Font {
     /// [`EngineError::Unsupported`] when neither the `ToUnicode` CMap nor the encoding can map
     /// the code. Refused rather than replaced: a substitution character in the evidence is a
     /// character the document does not contain.
-    pub fn decode_code(&self, code: u32) -> Result<&str, EngineError> {
+    pub fn decode_code(&self, code: u32) -> Result<Cow<'_, str>, EngineError> {
         // Borrowed, not owned: this is the innermost loop of extraction — one call
-        // per glyph across every document — and both decoders can lend from their
-        // tables. The error message is built only on the failure path.
+        // per glyph across every document — and both table decoders can lend from their
+        // tables; only a `Uni*` CMap's character is made. The error message is built only on the
+        // failure path.
         match &self.decoder {
-            Decoder::ToUnicode(_) if self.euro.contains(&code) => Ok("\u{20AC}"),
-            Decoder::ToUnicode(t) => t.get(code).ok_or_else(|| EngineError::Unsupported {
-                what: "character code".into(),
-                detail: format!(
-                    "font /{} has a ToUnicode CMap with no entry for code {code:#04x}",
-                    self.id
-                ),
-            }),
+            Decoder::ToUnicode(_) if self.euro.contains(&code) => Ok(Cow::Borrowed("\u{20AC}")),
+            Decoder::ToUnicode(t) => {
+                t.get(code)
+                    .map(Cow::Borrowed)
+                    .ok_or_else(|| EngineError::Unsupported {
+                        what: "character code".into(),
+                        detail: format!(
+                            "font /{} has a ToUnicode CMap with no entry for code {code:#04x}",
+                            self.id
+                        ),
+                    })
+            }
             Decoder::Simple(e) => {
                 let byte = u8::try_from(code).map_err(|_| EngineError::Malformed {
                     what: "character code".into(),
                     detail: format!("code {code:#x} exceeds one byte in a simple font"),
                 })?;
-                e.decode(byte)
+                e.decode(byte).map(Cow::Borrowed)
             }
+            Decoder::Unicode(_) => unicode_char(code)
+                .map(|c| Cow::Owned(c.to_string()))
+                .ok_or_else(|| EngineError::Unsupported {
+                    what: "character code".into(),
+                    detail: format!(
+                        "font /{} reads its codes as Unicode under a predefined `Uni*` CMap, and \
+                         code {code:#06x} is a surrogate standing alone, which is no character",
+                        self.id
+                    ),
+                }),
             Decoder::Refused(detail) | Decoder::Undecodable(detail) => {
                 Err(encoding_refused(detail))
             }
@@ -360,7 +450,7 @@ impl Font {
                         return Some(w);
                     }
                 }
-                metrics.advance_for_text(self.decode_code(code).ok()?)
+                metrics.advance_for_text(&self.decode_code(code).ok()?)
             }
             // v2.2-S3. The CID is the code, because `load_cid_widths` refuses to build this
             // variant under any encoding where that is not true by definition. That refusal is
@@ -695,17 +785,21 @@ fn load_font(
         match load_simple_encoding(doc, fd) {
             Ok(encoding) => Decoder::Simple(encoding),
             Err(EngineError::Unsupported { what, detail }) if what == "encoding" => {
-                let identity = matches!(
-                    fd.get(b"Encoding"),
-                    Ok(lopdf::Object::Name(n)) if matches!(n.as_slice(), b"Identity-H" | b"Identity-V")
-                );
-                if identity && FontKind::from_subtype(&subtype) == FontKind::Composite {
+                let name = match fd.get(b"Encoding") {
+                    Ok(lopdf::Object::Name(n)) => n.as_slice(),
+                    _ => b"",
+                };
+                let composite = FontKind::from_subtype(&subtype) == FontKind::Composite;
+                if composite && matches!(name, b"Identity-H" | b"Identity-V") {
                     // Decision #78: the code is the CID, and an Adobe collection's CIDs are
                     // stated by Adobe's published mapping for it.
                     match collection_mapping(doc, fd) {
                         Some(map) => Decoder::ToUnicode(map),
                         None => Decoder::Undecodable(detail),
                     }
+                } else if let Some(cmap) = UnicodeCmap::named(name).filter(|_| composite) {
+                    // Decision #196: under these CMaps the code is the character.
+                    Decoder::Unicode(cmap)
                 } else {
                     Decoder::Refused(detail)
                 }
@@ -1192,7 +1286,7 @@ fn load_simple_encoding(
                 } else {
                     format!(
                         "/Encoding /{} is not a simple encoding this profile carries. Predefined \
-                         CMaps (the Adobe CJK set) are not vendored; a document needing one is \
+                         CMaps (the Adobe CJK set) are not vendored; text shown with one is \
                          refused rather than decoded approximately.",
                         String::from_utf8_lossy(n)
                     )
@@ -1322,8 +1416,9 @@ fn load_cid_widths(doc: &lopdf::Document, fd: &lopdf::Dictionary, id: &str) -> W
                  — the one failure a consumer cannot detect. The advance is therefore reported \
                  as ABSENT rather than guessed. **This is not the standard-14 case and nothing \
                  here is waiting on vendored AFM tables**; that sentence belongs to a simple \
-                 font with no /Widths. Origins are unaffected — they come from the content \
-                 stream.",
+                 font with no /Widths. The text is unaffected. The pen does not travel over \
+                 these glyphs, so a later string in the same text object, with no new \
+                 placement, is reported where this run starts.",
                 base_font_suffix(fd),
                 encoding.map_or_else(
                     || "no name this reader could read".to_string(),
@@ -1532,6 +1627,25 @@ pub(crate) fn resolve_stream<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// **A `Uni*-UTF16` string splits as its codespace does** (decision #196): a surrogate pair is
+    /// one four-byte code and its character; a high surrogate with no low one after it is a
+    /// two-byte code and no character; a lone last byte is read as it stands, and counted.
+    #[test]
+    fn a_utf16_string_splits_by_its_codespace() {
+        assert_eq!(
+            utf16_codes(&[0xD8, 0x40, 0xDC, 0x00, 0x00, 0x41]),
+            (vec![0xD840_DC00, 0x41], 0)
+        );
+        assert_eq!(unicode_char(0xD840_DC00), Some('\u{20000}'));
+        assert_eq!(
+            utf16_codes(&[0xD8, 0x40, 0x00, 0x41]),
+            (vec![0xD840, 0x41], 0)
+        );
+        assert_eq!(unicode_char(0xD840), None);
+        assert_eq!(utf16_codes(&[0x00, 0x41, 0x42]), (vec![0x41, 0x42], 1));
+        assert_eq!(utf16_codes(&[0xD8, 0x40, 0xDC]), (vec![0xD840, 0xDC], 1));
+    }
 
     /// An sfnt holding `tables`, each a tag and its bytes: enough for `skrifa` to open.
     fn sfnt(tables: &[(&[u8; 4], Vec<u8>)]) -> Vec<u8> {
@@ -2637,7 +2751,7 @@ mod tests {
                 load_font(&lopdf::Document::new(), "F1", &fd, &Default::default()).expect("loads");
             assert_eq!(font.split_codes(b"\x00\x22\x00\x23"), (vec![0x22, 0x23], 0));
             assert_eq!(
-                font.decode_code(0x22).ok(),
+                font.decode_code(0x22).ok().as_deref(),
                 decoded,
                 "{encoding:?} {registry:?} {ordering:?}"
             );

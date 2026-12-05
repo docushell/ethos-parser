@@ -16,7 +16,8 @@
     "html_rule",
     "html",
     "anchor_map",
-    "coverage"
+    "coverage",
+    "source_losses"
   ],
   "properties": {
     "artifact_type": {
@@ -24,7 +25,7 @@
     },
     "schema_version": {
       "type": "string",
-      "const": "1.0.0"
+      "const": "1.1.0"
     },
     "parser_version": {
       "type": "string",
@@ -162,7 +163,8 @@
                   "page-furniture-not-projected-v1",
                   "repeated-table-header-not-projected-v1",
                   "null-characters-not-projected-v1",
-                  "replaced-by-proposed-page-v1"
+                  "replaced-by-proposed-page-v1",
+                  "replaced-by-recognized-page-v1"
                 ]
               },
               "chars": {
@@ -223,6 +225,9 @@
           }
         }
       }
+    },
+    "source_losses": {
+      "$ref": "urn:ethos-parser:draft-schema:limitation:0#/$defs/source_losses"
     },
     "proposed": {
       "type": "object",
@@ -372,10 +377,11 @@
       },
       "html": "<p>Hello Ethos</p>\n",
       "html_rule": "html-blocks-v18",
-      "parser_version": "0.66.0",
-      "profile_sha256": "sha256:f6ce9066e963c0860d44be1f998397b891bc677cf4546e911154dbb4af0c83e3",
-      "representation_sha256": "sha256:691e381e54f0bb418c382c212372cdffad608ddbcb89ce7ffc90d7c3381acbb6",
-      "schema_version": "1.0.0",
+      "parser_version": "0.67.0-dev.1",
+      "profile_sha256": "sha256:cc295e8969e6b77434d3fb71bf91b67d4f15fbaf8c4ff5a47cb7d06027798804",
+      "representation_sha256": "sha256:a1410b91caa9df63b3b7ae8018603c5eb509cd812ec33141a36632a7e5c63e51",
+      "schema_version": "1.1.0",
+      "source_losses": [],
       "source_sha256": "sha256:f2f6ab91c696a4dffd96512456184451634fda22e19face9f636f3b69c6286f3"
     }
   ]

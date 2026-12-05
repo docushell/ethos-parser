@@ -70,6 +70,17 @@ def test_extract_is_the_same_bytes_on_a_second_run(fixture_pdf):
     )
 
 
+def test_extract_carries_what_the_source_lost(repo_root):
+    """The engine's stderr line is discarded on success, so the counts travel in the artifact."""
+    lossy = repo_root / "fixtures" / "engine" / "shared-content-stream" / "document.pdf"
+    limitations = ethos_parser.extract(lossy)["representation"]["assurance"]["limitations"]
+    assert [
+        (entry["code"], entry["scope"], entry["lost"], entry["kept"])
+        for entry in limitations
+        if "lost" in entry
+    ] == [("broken-font-encoding", {"kind": "page", "value": 2}, 1, 6)]
+
+
 def test_ground_is_byte_identical_to_the_cli(fixture_pdf, cli, tmp_path):
     representation = ethos_parser.extract(fixture_pdf)
 

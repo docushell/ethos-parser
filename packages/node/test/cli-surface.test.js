@@ -79,6 +79,18 @@ test("extract is the same bytes on a second run", () => {
   assert.deepEqual(c14nBytes(extract(FIXTURE_PDF)), c14nBytes(extract(FIXTURE_PDF)));
 });
 
+test("extract carries what the source lost", () => {
+  // The engine's stderr line is discarded on success, so the counts travel in the artifact.
+  const lossy = join(REPO_ROOT, "fixtures", "engine", "shared-content-stream", "document.pdf");
+  const { limitations } = extract(lossy).representation.assurance;
+  assert.deepEqual(
+    limitations
+      .filter((entry) => "lost" in entry)
+      .map(({ code, scope, lost, kept }) => ({ code, scope, lost, kept })),
+    [{ code: "broken-font-encoding", scope: { kind: "page", value: 2 }, lost: 1, kept: 6 }],
+  );
+});
+
 test("ground is byte-identical to the CLI, from the object and from a path", async () => {
   const representation = extract(FIXTURE_PDF);
   await withTempDir((directory) => {

@@ -89,7 +89,11 @@ pub const REPRESENTATION_ARTIFACT_TYPE: &str = "ethos.parser.representation.v0";
 /// (decision #84), absent under `struct-tree-v2` and wherever no numbered element holds a block;
 /// and a figure region and an image's attributes name the runs whose origin their box holds
 /// (decision #97), [`crate::FigureRecord::runs_inside`] and [`ImageAttributes::runs_inside`].
-pub const REPRESENTATION_SCHEMA_VERSION: &str = "0.8.0";
+///
+/// `0.9.0` at decision #189: [`crate::Limitation`] gained `lost` and `kept`, which a projection
+/// copies as its `source_losses`. A page that lost text under `0.8.0` carries neither, so a
+/// projection of that record would say nothing was lost; this build refuses it instead.
+pub const REPRESENTATION_SCHEMA_VERSION: &str = "0.9.0";
 
 /// What was read: the media type and the digest of the exact source bytes.
 ///
@@ -893,7 +897,9 @@ pub struct RecognizedLocator {
     /// recognizer states (Tesseract's, which `docs/35-OCR-SCOPE.md` §3 read). **Computed** from
     /// [`Self::pixels`] through the matrix the page painted the image with, never drawn.
     pub run: PdfLocator,
-    /// The image XObject the run was read from. `null` for an image file, whose page is the image.
+    /// The image XObject the run was read from. `null` for an image file, whose page is the image,
+    /// for a page composed of several images (decision #156), and for a page drawn whole without
+    /// its images (decision #199).
     pub image: Option<PdfObjectNumber>,
     /// The word's corners in the image's own pixel grid, as the recognizer read them: the
     /// top-left, top-right, bottom-right and bottom-left of its text, in reading orientation.
@@ -2426,7 +2432,7 @@ pub struct PageRecord {
     pub height: i64,
     /// Page rotation as declared: 0, 90, 180 or 270.
     pub rotation: i64,
-    /// **Quarter turns clockwise, beyond [`Self::rotation`], in which the page is read**
+    /// **Degrees clockwise, beyond [`Self::rotation`], in which the page is read**
     /// (decision #155): 90, 180 or 270 where the page's text is drawn turned and no rotation
     /// declares it, so the page is read upright. [`Self::width`], [`Self::height`] and every
     /// coordinate on the page are then in that frame — the declared one turned clockwise by this
@@ -3334,6 +3340,14 @@ impl DocumentRepresentation {
     /// merged into one: the failure `docs/07-VERIFY-BOUNDARY.md` §8.3 names. Where either box is
     /// absent, nothing shows the two apart, and the run is refused as the page rule refused it —
     /// but a drawn run that drew no ink, a run of spaces, covers nothing a word could sit on.
+    ///
+    /// Decision #199 is the one exception: a page `broken-font-page-recognized` names was read
+    /// whole from its drawing, and its recognized runs stand in place of its extracted ones, so
+    /// they may lie over them. Such a page holds a recognized run, or the name is refused: the
+    /// projections leave its extracted runs out, and would leave the page with no text. Its
+    /// recognized runs cite no image and no table cell names its extracted runs, as extraction
+    /// writes such a page, or the record is refused: a cell naming one would print what the
+    /// projections leave out.
     fn check_recognized_placement(&self) -> Result<(), EngineError> {
         let measured = |g: &NodeGeometry| match g.presence {
             GeometryPresence::Measured(r) => Some(r),
@@ -3347,7 +3361,7 @@ impl DocumentRepresentation {
         };
         // The parents holding a recognized run: only their drawn runs are indexed, so a record no
         // recognizer read keeps no index of its runs (PR 58's review).
-        let mut read: std::collections::BTreeSet<&NodeId> = std::collections::BTreeSet::new();
+        let mut read: std::collections::BTreeSet<&str> = std::collections::BTreeSet::new();
         for node in &self.representation.nodes {
             let recognized = node.derivation == DerivationClass::Recognized;
             let addressed = matches!(node.native_locator, NativeLocator::Recognized(_));
@@ -3359,9 +3373,51 @@ impl DocumentRepresentation {
                 )));
             }
             if recognized {
-                read.insert(&node.parent);
+                read.insert(node.parent.as_str());
             }
         }
+        // Decision #199: a page read from its drawing, its fonts having left text undecoded, holds
+        // its recognized runs in place of its extracted ones, which the projections leave out.
+        let instead = self.pages_read_instead();
+        if let Some(page) = instead.iter().find(|p| !read.contains(**p)) {
+            return Err(Self::malformed(format!(
+                "page `{page}` is named read from its drawing (`{}`) and holds no recognized run; \
+                 the projections would leave it no text (decision #199)",
+                crate::assurance::codes::BROKEN_FONT_PAGE_RECOGNIZED
+            )));
+        }
+        // On such a page every recognized run is the drawing's, which cites no image, and its drawn
+        // runs are set aside, in no table: a record holding either was not written by extraction
+        // (PR 83's review).
+        if !instead.is_empty() {
+            if let Some(node) = self.representation.nodes.iter().find(|n| {
+                instead.contains(n.parent.as_str())
+                    && matches!(
+                        n.native_locator,
+                        NativeLocator::Recognized(RecognizedLocator { image: Some(_), .. })
+                    )
+            }) {
+                return Err(Self::malformed(format!(
+                    "node `{}` is recognized text citing an image on page `{}`, which was read \
+                     from its drawing; such a page's recognized runs cite none (decision #199)",
+                    node.id, node.parent
+                )));
+            }
+            let aside = self.runs_read_instead();
+            for table in &self.representation.tables {
+                for cell in &table.cells {
+                    if let Some(id) = cell.node_ids.iter().find(|id| aside.contains(id.as_str())) {
+                        return Err(Self::malformed(format!(
+                            "cell `{}` of table `{}` names run `{id}`, an extracted run of a page \
+                             read from its drawing, which the projections leave out; no table \
+                             holds one (decision #199)",
+                            cell.id, table.id
+                        )));
+                    }
+                }
+            }
+        }
+        read.retain(|page| !instead.contains(page));
         if read.is_empty() {
             return Ok(());
         }
@@ -3370,7 +3426,7 @@ impl DocumentRepresentation {
         for (node, g) in self.representation.nodes.iter().zip(&self.geometry) {
             if node.kind == NodeKind::TextRun
                 && node.derivation == DerivationClass::Extracted
-                && read.contains(&node.parent)
+                && read.contains(node.parent.as_str())
             {
                 if let Some(area) = covered(g) {
                     drawn.entry(&node.parent).or_default().push(area);
@@ -3379,6 +3435,9 @@ impl DocumentRepresentation {
         }
         for (node, g) in self.representation.nodes.iter().zip(&self.geometry) {
             if node.derivation != DerivationClass::Recognized {
+                continue;
+            }
+            if !read.contains(node.parent.as_str()) {
                 continue;
             }
             let Some(boxes) = drawn.get(&node.parent) else {
@@ -3396,6 +3455,47 @@ impl DocumentRepresentation {
             }
         }
         Ok(())
+    }
+
+    /// The ids of the pages read from their drawing in place of their extracted runs (decision
+    /// #199): each a page `broken-font-page-recognized` names.
+    pub(crate) fn pages_read_instead(&self) -> std::collections::BTreeSet<&str> {
+        let payload = &self.representation;
+        let named: std::collections::BTreeSet<u32> = payload
+            .assurance
+            .limitations
+            .iter()
+            .filter(|l| l.code == crate::assurance::codes::BROKEN_FONT_PAGE_RECOGNIZED)
+            .filter_map(|l| match l.scope {
+                crate::assurance::LimitationScope::Page(p) => Some(p),
+                _ => None,
+            })
+            .collect();
+        payload
+            .pages
+            .iter()
+            .filter(|p| named.contains(&p.index))
+            .map(|p| p.id.as_str())
+            .collect()
+    }
+
+    /// The extracted runs Markdown, HTML and the element view leave out (decision #199): those on
+    /// a page read from its drawing in their place, which [`Self::pages_read_instead`] names.
+    pub(crate) fn runs_read_instead(&self) -> std::collections::BTreeSet<&str> {
+        let instead = self.pages_read_instead();
+        if instead.is_empty() {
+            return Default::default();
+        }
+        self.representation
+            .nodes
+            .iter()
+            .filter(|n| {
+                n.kind == NodeKind::TextRun
+                    && n.derivation == DerivationClass::Extracted
+                    && instead.contains(n.parent.as_str())
+            })
+            .map(|n| n.id.as_str())
+            .collect()
     }
 
     /// Every run's reading holds exactly its `text`'s characters, and flags exactly the ones its
@@ -4006,6 +4106,136 @@ mod tests {
             .unwrap();
         }
         DocumentRepresentation::seal(p, geometry)
+    }
+
+    /// Decision #199: on a page `broken-font-page-recognized` names, the recognized runs stand in
+    /// place of the extracted ones and may lie over them; the same overlap on a page it does not
+    /// name is refused, and a name on a page holding no recognized run is refused too.
+    #[test]
+    fn recognized_text_lies_over_drawn_text_only_on_a_page_read_instead() {
+        let mut alloc = IdAllocator::new(Profile::default().profile_sha256().unwrap());
+        let p1 = page(&mut alloc, 1);
+        // As the engine writes such a page: its recognized runs first, its extracted ones after.
+        let over = {
+            let n = node(&mut alloc, &p1.id, 1, 1);
+            Node {
+                derivation: DerivationClass::Recognized,
+                native_locator: NativeLocator::Recognized(RecognizedLocator {
+                    run: n
+                        .native_locator
+                        .run_locator()
+                        .expect("a run's place")
+                        .clone(),
+                    image: None,
+                    pixels: [[0, 0], [10, 0], [10, 5], [0, 5]],
+                }),
+                ..n
+            }
+        };
+        let drawn = node(&mut alloc, &p1.id, 2, 1);
+        let r = GeometryPresence::Measured(QRect::new(7200, 4800, 8200, 7200).unwrap());
+        let tabled = |nodes: Vec<Node>, code: &str, tables: Vec<crate::TableRecord>| {
+            let geometry: Vec<NodeGeometry> = nodes.iter().map(|n| geom(n, r)).collect();
+            let mut p = payload(nodes, vec![p1.clone()]);
+            p.tables = tables;
+            let mut limitations = p.assurance.limitations.clone();
+            limitations.push(crate::assurance::Limitation::page(1, code, "test fixture"));
+            p.assurance = Assurance::new(
+                p.assurance.capabilities,
+                p.assurance.coverage.pages_authorized,
+                p.assurance.page_states.clone(),
+                limitations,
+            )
+            .unwrap();
+            DocumentRepresentation::seal(p, geometry)
+        };
+        let named = |nodes: Vec<Node>, code: &str| tabled(nodes, code, Vec::new());
+        let recognized = crate::assurance::codes::BROKEN_FONT_PAGE_RECOGNIZED;
+        let sealed = named(vec![over.clone(), drawn.clone()], recognized)
+            .expect("on a page read instead, the recognized run lies over the drawn one");
+        assert_eq!(
+            sealed.runs_read_instead(),
+            [drawn.id.as_str()].into_iter().collect(),
+            "the drawn run is the one the projections leave out"
+        );
+        let e = named(
+            vec![over.clone(), drawn.clone()],
+            crate::assurance::codes::BROKEN_FONT_PAGE_NOT_RECOGNIZED,
+        )
+        .expect_err("a page not read instead keeps the placement rule");
+        assert!(e.to_string().contains("shows no drawn text"), "{e}");
+        let alone = Node {
+            ordinal: 1,
+            ..drawn.clone()
+        };
+        let e = named(vec![alone], recognized)
+            .expect_err("a page named read instead with no recognized run");
+        assert!(e.to_string().contains("holds no recognized run"), "{e}");
+
+        // PR 83's review: what extraction never writes on such a page is refused, a recognized
+        // run citing an image and a table cell naming a drawn run.
+        let cited = Node {
+            native_locator: NativeLocator::Recognized(RecognizedLocator {
+                run: over
+                    .native_locator
+                    .run_locator()
+                    .expect("a run's place")
+                    .clone(),
+                image: Some(PdfObjectNumber {
+                    object: 4,
+                    generation: 0,
+                }),
+                pixels: [[0, 0], [10, 0], [10, 5], [0, 5]],
+            }),
+            ..over.clone()
+        };
+        let e = named(vec![cited, drawn.clone()], recognized)
+            .expect_err("a recognized run citing an image on a page read instead");
+        assert!(e.to_string().contains("citing an image"), "{e}");
+        let mut table = |run: &Node| {
+            let id = alloc.next(crate::IdKind::Table).unwrap();
+            let cell = alloc.next(crate::IdKind::Element).unwrap();
+            crate::TableRecord {
+                id: id.clone(),
+                page: p1.id.clone(),
+                geometry: r,
+                rows: 1,
+                columns: 1,
+                cells: vec![crate::TableCellRecord {
+                    header: false,
+                    id: cell,
+                    position: crate::TableCellPosition {
+                        row: 0,
+                        column: 0,
+                        rowspan: 1,
+                        colspan: 1,
+                        table_id: id,
+                    },
+                    geometry: r,
+                    text: run.text.clone(),
+                    node_ids: vec![run.id.clone()],
+                }],
+                derivation: DerivationClass::Computed,
+                detection_rule: crate::TABLE_DETECTION_V3.to_string(),
+                locator_check: crate::LocatorCheck {
+                    check_id: crate::LOCATOR_CHECK_V1.into(),
+                    check_version: "1".into(),
+                    outcome: crate::CheckStatus::Ok,
+                },
+                tagged_check: None,
+            }
+        };
+        let read_cell = table(&over);
+        let drawn_cell = table(&drawn);
+        tabled(
+            vec![over.clone(), drawn.clone()],
+            recognized,
+            vec![read_cell],
+        )
+        .expect("a table of recognized runs on a page read instead");
+        let e = tabled(vec![over, drawn], recognized, vec![drawn_cell])
+            .expect_err("a table naming a drawn run of a page read instead");
+        assert!(e.to_string().contains("no table holds one"), "{e}");
     }
 
     /// Contract §6's placement rule is the seal's (`docs/35-OCR-SCOPE.md` §6): a recognized run

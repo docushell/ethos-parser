@@ -76,7 +76,7 @@ choose where to look, so it is pushed toward reading everything.
 | L21 | An undeclared coordinate space | Documented only in source comments. An artifact a reader cannot interpret without the source file is not evidence |
 | L20 | Shipping without a versioned output contract | This is the moat. No competitor has started it |
 | L30 | **Converting office files to PDF** | **It invents pagination.** Pagination does not exist in a DOCX and must not be synthesised. A refusal, not a fallback |
-| L24 / L25 | OCR merged into the native text stream; OCR on by default | Discriminated only by an omittable nullable field. OCR is opt-in, profile-isolated, and authors only where no text layer exists |
+| L24 / L25 | OCR merged into the native text stream; OCR on by default | Discriminated only by an omittable nullable field. OCR is opt-in, profile-isolated, and authors only where no text layer exists, or, under `--ocr-undecoded` (decision #199), on a whole page whose fonts left text undecoded, which a limitation names, the record keeping its extracted runs |
 | O21 / O22 / L27 / L28 | Hidden text, headers, footers or small text dropped by default | One project's README says *filters* while the code **deletes**. Take the threat model, invert the mechanism: **report, never delete** |
 | O23 | A mode that rewrites the evidence | The artifact is the record |
 | L13 | Undeclared form "repair" and always-on widget flattening | A repair that is not recorded is a fabrication |

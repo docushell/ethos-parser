@@ -99,10 +99,12 @@ fn scalar(hex: &str) -> Option<char> {
 
 /// Whether text is characters a reader can use: some, and no control or private-use value.
 pub(crate) fn plain(text: &str) -> bool {
-    !text.is_empty()
-        && !text
-            .chars()
-            .any(|c| c.is_control() || matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..=0x10FFFF))
+    !text.is_empty() && !text.chars().any(|c| c.is_control() || private_use(c))
+}
+
+/// Whether `c` is a private-use value: `U+E000`–`U+F8FF`, or planes 15 and 16.
+pub(crate) fn private_use(c: char) -> bool {
+    matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..=0x10FFFF)
 }
 
 /// What a simple font's `/Differences` names state: each name [`glyph_text`] reads.

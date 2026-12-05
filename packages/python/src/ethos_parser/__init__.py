@@ -99,7 +99,7 @@ REPRESENTATION_ARTIFACT_TYPE = "ethos.parser.representation.v0"
 
 #: The one representation shape this package reads, beside ``REPRESENTATION_ARTIFACT_TYPE``.
 #: ``crates/ethos-parser-cli/tests/sdk_versions.rs`` pins both to the engine's.
-_REPRESENTATION_SCHEMA_VERSION = "0.8.0"
+_REPRESENTATION_SCHEMA_VERSION = "0.9.0"
 
 #: The environment variable that pins the binary, named to match ``ETHOS_BIN``.
 _BINARY_ENV = "ETHOS_PARSER"
@@ -226,6 +226,10 @@ def extract(pdf_path):
 
     Every locator a later call needs is minted here. Pass this object back to :func:`ground` or
     :func:`node_get` rather than composing one.
+
+    A page that lost text says so in the artifact: an entry of its ``assurance.limitations`` holding
+    ``lost``, with the page in ``scope`` and ``kept`` beside it where that is counted; its ``code``
+    says what is counted.
 
     :param pdf_path: path to the document, as :class:`str` or :class:`os.PathLike`.
     :returns: the parsed canonical artifact.

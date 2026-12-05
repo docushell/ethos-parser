@@ -4305,11 +4305,11 @@ mod tests {
         }
         let line = QRect::new(7200, 6000, 30000, 7200).unwrap();
         let mut p = payload(nodes, pages);
-        p.assurance.limitations.push(crate::Limitation {
-            code: crate::assurance::codes::SCANNED_PAGE_NOT_RECOGNIZED.into(),
-            detail: "test fixture".into(),
-            scope: crate::LimitationScope::Page(3),
-        });
+        p.assurance.limitations.push(crate::Limitation::page(
+            3,
+            crate::assurance::codes::SCANNED_PAGE_NOT_RECOGNIZED,
+            "test fixture",
+        ));
         p.figures.push(crate::figures::FigureRecord {
             page: p.pages[3].id.clone(),
             geometry: crate::derivation::GeometryPresence::Measured(line),

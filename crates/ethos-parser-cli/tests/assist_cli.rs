@@ -19,7 +19,7 @@
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
-use ethos_parser_core::{Sha256Hex, ASSIST_RENDERER, ASSIST_REQUEST_V1};
+use ethos_parser_core::{Sha256Hex, ASSIST_RENDERER, ASSIST_REQUEST_V1, RENDERED_PAGE_RENDERER};
 use serde_json::{json, Value};
 
 fn repo_root() -> PathBuf {
@@ -686,15 +686,19 @@ fn the_projections_show_what_the_guard_keeps() {
 
 /// **The record names the renderer and request the assist binary uses** (decisions #143-#145):
 /// the replies file is refused unless its `renderer` and `request` equal these two constants, so
-/// they must be the strings `ethos-parser-assist` writes. That binary lives in its own workspace
-/// (`assist/`), so this reads its source rather than linking it.
+/// they must be the strings `ethos-parser-assist` writes. So must the image-free renderer
+/// `--ocr-undecoded` refuses any other than (decision #199). That binary lives in its own
+/// workspace (`assist/`), so this reads its source rather than linking it.
 #[test]
 fn the_record_names_what_the_assist_binary_writes() {
     let main = std::fs::read_to_string(repo_root().join("assist/src/main.rs"))
         .expect("assist/src/main.rs is in the repository");
+    // A declaration may wrap, as rustfmt wraps a long one.
+    let main = main.split_whitespace().collect::<Vec<_>>().join(" ");
     for (name, value) in [
         ("RENDERER", ASSIST_RENDERER),
         ("REQUEST", ASSIST_REQUEST_V1),
+        ("RENDERER_WITHOUT_IMAGES", RENDERED_PAGE_RENDERER),
     ] {
         let line = format!("pub const {name}: &str = \"{value}\";");
         assert!(
@@ -1001,8 +1005,8 @@ fn the_assist_binarys_exits_are_named() {
 }
 
 /// **No page to ask asks nothing**, and without FILE the record is the engine's alone, said on
-/// stderr; and an assist binary that is missing, or another build, is refused by name before any
-/// page is asked.
+/// stderr; and an assist binary that is missing, another build, or failing as it states its
+/// identity is refused by name before any page is asked.
 #[cfg(unix)]
 #[test]
 fn extract_assist_asks_nothing_it_need_not_and_refuses_a_missing_binary() {
@@ -1055,6 +1059,24 @@ fn extract_assist_asks_nothing_it_need_not_and_refuses_a_missing_binary() {
         assert!(stderr(&out).contains(says), "{}", stderr(&out));
         assert!(!dir.join("asked").exists(), "{says}: nothing was asked");
     }
+
+    // The identity stated right, by a binary that then fails: what it printed is not taken.
+    let _ = std::fs::remove_file(dir.join("asked"));
+    let out = ask(
+        &["--assist-pages", "all"],
+        &[("FAKE_ASSIST_IDENTITY_EXIT", "3")],
+    );
+    assert_ne!(out.status.code(), Some(0));
+    assert!(out.stdout.is_empty());
+    assert!(
+        stderr(&out).contains("did not state its identity"),
+        "{}",
+        stderr(&out)
+    );
+    assert!(
+        !dir.join("asked").exists(),
+        "a failed identity: nothing was asked"
+    );
 }
 
 /// **A page `--max-pages` cut is never asked for**: it is left out before the assist binary runs,

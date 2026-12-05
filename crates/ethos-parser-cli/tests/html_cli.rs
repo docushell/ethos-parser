@@ -187,7 +187,7 @@ fn html_on_simple_text_is_the_artifact_the_scope_document_describes() {
     let a = html_of(&repr);
 
     assert_eq!(a["artifact_type"], "ethos.html.v1");
-    assert_eq!(a["schema_version"], "1.0.0");
+    assert_eq!(a["schema_version"], "1.1.0");
     assert_eq!(a["html_rule"], "html-blocks-v18");
     assert_eq!(a["html"], "<p>Hello Ethos</p>\n");
 

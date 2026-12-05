@@ -19,7 +19,7 @@ document a shape that already compiles, rather than specifying one to be built.
 | [`limitation.draft.json`](limitation.draft.json) | A named gap and how far it reaches: profile, document, or one page |
 | [`coverage.draft.json`](coverage.draft.json) | Per-page state, the coverage reconciliation, the terminal state |
 | [`document-representation.draft.json`](document-representation.draft.json) | The canonical record: identity, source, processing run, pages, ordered nodes in all nine formats, tables, outlines, fingerprint, geometry sidecar |
-| [`markdown.draft.json`](markdown.draft.json) | `ethos.markdown.v1` — the string, the anchor map, the census, and what GFM erases |
+| [`markdown.draft.json`](markdown.draft.json) | `ethos.markdown.v1` — the string, the anchor map, the census, what GFM erases, and what the source lost |
 | [`html.draft.json`](html.draft.json) | `ethos.html.v1` — the same, with merges kept as `rowspan`/`colspan` |
 | [`locations.draft.json`](locations.draft.json) | `ethos.parser.locations.v0` — where a string lies: occurrences as node ids, offsets into each node's own text, the record's own geometry, and what was searched |
 | [`elements.draft.json`](elements.draft.json) | `ethos.parser.elements.v0` — a document's items: label, page, box, text, the node ids each covers, and a table's cells |

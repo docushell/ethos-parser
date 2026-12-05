@@ -32,7 +32,7 @@ use crate::ask::{
     NOT_REPORTED,
 };
 use crate::transport::{self, Failure};
-use crate::{render_page, RENDERER, REQUEST};
+use crate::{render_page, Draw, RENDERER, REQUEST};
 
 const PAGE: &[u8] = include_bytes!("../data/check-page.pdf");
 /// The test page's words and numbers, and its table's size.
@@ -99,7 +99,7 @@ fn run(server: &str, model: Option<&str>) -> Result<(), (u8, String)> {
     }
 
     let pdf = Pdf::new(PAGE.to_vec()).map_err(|e| stop(1, "page", format!("{e:?}")))?;
-    let page = render_page(&pdf, 1).map_err(|e| stop(1, "page", e))?;
+    let page = render_page(&pdf, 1, Draw::Everything).map_err(|e| stop(1, "page", e))?;
     let pt = |c: i64| match c % 100 {
         0 => (c / 100).to_string(),
         _ => format!("{:.2}", c as f64 / 100.0),

@@ -36,9 +36,40 @@
       "minLength": 40,
       "$comment": "Human-readable and stable enough to assert on. A test rejects any detail under 60 characters, because a placeholder reason is how a declaration becomes paperwork."
     },
-    "scope": { "$ref": "#/$defs/limitation_scope" }
+    "scope": { "$ref": "#/$defs/limitation_scope" },
+    "lost": {
+      "type": "integer",
+      "minimum": 0,
+      "$comment": "Decision #189. How many of what `code` counts this page lost: text runs, for `broken-font-encoding`; since decision #193, the images and unresolved `Do`s of a page no recognizer read, for `scanned-page-not-recognized`, and the XObjects not entered, for `form-xobjects-not-descended`. A count and never a share. Absent where the limitation counts no loss."
+    },
+    "kept": {
+      "type": "integer",
+      "minimum": 0,
+      "$comment": "Decision #189. How many of the same this page kept. Absent where that is not counted."
+    }
   },
   "$defs": {
+    "source_losses": {
+      "title": "What the source lost before the record (decision #189)",
+      "description": "Every page-scoped limitation of the record that counts a loss, by code and then page, as `ethos.markdown.v1`, `ethos.html.v1` and `ethos.parser.elements.v0` carry it. The record never held this text, so no census of a projection can count it. Always written: an empty array says that nothing counted was lost.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["code", "page", "lost"],
+        "properties": {
+          "code": {
+            "type": "string",
+            "minLength": 1,
+            "$comment": "The limitation's code, which says what is counted.",
+            "examples": ["broken-font-encoding", "scanned-page-not-recognized", "form-xobjects-not-descended"]
+          },
+          "page": { "type": "integer", "minimum": 1, "$comment": "1-based page number." },
+          "lost": { "type": "integer", "minimum": 0 },
+          "kept": { "type": "integer", "minimum": 0, "$comment": "Absent where it is not counted." }
+        }
+      }
+    },
     "limitation_scope": {
       "title": "How wide the limitation reaches",
       "$comment": "Adjacently tagged, matching GeometryPresence's shape. Ordered Profile < Document < Page in the canonical sort, so a reader meets 'this engine can never' before 'this one page could not'.",

@@ -173,7 +173,8 @@ supported-format claim.
 
 OCR is built (v3, decision #120, [`35-OCR-SCOPE.md`](35-OCR-SCOPE.md)): `--ocr` reads a page that
 shows no text and places one image, and a PNG or JPEG file, and the rules below are what it was
-built to. Agents and VLMs are still out of scope. The boundary was written before any of them
+built to. `--ocr-undecoded` (decision #199) adds one row: a page whose fonts left text undecoded,
+read whole from its drawing. Agents and VLMs are still out of scope. The boundary was written before any of them
 because a lane added without these rules contaminates everything upstream of it.
 
 | Lane | Derivation | Profile | May author | Never |
@@ -181,6 +182,7 @@ because a lane added without these rules contaminates everything upstream of it.
 | Deterministic reader | `Extracted` | base | Text, origins, font identity, marked-content ids | — |
 | Deterministic rules | `Computed` | base, rule version pinned | Reading order, line grouping, ink boxes | Overwrite `Extracted` |
 | **OCR (v3)** | `Recognized` | **its own** | Nodes **only where the deterministic reader found no drawn text**: a canvas with no text layer at all, or a scan's area outside every drawn run's box (decision #161) | Overwrite `Extracted`. Merge into the native stream. Filter on confidence |
+| **OCR, undecoded pages (decision #199)** | `Recognized` | **its own**, with a `rendered` pin | When asked, a whole page counted under `broken-font-encoding`, read from its drawing without its images. Its recognized runs stand in Markdown, HTML and the element view in place of its extracted runs, which stay in the record after them, in no line, block or table, and are counted where those views leave them out. A limitation names each page read so, or not read and why | Overwrite or delete `Extracted`. Merge into the native stream. Fill only the lost runs. Filter on confidence. Decipher font codes |
 | **Assist (v4)** | **`Proposed`** | its own | Suggestions | Be citable. Be evidence. Overwrite anything |
 
 **Four rules that make this safe:**
@@ -236,7 +238,8 @@ Named so they can be pointed at in review.
 - [ ] A new lane declares a derivation class **and** its own profile
 - [ ] `Recognized` authors only where the deterministic reader found no drawn text — a page with
       no text layer, or, on a scan a few drawn words qualify (decision #161), outside every drawn
-      run's box; `Proposed` is never citable
+      run's box — or, asked with `--ocr-undecoded`, over a whole page `broken-font-page-recognized`
+      names, its extracted runs kept (decision #199); `Proposed` is never citable
 - [ ] Processor identity is declared per lane, and same-identity draft-plus-evidence is rejected
       mechanically
 - [ ] A foreign parser's path still works

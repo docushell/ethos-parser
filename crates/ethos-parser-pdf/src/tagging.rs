@@ -58,8 +58,9 @@
 //! by [`inflated_once`] where its one inflate reads a lone `FlateDecode` to its end — and `extract`
 //! runs [`tokenise`] and [`agrees_with_lopdf`] over the buffer it is about to interpret. A page
 //! `lopdf` would read in part, or panic on, is therefore refused by name on the read path as well,
-//! save one whose failed check cuts it between two operations ([`deflate_reaches_its_end`]); the
-//! call site is `extract.rs::page_operations`.
+//! save one whose failed check cuts it between two operations ([`deflate_reaches_its_end`]), and
+//! one it stops on only at comments [`stranded_comments`] finds, which the read path fills with
+//! spaces and tokenises again; the call site is `extract.rs::page_operations`.
 //!
 //! # Measured, 2026-09-17
 //!
@@ -784,6 +785,34 @@ pub(crate) fn tokenise_within(
         )));
     }
     Ok(Some(Tokenised { ops }))
+}
+
+/// The comments an operation starts with that `lopdf` 0.44.0's grammar cannot step past: those
+/// followed by white space beyond their own line end — a second line end, or an indented line.
+/// Its `operation` reads one line end after a comment and then requires a token, so its decoder
+/// stops there and drops the rest of the page. PDF 32000-1 §7.2.4 reads a comment as white space,
+/// and `lopdf` 0.48.0's `operation` skips the white space after one. Filled with spaces, each
+/// reads as that white space under 0.44.0's grammar too, at the same byte offsets.
+///
+/// Found by [`tokenise`]'s own walk, so a `%` inside a string or inline image data is never
+/// taken for one. The walk stops at the first operation the grammar cannot read for any other
+/// reason, and finds none past it: the tokeniser refuses the page there either way.
+pub(crate) fn stranded_comments(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
+    let lx = Lexer { bytes };
+    let mut found = Vec::new();
+    let mut pos = lx.content_space(0);
+    loop {
+        let after = lx.comments(pos);
+        if after > pos && lx.content_space(after) > after {
+            found.push(pos..after);
+            pos = lx.content_space(after);
+            continue;
+        }
+        match lx.operation(pos) {
+            Ok(Ok((_, next))) => pos = next,
+            _ => return found,
+        }
+    }
 }
 
 /// Require the tokeniser's operator sequence to be `lopdf`'s: same count, same names in order.

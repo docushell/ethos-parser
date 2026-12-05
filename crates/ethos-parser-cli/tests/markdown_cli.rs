@@ -167,7 +167,7 @@ fn markdown_on_simple_text_is_the_artifact_the_scope_document_describes() {
     let a = markdown_of(&repr);
 
     assert_eq!(a["artifact_type"], "ethos.markdown.v1");
-    assert_eq!(a["schema_version"], "1.1.0");
+    assert_eq!(a["schema_version"], "1.2.0");
     assert_eq!(a["markdown_rule"], "markdown-blocks-v18");
     assert_eq!(a["markdown"], "Hello Ethos\n");
 
@@ -1145,6 +1145,10 @@ fn no_cli_path_emits_markdown_without_its_map() {
                 | "--diagnostics"
                 | "--source"
                 | "--ocr"
+                // Decision #199: like `--ocr`, it decides where the record comes from, and the
+                // artifact, map included, is that record's (`one step is two` in
+                // `ocr_undecoded_reads_the_page_from_its_drawing_in_place_of_its_runs`).
+                | "--ocr-undecoded"
                 | "--drop-furniture"
                 | "--keep-repeated-header"
                 | "--infer-lists"
@@ -1184,6 +1188,16 @@ fn no_cli_path_emits_markdown_without_its_map() {
     assert!(
         ocr_help.contains("byte-identical"),
         "--ocr must document the equality that admits it: {ocr_help:?}"
+    );
+    // **`--ocr-undecoded` likewise** (decision #199), whose bytes
+    // [`ocr_undecoded_reads_the_page_from_its_drawing_in_place_of_its_runs`] asserts.
+    let undecoded_help = options
+        .split("--ocr-undecoded")
+        .nth(1)
+        .expect("the flag is declared, so clap documents it");
+    assert!(
+        undecoded_help.contains("byte-identical"),
+        "--ocr-undecoded must document the equality that admits it: {undecoded_help:?}"
     );
     // **`--drop-furniture` is admitted on other evidence** (decision #134): it leaves text out,
     // which law 1 does not forbid and A14 does unless it is counted. The map still tiles every
@@ -2601,10 +2615,11 @@ fn two_page_scan(dir: &Path, filter: Option<&str>) -> PathBuf {
     scan
 }
 
-/// **A scan read without `--ocr` says so on stderr, once, and nowhere else** (decision #132).
-/// The record counts each such page under `scanned-page-not-recognized`; stderr names how many,
-/// the reason and the flag that reads them, and stdout is the artifact it was. A born-digital page
-/// gets neither.
+/// **A scan read without `--ocr` says so on stderr, once** (decision #132), **and in the
+/// artifact** (decision #193). The record counts each such page under
+/// `scanned-page-not-recognized`, with the images it did not read as `lost`; stderr names how
+/// many, the reason and the flag that reads them, and the Markdown artifact carries each page in
+/// `source_losses`. A born-digital page gets neither.
 #[test]
 fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
     let dir = scratch("scan-without-ocr");
@@ -2646,6 +2661,14 @@ fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
             "{what}: {stderr}"
         );
     }
+    let artifact: Value = serde_json::from_slice(&one_step.stdout).expect("an artifact");
+    assert_eq!(
+        artifact["source_losses"],
+        serde_json::json!([
+            { "code": "scanned-page-not-recognized", "page": 1, "lost": 1 },
+            { "code": "scanned-page-not-recognized", "page": 2, "lost": 1 }
+        ])
+    );
 
     let drawn = engine_fixture("leading-gap-two-blocks");
     let drawn = drawn.to_str().unwrap();
@@ -2656,9 +2679,218 @@ fn a_scan_read_without_ocr_names_the_flag_on_stderr() {
     }
 }
 
+/// **Text the reader could not decode is named on stderr, once, by every command that reads or
+/// projects it.** The record counts the runs under `broken-font-encoding`, and a document that
+/// lost none gets no line. The line names how to read such a page from its pixels (decision #199):
+/// the flag on a command that reads the source, the source read again with it on one that takes
+/// a record or none.
+#[test]
+fn text_that_could_not_be_decoded_is_named_on_stderr() {
+    let dir = scratch("undecoded");
+    let lossy = engine_fixture("broken-font-encoding");
+    let lossy = lossy.to_str().unwrap();
+    let extracted = engine(&["extract", lossy]);
+    let record = dir.join("lossy.json");
+    std::fs::write(&record, &extracted.stdout).expect("write the record");
+    let record = record.to_str().unwrap();
+    let one_step = engine(&["markdown", "--source", lossy]);
+    let two_step = engine(&["markdown", record]);
+    assert_eq!(one_step.stdout, two_step.stdout, "stdout is the artifact");
+    let again = "with `extract --ocr-undecoded` or `markdown --source FILE --ocr-undecoded` [";
+    for (what, out, ask) in [
+        ("extract", extracted, "with `--ocr-undecoded` ["),
+        ("markdown --source", one_step, "with `--ocr-undecoded` ["),
+        ("markdown", two_step, again),
+        ("html", engine(&["html", record]), again),
+        ("elements", engine(&["elements", record]), again),
+        (
+            "elements --source",
+            engine(&["elements", "--source", lossy]),
+            again,
+        ),
+    ] {
+        assert_eq!(out.status.code(), Some(0), "{what}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(stderr.lines().count(), 1, "{what}: one line: {stderr}");
+        assert!(
+            stderr.contains("1 text run(s)")
+                && stderr.contains("page 1 (1 lost, 1 kept)")
+                && stderr.contains("as recognized text, ")
+                && stderr.contains(ask)
+                && stderr.contains("[broken-font-encoding]"),
+            "{what}: {stderr}"
+        );
+    }
+
+    let whole = engine_fixture("leading-gap-two-blocks");
+    for args in [
+        vec!["extract", whole.to_str().unwrap()],
+        vec!["elements", "--source", whole.to_str().unwrap()],
+    ] {
+        let out = engine(&args);
+        assert!(out.stderr.is_empty(), "{args:?}: {:?}", out.stderr);
+    }
+}
+
+/// **Every projection carries what the record says the source lost**: the code, the page and both
+/// counts, in the artifact and not only on stderr, which neither SDK keeps. Page 2 of this fixture
+/// loses one run of seven and page 1 none. A document that lost nothing carries an empty list, so
+/// "nothing was lost" is a statement and not an absent key.
+#[test]
+fn every_projection_carries_what_the_source_lost() {
+    let dir = scratch("source-losses");
+    let carried = |pdf: PathBuf| {
+        let record = extract_to(&dir, &pdf);
+        let (pdf, record) = (pdf.to_str().unwrap(), record.to_str().unwrap());
+        [
+            vec!["markdown", "--source", pdf],
+            vec!["markdown", record],
+            vec!["html", record],
+            vec!["elements", "--source", pdf],
+            vec!["elements", record],
+        ]
+        .map(|args| {
+            let out = engine(&args);
+            assert_eq!(out.status.code(), Some(0), "{args:?}");
+            let artifact: Value = serde_json::from_slice(&out.stdout).expect("canonical JSON");
+            artifact["source_losses"].clone()
+        })
+    };
+    for losses in carried(engine_fixture("shared-content-stream")) {
+        assert_eq!(
+            losses,
+            serde_json::json!([
+                { "code": "broken-font-encoding", "page": 2, "lost": 1, "kept": 6 }
+            ])
+        );
+    }
+    // Decision #193: an image no recognizer read, and a form not entered, travel the same way.
+    for losses in carried(two_page_scan(&dir, None)) {
+        assert_eq!(
+            losses,
+            serde_json::json!([
+                { "code": "scanned-page-not-recognized", "page": 1, "lost": 1 },
+                { "code": "scanned-page-not-recognized", "page": 2, "lost": 1 }
+            ])
+        );
+    }
+    for losses in carried(self_drawing_form(&dir)) {
+        assert_eq!(
+            losses,
+            serde_json::json!([{ "code": "form-xobjects-not-descended", "page": 1, "lost": 1 }])
+        );
+    }
+    for losses in carried(engine_fixture("leading-gap-two-blocks")) {
+        assert_eq!(losses, serde_json::json!([]));
+    }
+}
+
+/// A page that draws a form that draws itself: the reader enters it once and not again, and
+/// counts the one it did not enter (`docs/30-FORM-XOBJECTS-SCOPE.md` §7).
+fn self_drawing_form(dir: &Path) -> PathBuf {
+    use lopdf::{dictionary, Object, Stream};
+    let mut doc = lopdf::Document::with_version("1.7");
+    let pages = doc.new_object_id();
+    let font = doc.add_object(dictionary! {
+        "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+    });
+    let form = doc.new_object_id();
+    let form_dict = dictionary! {
+        "Type" => "XObject", "Subtype" => "Form",
+        "BBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Resources" => dictionary! { "XObject" => dictionary! { "Fm1" => form } },
+    };
+    doc.objects.insert(
+        form,
+        Object::Stream(Stream::new(form_dict, b"/Fm1 Do".to_vec())),
+    );
+    let content = doc.add_object(Stream::new(
+        dictionary! {},
+        b"BT /F1 12 Tf 20 50 Td (Kept) Tj ET /Fm1 Do".to_vec(),
+    ));
+    let page = doc.add_object(dictionary! {
+        "Type" => "Page",
+        "Parent" => pages,
+        "MediaBox" => vec![0.into(), 0.into(), 200.into(), 100.into()],
+        "Resources" => dictionary! {
+            "Font" => dictionary! { "F1" => font },
+            "XObject" => dictionary! { "Fm1" => form },
+        },
+        "Contents" => content,
+    });
+    doc.objects.insert(
+        pages,
+        Object::Dictionary(
+            dictionary! { "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1 },
+        ),
+    );
+    let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+    doc.trailer.set("Root", catalog);
+    let path = dir.join("self-drawing-form.pdf");
+    doc.save(&path).expect("saves");
+    path
+}
+
+/// **A form the reader did not enter is named on stderr**, as undecoded text is (decision #193):
+/// one line, the count and the page, by every command that reads or projects it.
+#[test]
+fn a_form_not_entered_is_named_on_stderr() {
+    let dir = scratch("form-not-entered");
+    let pdf = self_drawing_form(&dir);
+    let record = extract_to(&dir, &pdf);
+    let (pdf, record) = (pdf.to_str().unwrap(), record.to_str().unwrap());
+    for args in [
+        vec!["extract", pdf],
+        vec!["markdown", "--source", pdf],
+        vec!["markdown", record],
+        vec!["html", record],
+        vec!["elements", record],
+    ] {
+        let out = engine(&args);
+        assert_eq!(out.status.code(), Some(0), "{args:?}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(
+            stderr,
+            "engine: 1 form XObject(s) were not entered, so any text they draw is left out: page \
+             1 (1 lost) [form-xobjects-not-descended]\n",
+            "{args:?}"
+        );
+    }
+}
+
+/// The line names ten pages and counts the rest, so a long damaged document does not write a line
+/// a log cannot hold. The record still names every page.
+#[test]
+fn the_undecoded_line_names_ten_pages_and_counts_the_rest() {
+    use lopdf::Object;
+    let mut doc = lopdf::Document::load(engine_fixture("broken-font-encoding")).expect("loads");
+    let first = doc.get_pages()[&1];
+    let page = doc.get_dictionary(first).expect("a page").clone();
+    let pages = page.get(b"Parent").unwrap().as_reference().unwrap();
+    let mut kids = vec![Object::Reference(first)];
+    kids.extend((0..11).map(|_| Object::Reference(doc.add_object(page.clone()))));
+    let tree = doc.get_dictionary_mut(pages).expect("the page tree");
+    tree.set("Kids", kids);
+    tree.set("Count", 12);
+    let twelve = scratch("undecoded-pages").join("twelve.pdf");
+    doc.save(&twelve).expect("saves");
+
+    let out = engine(&["markdown", "--source", twelve.to_str().unwrap()]);
+    assert_eq!(out.status.code(), Some(0));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        stderr.contains("12 text run(s)")
+            && stderr.contains("page 2 (1 lost, 1 kept)")
+            && stderr.contains("page 10 (")
+            && stderr.contains(", 2 more page(s); a page can be read from its pixels")
+            && !stderr.contains("page 11 ("),
+        "{stderr}"
+    );
+}
+
 /// **A scan `--ocr` does not read names its reason on stderr** (decision #132): the Markdown
-/// artifact carries no limitation, so without this line `markdown --source --ocr` on a CCITT scan
-/// exits 0 with empty Markdown and says nothing. stdout is unchanged. The recognizer is
+/// artifact carries the page in `source_losses` since decision #193 and not the reason, so without
+/// this line `markdown --source --ocr` on a scan it cannot read says why nowhere a reader looks. stdout is unchanged. The recognizer is
 /// `tests/fake-ocr.sh`, refusing every image as the real one refuses a CCITT stream.
 #[cfg(unix)]
 #[test]
@@ -2774,6 +3006,472 @@ fn a_recognizers_reason_is_one_line_on_stderr() {
         stderr.contains("first second [31m (2)") && !stderr.contains('\u{1b}'),
         "{stderr:?}"
     );
+}
+
+/// `ethos-parser` with `tests/fake-assist.sh` as the renderer, drawing `png`, and
+/// `tests/fake-ocr.sh` as the recognizer, answering `answer`; `env` sets more.
+#[cfg(unix)]
+fn with_renderer(
+    args: &[&str],
+    png: &std::path::Path,
+    answer: &Value,
+    env: &[(&str, &str)],
+) -> Output {
+    let identity = serde_json::to_value(ethos_parser_core::RecognizerIdentity::ethos_parser_ocr())
+        .expect("serializes");
+    let assist = serde_json::json!({
+        "assist": 1, "renderer": "fake", "request": "fake",
+        "renderer_without_images": ethos_parser_core::RENDERED_PAGE_RENDERER,
+    });
+    let tests = repo_root().join("crates/ethos-parser-cli/tests");
+    let mut answer = answer.clone();
+    answer["identity"] = identity.clone();
+    Command::new(env!("CARGO_BIN_EXE_ethos-parser"))
+        .args(args)
+        .env("ETHOS_PARSER_OCR", tests.join("fake-ocr.sh"))
+        .env("FAKE_OCR_IDENTITY", identity.to_string())
+        .env("FAKE_OCR_ANSWER", answer.to_string())
+        .env("ETHOS_PARSER_ASSIST", tests.join("fake-assist.sh"))
+        .env("FAKE_ASSIST_IDENTITY", assist.to_string())
+        .env("FAKE_ASSIST_PNG", png)
+        .envs(env.iter().copied())
+        .output()
+        .expect("the engine binary runs")
+}
+
+/// **`--ocr-undecoded` reads a page its fonts left text undecoded on from its drawing, and writes
+/// that reading in place of the page's extracted runs, which the record keeps** (decision #199).
+/// The fixture's page draws "Readable" and a run its font cannot decode. The renderer draws a
+/// 1,500 by 720 pixel page, 5 pixels to the point, and the recognizer reads "Readable Restored"
+/// where the page drew them: over the extracted run, which the seal allows only on such a page.
+#[cfg(unix)]
+#[test]
+fn ocr_undecoded_reads_the_page_from_its_drawing_in_place_of_its_runs() {
+    let dir = scratch("ocr-undecoded");
+    let png = dir.join("page.png");
+    std::fs::write(
+        &png,
+        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\xdc\0\0\x02\xd0 and the rest",
+    )
+    .expect("write");
+    let word = |t: &str, x0: i32, x1: i32| serde_json::json!({"text": t, "quad": [[x0, 85], [x1, 85], [x1, 195], [x0, 195]]});
+    let answer = serde_json::json!({
+        "ocr_response": 1, "id": "fake", "width": 1500, "height": 720,
+        "lines": [{"text": "Readable Restored", "quad": [[360, 85], [1360, 85], [1360, 195], [360, 195]],
+                   "words": [word("Readable", 360, 840), word("Restored", 880, 1360)]}],
+        "refused": null
+    });
+    let lossy = engine_fixture("broken-font-encoding");
+    let lossy = lossy.to_str().unwrap();
+    let log = dir.join("assist");
+    let log = log.to_str().unwrap();
+
+    let extracted = with_renderer(
+        &["extract", "--ocr-undecoded", lossy],
+        &png,
+        &answer,
+        &[("FAKE_ASSIST_LOG", log)],
+    );
+    let stderr = String::from_utf8_lossy(&extracted.stderr);
+    assert_eq!(extracted.status.code(), Some(0), "{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(format!("{log}.pages")).expect("the renderer ran"),
+        "1\n",
+        "the one page that lost a run is drawn, once"
+    );
+    assert_eq!(stderr.lines().count(), 1, "{stderr}");
+    assert!(
+        stderr.contains("1 page(s) whose fonts left text undecoded were read from their drawing")
+            && stderr.contains("page(s) 1 [broken-font-page-recognized]"),
+        "{stderr}"
+    );
+    let record: Value = serde_json::from_slice(&extracted.stdout).expect("a record");
+    let repr = &record["representation"];
+    let runs: Vec<(&str, &str, &str)> = repr["nodes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|n| {
+            (
+                n["id"].as_str().unwrap(),
+                n["derivation"].as_str().unwrap(),
+                n["text"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            ("s1", "recognized", "Readable "),
+            ("s2", "recognized", "Restored"),
+            ("s3", "extracted", "Readable"),
+        ],
+        "the recognized runs first, then the run the page drew, kept"
+    );
+    assert!(
+        repr["nodes"][2]["attributes"]["text_run"]["layout_unit"].is_null(),
+        "the kept run is in no unit"
+    );
+    let codes: Vec<&str> = repr["assurance"]["limitations"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|l| l["scope"]["kind"] == "page")
+        .map(|l| l["code"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        codes,
+        ["broken-font-encoding", "broken-font-page-recognized"]
+    );
+    let without: Value = serde_json::from_slice(&engine(&["extract", lossy]).stdout).unwrap();
+    assert_ne!(
+        repr["identity"]["profile_sha256"], without["representation"]["identity"]["profile_sha256"],
+        "a profile of its own"
+    );
+
+    let record_path = dir.join("record.json");
+    std::fs::write(&record_path, &extracted.stdout).expect("write the record");
+    let record_path = record_path.to_str().unwrap();
+    let two_step = engine(&["markdown", record_path]);
+    let one_step = with_renderer(
+        &["markdown", "--source", lossy, "--ocr-undecoded"],
+        &png,
+        &answer,
+        &[],
+    );
+    assert_eq!(one_step.status.code(), Some(0));
+    assert_eq!(one_step.stdout, two_step.stdout, "one step is two");
+    let md: Value = serde_json::from_slice(&two_step.stdout).expect("an artifact");
+    assert_eq!(md["markdown"], "Readable Restored\n", "{md}");
+    let dropped = md["coverage"]["dropped"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|b| b["code"] == "replaced-by-recognized-page-v1")
+        .cloned();
+    assert_eq!(
+        dropped,
+        Some(serde_json::json!({"code": "replaced-by-recognized-page-v1", "chars": 8, "nodes": 1}))
+    );
+    let html: Value = serde_json::from_slice(&engine(&["html", record_path]).stdout).unwrap();
+    let body = html["html"].as_str().unwrap();
+    assert!(
+        body.contains("Readable Restored") && body.matches("Readable").count() == 1,
+        "{body}"
+    );
+    let elements: Value =
+        serde_json::from_slice(&engine(&["elements", record_path]).stdout).unwrap();
+    assert_eq!(
+        elements["omitted"],
+        serde_json::json!([{"reason": "replaced-by-recognized-page", "count": 1, "node_ids": ["s3"]}])
+    );
+    // One element, the recognized words. Its text joins them with two spaces, as `--ocr`'s element
+    // view joins a recognized line's words today; the words are what this test holds.
+    let texts: Vec<Vec<&str>> = elements["elements"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|e| e["text"].as_str().unwrap().split_whitespace().collect())
+        .collect();
+    assert_eq!(texts, [["Readable", "Restored"]]);
+}
+
+/// **On a document that declares its structure, a page read from its drawing still reads as
+/// lines** (decision #199). The tree binds the page's drawn runs, which the record keeps, and no
+/// recognized run, so the units a document without structure takes join the recognized words, as
+/// on the fixture's untagged page. Without them, each word is a paragraph of its own.
+#[cfg(unix)]
+#[test]
+fn a_tagged_page_read_from_its_drawing_reads_as_lines() {
+    let dir = scratch("ocr-undecoded-tagged");
+    let png = dir.join("page.png");
+    std::fs::write(
+        &png,
+        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\xdc\0\0\x02\xd0",
+    )
+    .expect("write");
+    let word = |t: &str, x0: i32, x1: i32| serde_json::json!({"text": t, "quad": [[x0, 85], [x1, 85], [x1, 195], [x0, 195]]});
+    let answer = serde_json::json!({
+        "ocr_response": 1, "id": "fake", "width": 1500, "height": 720,
+        "lines": [{"text": "Readable Restored", "quad": [[360, 85], [1360, 85], [1360, 195], [360, 195]],
+                   "words": [word("Readable", 360, 840), word("Restored", 880, 1360)]}],
+        "refused": null
+    });
+    // The fixture's page, its two runs each a tagged paragraph.
+    let content = "/P <</MCID 0>> BDC BT /F1 24 Tf 1 0 0 1 72 110 Tm (Readable) Tj ET EMC \
+                   /P <</MCID 1>> BDC BT /F1 24 Tf 1 0 0 1 72 40 Tm <c8c9ca> Tj ET EMC";
+    let widths = vec!["500"; 95].join(" ");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 6 0 R /MarkInfo << /Marked true >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /StructParents 0 \
+         /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 \
+             /Widths [{widths}] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding \
+             /Differences [200 /nonexistentglyphone /nonexistentglyphtwo \
+             /nonexistentglyphthree] >> >>"
+        ),
+        "<< /Type /StructTreeRoot /K [7 0 R 8 0 R] /ParentTree 9 0 R >>".into(),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 0 >>".into(),
+        "<< /Type /StructElem /S /P /P 6 0 R /Pg 3 0 R /K 1 >>".into(),
+        "<< /Nums [0 [7 0 R 8 0 R]] >>".into(),
+    ];
+    let tagged = dir.join("tagged.pdf");
+    std::fs::write(&tagged, pdf_of(&objects)).expect("write");
+    let tagged = tagged.to_str().unwrap();
+
+    let plain = engine(&["markdown", "--source", tagged]);
+    let plain: Value = serde_json::from_slice(&plain.stdout).expect("an artifact");
+    assert_eq!(plain["markdown"], "Readable\n", "the tree is read: {plain}");
+    let out = with_renderer(
+        &["markdown", "--source", tagged, "--ocr-undecoded"],
+        &png,
+        &answer,
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("[broken-font-page-recognized]"), "{stderr}");
+    let md: Value = serde_json::from_slice(&out.stdout).expect("an artifact");
+    assert_eq!(md["markdown"], "Readable Restored\n", "{md}");
+}
+
+/// A PDF of these objects, numbered from 1, the first the catalog.
+fn pdf_of(objects: &[String]) -> Vec<u8> {
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend(format!("{} 0 obj\n{body}\nendobj\n", i + 1).bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).bytes());
+    for o in offsets {
+        pdf.extend(format!("{o:010} 00000 n \n").bytes());
+    }
+    pdf.extend(
+        format!(
+            "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n",
+            objects.len() + 1
+        )
+        .bytes(),
+    );
+    pdf
+}
+
+/// **A page read from its drawing reads its words in the order its drawn text reads**
+/// (decision #199). The page draws two columns too close for a gutter, the left one first, so its
+/// drawn text reads down the left column, then the right; the recognizer reads each line across
+/// both. Each word takes the place of the drawn run under it, and the word over the undecoded run,
+/// with none under it, follows the word read before it.
+#[cfg(unix)]
+#[test]
+fn a_page_read_from_its_drawing_reads_its_words_as_its_drawn_text_reads() {
+    let dir = scratch("ocr-undecoded-order");
+    let png = dir.join("page.png");
+    std::fs::write(
+        &png,
+        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\xdc\0\0\x02\xd0",
+    )
+    .expect("write");
+    // The page at five pixels a point, top down: a baseline at 100 points is 220 pixels down.
+    let word = |t: &str, x0: i32, x1: i32, base: i32| serde_json::json!({"text": t, "quad": [[x0, base - 45], [x1, base - 45], [x1, base + 5], [x0, base + 5]]});
+    let line = |words: Vec<Value>| {
+        let text: Vec<&str> = words.iter().map(|w| w["text"].as_str().unwrap()).collect();
+        let (x0, x1) = (
+            words[0]["quad"][0][0].clone(),
+            words[words.len() - 1]["quad"][1][0].clone(),
+        );
+        let (y0, y1) = (
+            words[0]["quad"][0][1].clone(),
+            words[0]["quad"][2][1].clone(),
+        );
+        serde_json::json!({"text": text.join(" "), "quad": [[x0, y0], [x1, y0], [x1, y1], [x0, y1]], "words": words})
+    };
+    let answer = serde_json::json!({
+        "ocr_response": 1, "id": "fake", "width": 1500, "height": 720,
+        "lines": [
+            line(vec![word("Alpha", 100, 250, 220), word("Gamma", 280, 430, 220)]),
+            line(vec![word("Beta", 100, 220, 300), word("Delta", 280, 430, 300)]),
+            line(vec![word("Restored", 100, 190, 520)]),
+        ],
+        "refused": null
+    });
+    let content = "BT /F1 12 Tf 1 0 0 1 20 100 Tm (Alpha) Tj ET BT /F1 12 Tf 1 0 0 1 20 84 Tm (Beta) Tj ET \
+                   BT /F1 12 Tf 1 0 0 1 56 100 Tm (Gamma) Tj ET BT /F1 12 Tf 1 0 0 1 56 84 Tm (Delta) Tj ET \
+                   BT /F1 12 Tf 1 0 0 1 20 40 Tm <c8c9ca> Tj ET";
+    let widths = vec!["500"; 95].join(" ");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] \
+         /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>"
+            .into(),
+        format!(
+            "<< /Length {} >>\nstream\n{content}\nendstream",
+            content.len()
+        ),
+        format!(
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /FirstChar 32 /LastChar 126 \
+             /Widths [{widths}] /Encoding << /Type /Encoding /BaseEncoding /WinAnsiEncoding \
+             /Differences [200 /nonexistentglyphone /nonexistentglyphtwo \
+             /nonexistentglyphthree] >> >>"
+        ),
+    ];
+    let columns = dir.join("columns.pdf");
+    std::fs::write(&columns, pdf_of(&objects)).expect("write");
+    let columns = columns.to_str().unwrap();
+
+    let plain = engine(&["markdown", "--source", columns]);
+    let plain: Value = serde_json::from_slice(&plain.stdout).expect("an artifact");
+    let words = |md: &Value| -> Vec<String> {
+        md["markdown"]
+            .as_str()
+            .unwrap()
+            .split_whitespace()
+            .map(String::from)
+            .collect()
+    };
+    assert_eq!(
+        words(&plain),
+        ["Alpha", "Beta", "Gamma", "Delta"],
+        "{plain}"
+    );
+    let out = with_renderer(
+        &["markdown", "--source", columns, "--ocr-undecoded"],
+        &png,
+        &answer,
+        &[],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(0), "{stderr}");
+    assert!(stderr.contains("[broken-font-page-recognized]"), "{stderr}");
+    let md: Value = serde_json::from_slice(&out.stdout).expect("an artifact");
+    assert_eq!(
+        words(&md),
+        ["Alpha", "Beta", "Gamma", "Delta", "Restored"],
+        "{md}"
+    );
+}
+
+/// **A page `--ocr-undecoded` cannot read from its drawing keeps its extracted runs, and says
+/// why** (decision #199): one whose Type3 glyphs draw images, which the renderer refuses with exit
+/// 4; one it fails to draw, exit 1; and one the recognizer refuses. A renderer stating another
+/// identity, or failing as it states one, ends the run, by name.
+#[cfg(unix)]
+#[test]
+fn a_page_ocr_undecoded_cannot_read_keeps_its_runs_and_says_why() {
+    let dir = scratch("ocr-undecoded-refused");
+    let png = dir.join("page.png");
+    std::fs::write(
+        &png,
+        b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\x05\xdc\0\0\x02\xd0",
+    )
+    .expect("write");
+    let read = serde_json::json!({
+        "ocr_response": 1, "id": "fake", "width": 1500, "height": 720, "lines": [], "refused": null
+    });
+    let mut refused = read.clone();
+    refused["refused"] = "stream-not-decoded".into();
+    let lossy = engine_fixture("broken-font-encoding");
+    let lossy = lossy.to_str().unwrap();
+    for (answer, env, reason) in [
+        (
+            &read,
+            vec![
+                ("FAKE_ASSIST_EXIT", "4"),
+                ("FAKE_ASSIST_SAYS", "ethos-parser-assist: page 1: Type3"),
+            ],
+            "type3-glyph-images",
+        ),
+        (
+            &read,
+            vec![
+                ("FAKE_ASSIST_EXIT", "1"),
+                ("FAKE_ASSIST_SAYS", "ethos-parser-assist: no page"),
+            ],
+            "render-failed",
+        ),
+        (&refused, vec![], "stream-not-decoded"),
+        (&read, vec![], "nothing-recognized"),
+    ] {
+        let out = with_renderer(
+            &["markdown", "--source", lossy, "--ocr-undecoded"],
+            &png,
+            answer,
+            &env,
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_eq!(out.status.code(), Some(0), "{reason}: {stderr}");
+        assert!(
+            stderr.contains(&format!(
+                "1 page(s) whose fonts left text undecoded were not read from their drawing, and \
+                 keep their extracted text: {reason} (1) [broken-font-page-not-recognized]"
+            )) && stderr.contains("[broken-font-encoding]"),
+            "{reason}: {stderr}"
+        );
+        // The flag has run and not read the page, so the line names the two commands, which
+        // draw the page's images, and not the flag again.
+        assert!(
+            stderr.contains(
+                "with its images drawn, as recognized text: \
+                 `ethos-parser-assist render PDF PAGE page.png`, then \
+                 `ethos-parser markdown --source page.png --ocr` [broken-font-encoding]"
+            ) && !stderr.contains("with `--ocr-undecoded`"),
+            "{reason}: {stderr}"
+        );
+        let md: Value = serde_json::from_slice(&out.stdout).expect("an artifact");
+        assert_eq!(md["markdown"], "Readable\n", "{reason}");
+    }
+
+    let other = with_renderer(
+        &["extract", "--ocr-undecoded", lossy],
+        &png,
+        &read,
+        &[(
+            "FAKE_ASSIST_IDENTITY",
+            r#"{"renderer_without_images":"another"}"#,
+        )],
+    );
+    assert_ne!(other.status.code(), Some(0));
+    assert!(other.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&other.stderr).contains("another renderer was given"),
+        "{}",
+        String::from_utf8_lossy(&other.stderr)
+    );
+    // One that states the pinned renderer and fails is not taken at its word (PR 83's review).
+    let failed = with_renderer(
+        &["extract", "--ocr-undecoded", lossy],
+        &png,
+        &read,
+        &[("FAKE_ASSIST_IDENTITY_EXIT", "3")],
+    );
+    assert_ne!(failed.status.code(), Some(0));
+    assert!(failed.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&failed.stderr).contains("did not state its identity"),
+        "{}",
+        String::from_utf8_lossy(&failed.stderr)
+    );
+    // An image file has no fonts to leave text undecoded.
+    let image = dir.join("scan.png");
+    std::fs::copy(&png, &image).expect("copy");
+    let image = with_renderer(
+        &["extract", "--ocr-undecoded", image.to_str().unwrap()],
+        &png,
+        &read,
+        &[],
+    );
+    assert_ne!(image.status.code(), Some(0));
+    assert!(String::from_utf8_lossy(&image.stderr).contains("which has no fonts: run with --ocr"));
 }
 
 /// **Neither input, or both, is a usage error — and a source that states no format is the
