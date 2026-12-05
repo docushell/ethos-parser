@@ -154,7 +154,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.2.0";
 /// | decision #185 | `markdown-blocks-v16` | a raised or lowered mark holds its line inside a tagged element, for the two reasons it did not: a mark set in a cut of the face the document draws **once** had no measure, so the branch refused before reading any geometry and stranded the rest of the line; and where the cut was measured, the mark's rise fell between `same_line`'s tenth of a glyph and `stepped`'s whole glyph, so the clause after it was read as a new line inside the element |
 /// | decision #186 | `markdown-blocks-v17` | a raised or lowered mark holds its line on a page that declares no structure too, where a run is **bold**: `script_continues` asked `body_line_continues`, whose unit filter excludes bold so that a bold line keeps its own block, and a mark off a bold line's baseline is no second line; and its own `glyph` read 0 where `pitch_reference` has no entry, collapsing the two-glyph bound, so an unmeasured run's glyph is measured from its own advance |
 /// | decision #200 | `markdown-blocks-v18` | a raised or lowered mark holds its line inside an **inferred heading** too: `mark_pair_shares_a_unit` excluded a heading run, so a footnote caller inside a heading left it written as two headings, `# Results` over `# and Discussion`, where the ground truth joins the caller to the heading's own text |
-/// | decision #202 | `markdown-blocks-v19` | a tagged list item is read through a `/Link` too: decision #184's wrapper set stopped at it, so a hyperlinked item was shredded — a reference whose author names each sit in a `/Link` came out as eight blocks, and a link list ejected each item's URL into a paragraph and made its description a second bullet. A census over 4,966 public documents chose the role: `/Link` stops the walk on 969 runs in 9 documents and `/Div`, which `OPEN-WORK.md` named the obvious absentee, on none |
+/// | decision #202 | `markdown-blocks-v19` | a tagged list item is read through a `/Link` too: decision #184's wrapper set stopped at it, so a hyperlinked item was shredded — a reference whose author names each sit in a `/Link` came out as eight blocks, and a link list ejected each item's URL into a paragraph and made its description a second bullet. A census over 4,970 public documents chose the role: `/Link` stops the walk on 969 runs in 9 documents and `/Div`, which `OPEN-WORK.md` named the obvious absentee, on none |
 ///
 /// **The `slice` column above disagrees with the `value` column on two rows and did so before
 /// this slice** — `v1.1-S3` is listed against `-v4` and `v2.2-S0` against `-v3`. Left as found
@@ -346,7 +346,7 @@ pub const MARKDOWN_RULE_BLOCKS_V18: &str = "markdown-blocks-v18";
 /// trailing description a second bullet. Both read as one item now.
 ///
 /// **A census chose this role and refused `/Div`**, which `OPEN-WORK.md` had named the obvious
-/// absentee: over 4,966 distinct public documents, `/Div` stops the walk on **no** list item,
+/// absentee: over 4,970 distinct public documents, `/Div` stops the walk on **no** list item,
 /// while `/Link` stops it on 969 runs in 9 documents, `/L` on 265 in 4 and `/Sect` on 26 in 1.
 /// The two that remain are left out deliberately — an inner `/L` is a sub-list whose own items
 /// are the items, and `/Sect` is a section, which states structure of its own.
@@ -8743,9 +8743,51 @@ pub(crate) mod tests {
     /// **A hyperlinked list item is still the item** (decision #202). Decision #184's wrapper set
     /// stopped at `/Link`, so a producer that wraps an item's text in one — a reference list whose
     /// author names are links, a list of links — had the item shredded into separate blocks
-    /// instead of losing a bullet. `/Div` is **not** in the set and stays out: a census over 4,966
+    /// instead of losing a bullet. `/Div` is **not** in the set and stays out: a census over 4,970
     /// public documents found it stopping the walk on no list item at all, where `/Link` stopped
     /// it on 969 runs in 9 documents.
+    /// **A label split across runs opens an item per fragment, and that is older than
+    /// decision #202** — recorded here because #202 widens which documents reach it.
+    ///
+    /// `list_role_at` reads a label's text across runs (decision #128), but `ListRole::continues`
+    /// rejects any label run, so a second fragment opens a new item. Raised by CodeRabbit's review
+    /// of PR 84 against the `/Lbl`+`/Link` path. The same shape **with no `/Link` at all** writes
+    /// the same thing, which is the proof that `/Link` is not the cause: this test asserts the two
+    /// are identical rather than asserting the output twice, so a future fix to either moves both
+    /// or fails here. Recorded in `OPEN-WORK.md` §6.
+    #[test]
+    fn a_split_label_opens_an_item_per_fragment_with_or_without_a_link() {
+        let linked = artifact_of(repr_of_paths(&[
+            ("1", Some(&["Document", "L", "LI", "Lbl", "Link"])),
+            ("2.", Some(&["Document", "L", "LI", "Lbl", "Link"])),
+            ("Body", Some(&["Document", "L", "LI", "LBody"])),
+        ]));
+        let plain = artifact_of(repr_of_paths(&[
+            ("1", Some(&["Document", "L", "LI", "Lbl"])),
+            ("2.", Some(&["Document", "L", "LI", "Lbl"])),
+            ("Body", Some(&["Document", "L", "LI", "LBody"])),
+        ]));
+        assert_eq!(
+            linked.markdown, plain.markdown,
+            "a `/Link` around a split label must not change what the split costs; if these ever \
+             differ, decision #202 has become the cause of something it only exposed"
+        );
+        assert_eq!(
+            linked.markdown, "- 1\n- 2. Body\n",
+            "the fragments of one label each open an item — wrong, pre-existing, and recorded in \
+             OPEN-WORK.md §6 rather than fixed here"
+        );
+
+        // Two labels the document really does declare separately must stay two items.
+        let two = artifact_of(repr_of_paths(&[
+            ("1.", Some(&["Document", "L", "LI", "Lbl", "Link"])),
+            ("One", Some(&["Document", "L", "LI", "LBody"])),
+            ("2.", Some(&["Document", "L", "LI", "Lbl", "Link"])),
+            ("Two", Some(&["Document", "L", "LI", "LBody"])),
+        ]));
+        assert_eq!(two.markdown, "- 1. One\n- 2. Two\n");
+    }
+
     #[test]
     fn a_tagged_list_item_is_read_through_a_link() {
         let a = artifact_of(repr_of_paths(&[
