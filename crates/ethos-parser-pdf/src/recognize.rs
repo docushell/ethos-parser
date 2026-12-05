@@ -3084,13 +3084,68 @@ mod tests {
         }
     }
 
+    /// A made-up page drawing `ops`, with `F1` Helvetica and `F2` a Helvetica whose codes 200 to
+    /// 202 name glyphs no font holds, so text set in `F2` is lost to its font.
+    fn with_lost_font(ops: &str) -> Vec<u8> {
+        use lopdf::dictionary;
+        page_with_resources(ops, |doc, resources| {
+            let lost = doc.add_object(dictionary! {
+                "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
+                "Encoding" => dictionary! {
+                    "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding",
+                    "Differences" => vec![
+                        200.into(),
+                        lopdf::Object::Name(b"nonexistentglyphone".to_vec()),
+                        lopdf::Object::Name(b"nonexistentglyphtwo".to_vec()),
+                        lopdf::Object::Name(b"nonexistentglyphthree".to_vec()),
+                    ],
+                },
+            });
+            let fonts = resources
+                .get_mut(b"Font")
+                .and_then(lopdf::Object::as_dict_mut)
+                .expect("fonts");
+            fonts.set("F2", lost);
+        })
+    }
+
+    /// **A profile naming a rule this build does not run draws nothing** (decision #199, PR 83's
+    /// review): the renderer it pins is the right one, but its record would name a rule that did
+    /// not run, so it is refused before any page is drawn or asked.
+    #[test]
+    fn a_rendered_pin_under_another_rule_is_refused() {
+        let pdf = with_lost_font(
+            "BT /F1 11 Tf 72 700 Td (A made-up line of text.) Tj ET \
+             BT /F2 11 Tf 72 680 Td <c8c9ca> Tj ET",
+        );
+        let mut profile = Profile::ocr_rendered_v0();
+        let doc = Document::open_bytes(&pdf, &profile).expect("opens");
+        let mut fake = Fake::new();
+        crate::extract_rendered(&doc, &profile, &mut fake, &mut FakeRenderer)
+            .expect("the shipped rule extracts");
+        assert_eq!(fake.requests.len(), 1, "the lost page is asked");
+
+        for rule in [ethos_parser_core::NOT_RUN, "rendered-pages-v0"] {
+            profile.rendered.as_mut().expect("a rendered pin").rule = rule.into();
+            let mut fake = Fake::new();
+            let e = crate::extract_rendered(&doc, &profile, &mut fake, &mut FakeRenderer)
+                .expect_err("refused");
+            assert!(
+                e.to_string().contains(rule)
+                    && e.to_string()
+                        .contains(ethos_parser_core::RENDERED_PAGES_RULE_V1),
+                "{e}"
+            );
+            assert!(fake.requests.is_empty(), "{rule}: nothing is asked");
+        }
+    }
+
     /// **A page read turned is drawn and asked by its quarter turns, not its degrees** (decision
     /// #199, PR 83's review). Its text runs up the page, or down it, on five lines, one of them
     /// in glyphs its font names no character for: the page reads a quarter turn round, or three,
     /// and the recognizer is asked to stand the drawing up by as many.
     #[test]
     fn a_page_read_turned_is_drawn_and_asked_by_its_quarter_turns() {
-        use lopdf::dictionary;
         for (tm, quarters) in [("0 1 -1 0", 1), ("0 -1 1 0", 3)] {
             let (start, x) = if quarters == 1 { (10, 30) } else { (90, 170) };
             let mut ops = String::new();
@@ -3106,25 +3161,7 @@ mod tests {
             }
             let x = if quarters == 1 { 120 } else { 80 };
             ops.push_str(&format!("BT /F2 8 Tf {tm} {x} {start} Tm <c8c9ca> Tj ET"));
-            let pdf = page_with_resources(&ops, |doc, resources| {
-                let lost = doc.add_object(dictionary! {
-                    "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica",
-                    "Encoding" => dictionary! {
-                        "Type" => "Encoding", "BaseEncoding" => "WinAnsiEncoding",
-                        "Differences" => vec![
-                            200.into(),
-                            lopdf::Object::Name(b"nonexistentglyphone".to_vec()),
-                            lopdf::Object::Name(b"nonexistentglyphtwo".to_vec()),
-                            lopdf::Object::Name(b"nonexistentglyphthree".to_vec()),
-                        ],
-                    },
-                });
-                let fonts = resources
-                    .get_mut(b"Font")
-                    .and_then(lopdf::Object::as_dict_mut)
-                    .expect("fonts");
-                fonts.set("F2", lost);
-            });
+            let pdf = with_lost_font(&ops);
             let profile = Profile::ocr_rendered_v0();
             let doc = Document::open_bytes(&pdf, &profile).expect("opens");
             let mut fake = Fake::new();

@@ -3083,7 +3083,8 @@ fn pinned_recognizer(
 
 /// The renderer `profile` pins, checked against the one given (decision #199): a page drawn by
 /// another renderer than the profile names would be the laundering [`pinned_recognizer`] refuses.
-/// A profile pins one only beside a recognizer, which reads what it draws.
+/// A profile pins one only beside a recognizer, which reads what it draws, and under the one rule
+/// this build runs: a record must not name a rule that did not run (PR 83's review).
 fn pinned_renderer<'r>(
     profile: &Profile,
     recognizer_pinned: bool,
@@ -3101,6 +3102,13 @@ fn pinned_renderer<'r>(
         (Some(_), _) if !recognizer_pinned => Err(unsupported(
             "the profile draws pages for a recognizer and pins none".into(),
         )),
+        (Some(pin), _) if pin.rule != ethos_parser_core::RENDERED_PAGES_RULE_V1 => {
+            Err(unsupported(format!(
+                "the profile reads drawn pages by `{}`, and this build runs only `{}`",
+                pin.rule,
+                ethos_parser_core::RENDERED_PAGES_RULE_V1
+            )))
+        }
         (Some(pin), Some(r)) if r.identity() == pin.renderer => Ok(Some(r)),
         (Some(pin), given) => Err(unsupported(format!(
             "the profile draws pages with `{}` (`{}`), and {}",
