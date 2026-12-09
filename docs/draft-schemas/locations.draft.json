@@ -228,10 +228,10 @@
           "synthesized": 0
         }
       ],
-      "parser_version": "0.67.0-dev.1",
-      "profile_sha256": "sha256:1d651d58cf0a834099148cb64e588de952095b117253b0b1fc64eb6a4d087687",
+      "parser_version": "0.67.0",
+      "profile_sha256": "sha256:01c5899aa3e7bc1b0676857a82c7787ba90572866ee8c3b29abaf487d89fbb62",
       "quote_scalars": 5,
-      "representation_sha256": "sha256:4f8876f436cea128416680b39f04e8b741d574eb92434e979dca8df9d42f7e9d",
+      "representation_sha256": "sha256:88455e159201601a6a1797494577a9b579bec02f6879bb3e0acd216dd740a867",
       "schema_version": "0.1.0",
       "searched": {
         "blocks": 2,

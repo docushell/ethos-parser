@@ -3,8 +3,9 @@
 All notable changes to ethos-parser, newest first. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
-**Twelve versions are tagged, 0.55.0 through 0.66.0, and eight of them carry binaries.** 0.55.0,
-0.56.0 and 0.57.0 each ship the macOS pair — `aarch64` and `x86_64` — on the repository's GitHub
+**Thirteen versions are tagged, 0.55.0 through 0.67.0.** Eight of them carry binaries, and 0.67.0
+makes nine once its release object is published. 0.55.0, 0.56.0 and 0.57.0 each ship the macOS
+pair — `aarch64` and `x86_64` — on the repository's GitHub
 Release ([`RELEASING.md`](docs/RELEASING.md) §8). **0.60.0 is the first built on every platform it
 ships:** Linux, Windows and both macOS architectures, one fingerprint across four runners —
 delivered, unfortunately, as the single `release-bundle.zip` its own notes tell a reader to unzip.
@@ -32,11 +33,51 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 
 ---
 
-## [0.67.0] — unreleased
+## [0.67.0] — a page says what it lost, more damaged documents are read, and a page reads from its pixels
 
-**Nothing below is released.** `main` carries `0.67.0-dev.1` until the tag (decision #33), so an
-artifact from any build of it names that pre-release in `parser_version` and is correctly not
-comparable with 0.66.0's.
+**A MINOR, because readers, both projections and five shapes changed.** 61 commits since the
+`v0.66.0` tag `1c9c0b1`, four of them merges, decisions #177 to #202. What it adds, by entry below:
+
+- **A page says what it lost, and the loss travels.** A page that could not map its text to
+  characters now carries the count scoped to itself — runs lost and runs kept, two integers and no
+  ratio (#201) — and the Markdown, HTML and elements artifacts carry those per-page entries as
+  **`source_losses`** (#189), so a reader of the Markdown learns what the stderr line used to say
+  alone. A scanned page no recognizer read and a page whose form XObjects were not entered are
+  named there too (#193). A page that kept *no* run is `unsupported` and its document `partial`
+  (#190), and `classify` names such a page with its counts and an OCR-need reason (#191). Runs
+  holding a control or private-use character are counted (#192).
+- **More damaged documents are read instead of refused.** A page this reader cannot read now fails
+  alone and the document's other pages are read (#197); a comment followed by more white space than
+  its line end is white space, not a tokeniser error (#194); a structure-tree reference to an object
+  the file does not hold is null and counted (#195); bytes appended past `%%EOF` no longer hide a
+  document (#177); and a content stream that decodes in part is refused under all three filters
+  rather than one (#180), while one cut short by a failed check declares the bytes that did not come
+  back (#183).
+- **More fonts and scans are read.** A composite font under one of the eighteen `Uni*-UCS2` or
+  `Uni*-UTF16` CMaps is read without a vendored CMap file (#196), and `--ocr` reads a scan stored as
+  a CCITT Group 3 or Group 4 fax image (#178).
+- **A page can be read from its pixels, opt in.** `extract --ocr-undecoded` renders a page that lost
+  text to its fonts and recognizes it, in place of its extracted runs (#199) — built only after
+  pixel identity was proved across five platforms, and preceded by the stderr line naming the two
+  commands that did the same by hand (#198). The npm and Python packages ship neither binary it
+  needs.
+- **Lists, headings and marks.** A tagged list item is read through a `/NonStruct`, `/Span` or `/P`
+  wrapper (#184) and through a `/Link` (#202); a heading candidate is the runs reading order puts on
+  one baseline, not those sharing a `y` across the page (#187); and a raised or lowered mark holds
+  its line inside a tagged element (#185), on an untagged page (#186) and inside an inferred heading
+  (#200).
+- **Declarations and the SDKs.** A Markdown or HTML projection names the profile that actually read
+  the document (#179), the whitespace-tracks rule names the clause it refused a candidate on (#182),
+  and the Node SDK's stdout ceiling is Node's own string limit rather than a number of its own
+  (#188).
+
+`markdown_rule` and `html_rule` reach `markdown-blocks-v19` and `html-blocks-v19`,
+`cmap_data_version` `annex-d-encodings-6`, `heading_inference_rule` `type-size-v9`.
+`profile_sha256` is `sha256:01c5899a…`. **Five shapes move**: representation 0.8.0 → 0.9.0, Markdown
+1.1.0 → 1.2.0, HTML 1.0.0 → 1.1.0, elements 0.1.0 → 0.2.0, and classification 0.1.0 → 0.2.0 — a
+record or artifact at the older version is **refused**, because its silence is not a zero.
+`OmissionReason::ReplacedByRecognizedPage` is new, which breaks a Rust caller that matches that enum
+exhaustively. Nothing is on crates.io, npm or PyPI.
 
 ### A tagged list item is read through a `/Link` too (decision #202)
 
