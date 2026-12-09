@@ -44,9 +44,12 @@ by effort would be invented.
 
 ## 1. In progress
 
-**0.67.0 is cut here.** Every version from 0.58.0 to 0.67.0 is tagged and pushed;
-`CHANGELOG.md`'s header says which of them carry a GitHub Release, and each version's entry there
-says what it changed. Publishing 0.67.0's Release object, with the five assets the workflow builds, is the owner's act (`RELEASING.md` §5.4 to §5.6 and §8); nothing goes to crates.io, npm or PyPI.
+No release is in progress. **0.67.0 was tagged and pushed on 2026-12-09**, and `main` now carries
+`0.68.0-dev.1` so no build of it claims the version just released (decision #33). Every version
+from 0.58.0 to 0.67.0 is tagged and pushed; `CHANGELOG.md`'s header says which of them carry a
+GitHub Release, and each version's entry there says what it changed. **0.67.0's Release object, with
+the five assets the workflow builds, is the owner's to publish** (`RELEASING.md` §5.4 to §5.6 and
+§8); nothing goes to crates.io, npm or PyPI.
 
 ## 2. v2.2 — layout and accessibility (a roadmap version)
 
