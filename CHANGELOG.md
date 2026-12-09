@@ -76,6 +76,23 @@ item keyed by its `/LI` ancestor, which is its own decision.
 `profile_sha256` becomes `sha256:1d651d58…`. No other rule id moves. Determinism: 200 documents,
 two runs, 199 byte-identical over the whole envelope. Peak RSS −1.4% on minima, wall +0.4%.
 
+### A page that lost text to its fonts says so, with the runs it lost and the runs it kept (decision #201)
+
+**`broken-font-encoding` counted the runs this profile could not map once, for the document, naming
+no page.** A page that kept 2 of its 317 runs therefore stayed `processed`, and
+`Assurance::page_binding_status` answered `Ok` for it. Each such page now also carries the code
+scoped to itself — `N text run(s) lost, M kept`, two integers and no ratio — beside the document
+total, which is unchanged. `page_binding_status` answers `CapabilityLimited` for it. `M` counts
+drawn runs, not recognized ones.
+
+The stderr line of `extract`, `markdown`, `html` and `elements` names the first ten such pages with
+both counts and the number of the rest. Limitation bytes are added to documents that lost a run and
+to those only; no rule id, schema version or profile field moves, because a limitation is none of
+them.
+
+**Numbered #188 on its branch** (`feat/rag-trust`, PR 83) and in its commits, and renumbered when
+main's own #188 — the Node SDK's stdout ceiling — took that number first.
+
 ### A raised or lowered mark holds its line inside an inferred heading too (decision #200)
 
 **`mark_pair_shares_a_unit` filtered out any run carrying `inferred_heading`**, on decision #131's
@@ -126,6 +143,186 @@ two *different* lines. `inferred_heading` is set in exactly one production place
 the PDF crate, so the clause this decision removes could only ever have fired on a PDF whose own
 structure the engine had to infer. `markdown-blocks-v18` and `html-blocks-v18` move together, because both
 projections call one `script_continues`.
+
+### A page that lost text to its fonts may be read whole from its pixels, opt in (decision #199)
+
+**`--ocr` reads only a page with no drawn text** (`docs/07-VERIFY-BOUNDARY.md` §7), so a
+`broken-font-encoding` page never reached the recognizer. `extract --ocr-undecoded`, and `markdown`
+with `--source` and the flag, now run `ethos-parser-assist render --without-images` on each page
+counted under that code and send the PNG to `ethos-parser-ocr` as a `rendered` image, with the
+orientation model skipped. **Without the flag no byte moves.**
+
+**Built in stages, pixel identity first.** A page must render the same bytes everywhere, and hayro's
+`vello_cpu` picks NEON, AVX2, SSE4.2 or no SIMD at run time. `assist/tests/data/renders.txt` pins
+the PNG digests of 105 fixture pages and CI renders them on Linux x86-64 and arm64, Windows x86-64
+and macOS on both. **With images drawn, three pages moved on x86-64** and one of them again on
+Windows — hayro's image decoders and resampler pick SIMD paths by CPU too. **Without images, all 105
+matched on all five.** So `--without-images` leaves every image out and refuses a page whose Type3
+glyphs draw images, those glyphs being text it would otherwise drop; 2 of the 277 affected files
+have such a page.
+
+A page read this way holds its recognized runs first and its extracted runs after them, in no line,
+block or table, and `broken-font-page-recognized` names it with both counts. Markdown and HTML leave
+the kept runs out under `replaced-by-recognized-page-v1`. A page not read keeps its runs and is
+named `broken-font-page-not-recognized` with the reason — `type3-glyph-images`, `render-failed`,
+`render-not-png`, `image-size-mismatch`, `nothing-recognized`, or the recognizer's own refusal.
+
+**The census that justified it:** 277 of 6,210 distinct benchmark and fixture PDFs have such a page,
+and on 9 of 40 read from their pixels the runs that did decode are **not the page's text** — pdfium
+reads the same. **The npm and Python packages ship neither `ethos-parser-assist` nor
+`ethos-parser-ocr`**, so the flag is unavailable there.
+
+### A page that lost text to its fonts names the two commands that read it from its pixels (decision #198)
+
+**The page was named but no way to read it was.** The stderr line that `extract`, `markdown`, `html`
+and `elements` print for `broken-font-encoding` now ends with
+`ethos-parser-assist render PDF PAGE page.png` and `ethos-parser markdown --source page.png --ocr`.
+Nothing on stdout, in the record or in any artifact moves.
+
+**Measured before it was written**, on 210 pages whose text is known
+(`docs/measurements/rendered-ocr/`): words F1 .98, and 4 to 7 numbers in 1,000 misread on financial
+tables, 1 to 2 on simpler tables, 14 to 25 on dense ones; `₹` never read, with four amounts gaining
+a leading 7; small print missed, 37 to 69% of the words on eight dense pages; and one upright page
+in 210 turned upside down by the orientation model and read as junk.
+
+### A page this reader cannot read fails alone, and the document's other pages are read (decision #197)
+
+**A page's own error refused the whole document** — a content stream it could not tokenise, a font
+it would not decode, a malformed page — and every page that read with it, though contract §7 makes
+partial processing a first-class outcome. Such a page is now `unsupported` or `failed` in
+`page_states`, as its error was, under `page-not-read`: page-scoped and conditional, its `lost` 1,
+so every projection's `source_losses` names it and all four commands name it on stderr. The run is
+`partial`, and a failed page has no page record.
+
+**What still refuses the document:** a budget, encryption or I/O error, and a document none of whose
+pages read, which fails with its first page's error as before. `tag` still refuses a document with a
+page not processed.
+
+Of 8,777 benchmark and fixture PDFs **no record moves**: the 4 refused for a `GBK-EUC-H` font are
+single pages and still refused, and the one multi-page document refused for a page fails on every
+page. A three-page fixture holds the behaviour instead.
+
+### A font under a `Uni*-UCS2` or `Uni*-UTF16` CMap is read (decision #196)
+
+**A composite font naming one of Adobe's predefined CMaps, with no `/ToUnicode`, refused the
+document**, because those CMap files are not vendored. Eighteen of them — the `Uni*-UCS2` and
+`Uni*-UTF16` CMaps of PDF 32000-1 Table 118 — need no file for the text: each code is its
+character's own UCS-2 or UTF-16BE value. Those codes are now read as such, a surrogate pair as one
+four-byte code and a `-V` form as its `-H`. A surrogate standing alone is no character; its run is
+omitted and counted under `broken-font-encoding`.
+
+**The widths stay absent**, because the CIDs `/W` is keyed by need the CMap file, so these runs carry
+no advance and no box, as under `/Identity-V` (decision #80). Every other predefined CMap stays
+refused.
+
+Of 8,543 benchmark PDFs, **17 refused before are read**, their text holding 611 of the 747 words
+LiteParse and pdfium agree on — 609 of 612 in sixteen of them, the three missing being Chinese
+phrases those two divide and this engine does not. `cmap_data_version` moves to
+`annex-d-encodings-6`, so **`profile_sha256` moves in every artifact**; no schema version or rule id
+moves.
+
+### A structure-tree reference to an object the file does not hold is null, and counted (decision #195)
+
+**An element whose cross-reference row lists offset 0, or no row in use at all, refused the whole
+document**, while `/Contents` already read such an object as the null PDF 32000-1 §7.3.10 makes it;
+qpdf calls offset 0 a common error. The `/K` walk now reads it the same way, and
+`structure-reference-undefined` counts the references. The runs the missing element would have
+claimed are counted under `structure-mcid-unbound`, as any unclaimed run is. A reference the table
+lists *in use* that does not load still refuses the document.
+
+Of 8,543 benchmark PDFs, **two documents refused before are read**: one with three such references,
+holding 189 of the 191 words LiteParse and pdfium agree on, and one with a single reference holding
+all 446, whose 2,373 runs are then unclaimed and declared so.
+
+### A comment followed by more white space than its line end is white space (decision #194)
+
+**`lopdf` 0.44.0 reads one line end after a `%` comment and then requires a token.** A comment
+followed by a second line end, or by an indented line, stopped its content decoder and the document
+was refused rather than read in part. PDF 32000-1 §7.2.4 reads a comment as white space. Where a
+page's content does not tokenise, each comment that stops an operation's start that way is filled
+with spaces and the page is tokenised again. The tokeniser's own walk finds them, so a `%` inside a
+string or in image data is never taken for one, **no byte offset moves**, and a page that tokenised
+before pays nothing.
+
+A comment *between* an operation's operands still refuses the page, and `tag` still refuses such a
+page, since it writes the page's own bytes back. Of 8,543 benchmark PDFs **one file is read that was
+refused**, all 155 words LiteParse and pdfium agree on included.
+
+### A scanned page and a form not entered are named in every projection (decision #193)
+
+**`source_losses` held only `broken-font-encoding`.** A page showing images no recognizer read
+(`scanned-page-not-recognized`) and a page whose form XObjects were not entered
+(`form-xobjects-not-descended`) were named in the record alone, so a reader of the Markdown could
+not learn that the page's text was missing. Each page entry of those two codes now holds `lost` —
+the images the page draws, inline ones included, and the XObjects not entered — so each reaches
+`source_losses` in every projection. **No `kept`:** neither code counts what was read.
+
+`xobject-name-unresolved` is deliberately not moved: most of its causes draw nothing in a viewer
+either, so a page entry would overstate the loss. Losses scoped to the document rather than a page
+stay in the record, because `source_losses` is per page.
+
+Of 7,534 benchmark PDFs, **613 gain one scanned entry each**, with `lost` from 1 to 3,328 — the
+largest a page setting its text as 3,328 images. No benchmark PDF has a form not entered.
+
+### A run holding a control or private-use character is counted (decision #192)
+
+**A font's character map can be wrong, and the record said so only for `U+FFFD`:** a run holding
+`U+0003` or `U+E000` read as ordinary text. Runs holding a control character that is not white space
+are now counted as `control-character-in-text`, and runs holding a private-use one as
+`private-use-character-in-text`. The characters are kept as read.
+
+**A count, not a verdict:** a symbol font's bullets are private-use characters too, and the count
+does not tell those from a broken map. Of 7,470 benchmark PDFs, **24 hold a counted control
+character** (509 runs) and **417 a private-use one** (34,037 runs); tabs, in 95 files, are not
+counted.
+
+### `classify` names a page that loses text to its fonts (decision #191)
+
+**`classify` interpreted no text**, so a file whose page kept 2 of its 317 runs got exit 0 or 1 with
+no reason saying so, and a router had nothing to send to OCR. A sampled page's text is now
+interpreted by `extract`'s own interpreter — to count the runs it loses and keeps, and for nothing
+else: `text_runs_lost` and `text_runs_kept` on its row, and the OCR-need reason
+`broken-font-encoding` where any run is lost. **No threshold.** A page whose text the interpreter
+refuses has null counts, never zero. `garbled` — text mapped to the wrong characters — is still not
+detected and still declared, and the sample stays eight pages, so a loss past it is not seen and
+`classify-sample-bound` says so.
+
+Of 7,534 benchmark PDFs **all 329 that lose a run on a page `extract` reads are named**, 110 of them
+moving from exit 0 to 1, and every count equals the record's on every page read. **Cost:** 4.9 to
+8.3 ms on the median short PDF and 0.218 to 0.243 s on 733 pages — counting a change made with it, a
+font's standard-14 metrics parsed only when a font names that face, which takes 2.5 ms off every
+`markdown` and `extract` too. Classification schema 0.1.0 → 0.2.0; a 0.1.0 artifact is refused,
+since its row's silence is not a zero.
+
+### A page that kept no run of its text is `unsupported` (decision #190)
+
+**A page drawing text of which nothing decoded was `processed` with an empty run list** — the state
+of a blank page — so its document's terminal state was `complete`. Its state is now `unsupported`
+with `broken-font-encoding`, its document `partial`, and its record stays in `pages`. A page that
+kept *any* run stays `processed`: its two counts state the loss, and any threshold between them
+would be this engine's judgement. A document that decoded nothing on any page is still refused
+whole, and `tag` refuses such a document by its existing rule.
+
+Of 7,653 benchmark files **329 lose a run and none holds such a page** — the one-page files that lost
+every run being refused whole — so no measured byte moves.
+
+### What a page lost travels with every projection (decision #189)
+
+**Decision #201 counted a page's lost and kept runs in the record's prose, and no projection carried
+it**, so a Markdown file read as whole wherever its stderr was not kept — as in both SDKs and MCP. A
+limitation now holds the counts as `lost` and `kept`, written only where something was counted, and
+the Markdown, HTML and elements artifacts carry the record's counted page entries as
+**`source_losses`** — code, page, lost, kept — always written, so an empty list is a statement.
+
+**Neither existing census fits:** `coverage` counts what the record holds and a projection dropped,
+`structural_erasures` names no page, and `elements`' `omitted` lists nodes the record has. The MCP
+`markdown` summary names each code's first ten pages, and the SDKs read the counts from the record
+`extract` returns.
+
+**Shapes move:** representation 0.8.0 → 0.9.0, since a 0.8.0 record of a page that lost text holds no
+counts and would project as having lost nothing; Markdown 1.1.0 → 1.2.0, HTML 1.0.0 → 1.1.0,
+elements 0.1.0 → 0.2.0. **A 0.8.0 record is refused and every `representation_sha256` moves**; no
+rule id or profile field does, and no projected byte of text.
 
 ### The Node SDK's stdout ceiling is Node's own string limit (decision #188)
 
