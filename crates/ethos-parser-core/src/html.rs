@@ -521,6 +521,10 @@ pub fn to_html_with(
         crate::markdown::off_page_runs(repr)
     };
     crate::markdown::leave_cells(&mut plans, &flagged);
+    // And off-page runs, for the same reason: a cell still holding one would emit it
+    // while the skip below counts it dropped, and coverage would charge the document
+    // twice for one character -- which validation refuses.
+    crate::markdown::leave_cells(&mut plans, &off_page);
     // Every merge costs GFM a slot; here a merge costs nothing unless the grid could not hold it,
     // so the blanket count is replaced by what was actually clamped away.
     erasures.remove(GFM_SPAN_SLOTS_UNREPRESENTABLE);
@@ -1165,7 +1169,13 @@ pub fn to_html_with(
 
     // See the module header: this artifact declares the erasures it actually commits, and no
     // others.
-    let left_out: std::collections::BTreeSet<&str> = furniture.union(&flagged).copied().collect();
+    // Off-page runs too: the projection has already counted every character of theirs as
+    // dropped, and a NUL inside one would be counted a second time here.
+    let left_out: std::collections::BTreeSet<&str> = furniture
+        .union(&flagged)
+        .chain(off_page.iter())
+        .copied()
+        .collect();
     let coverage = census(
         payload,
         &left_out,

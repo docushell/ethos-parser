@@ -4067,8 +4067,11 @@ pub(crate) fn off_page_runs(repr: &DocumentRepresentation) -> std::collections::
             // the absence says D4-S5 measured its box and found the page does not contain it.
             // Either alone is too wide: a run starting on the page and overrunning its edge earns
             // the absence without the finding, and keeping it is right, because a reader sees it.
+            // MEMBERSHIP, not an exact list: a wholly off-page run that is also tiny carries
+            // `[OffPage, TinyText]`, and an extra finding must not restore text that otherwise
+            // qualifies for omission.
             let origin_off =
-                text_run_attributes(n).is_some_and(|a| matches!(a.findings[..], [OffPage]));
+                text_run_attributes(n).is_some_and(|a| a.findings.contains(&OffPage));
             let box_off = matches!(
                 repr.geometry_at(*i),
                 Some(crate::GeometryPresence::Absent(
@@ -5277,6 +5280,10 @@ pub(crate) fn markdown_of(
         off_page_runs(repr)
     };
     leave_cells(&mut plans, &flagged);
+    // And off-page runs, for the same reason: a cell still holding one would emit it
+    // while the skip below counts it dropped, and coverage would charge the document
+    // twice for one character -- which validation refuses.
+    leave_cells(&mut plans, &off_page);
     // Which table, if any, owns each run. A run in this map is emitted **inside** its table and
     // nowhere else; that is decision 1 of v1.1-S2, and it is the difference between a projection
     // that moves characters and one that duplicates them.
@@ -5954,7 +5961,13 @@ pub(crate) fn markdown_of(
     let anchor_map = AnchorMap::new(e.segments, &e.markdown)?;
     let markdown = e.markdown;
 
-    let left_out: std::collections::BTreeSet<&str> = furniture.union(&flagged).copied().collect();
+    // Off-page runs too: the projection has already counted every character of theirs as
+    // dropped, and a NUL inside one would be counted a second time here.
+    let left_out: std::collections::BTreeSet<&str> = furniture
+        .union(&flagged)
+        .chain(off_page.iter())
+        .copied()
+        .collect();
     let coverage = census(
         payload,
         &left_out,
@@ -14724,6 +14737,76 @@ pub(crate) mod tests {
         );
         assert_eq!(kept.markdown, "Pay ELSEWHERE now\n\nNext\n");
         assert_eq!(bucket(&kept, OFF_PAGE_TEXT_NOT_PROJECTED), None);
+    }
+
+    /// **An off-page run leaves its table cell**, which keeps its other runs.
+    ///
+    /// Review of this rule found the cell still holding the run while the projection counted it
+    /// dropped, so coverage charged the document twice for the one character and validation
+    /// refused the artifact. None of the 200 benchmark documents has an accepted table holding
+    /// off-page text, and the scores did not move when this was fixed, so only this test says so.
+    #[test]
+    fn off_page_text_leaves_its_table_cell() {
+        let repr = off_page_at(
+            &repr_with_table(
+                &["Name", "Q1", "Alpha", "10", "elsewhere", "adrift"],
+                2,
+                3,
+                &[
+                    cell(0, 0, &[0]),
+                    cell(0, 1, &[1]),
+                    cell(0, 2, &[5]),
+                    cell(1, 0, &[2]),
+                    cell(1, 1, &[3, 4]),
+                ],
+            ),
+            &[4, 5],
+        );
+        let a = artifact_of(repr);
+        assert_eq!(
+            a.markdown,
+            "| Name | Q1 |  |\n| --- | --- | --- |\n| Alpha | 10 |  |\n"
+        );
+        assert!(a.coverage.balances());
+        assert_eq!(bucket(&a, OFF_PAGE_TEXT_NOT_PROJECTED), Some((15, 2)));
+    }
+
+    /// **An off-page run left out is counted once, whatever it holds**, its U+0000 with it.
+    ///
+    /// Review found the NUL counted a second time by the later census, so three dropped
+    /// characters exceeded the two the run put in and validation returned `Malformed`.
+    #[test]
+    fn off_page_text_left_out_is_counted_once_whatever_it_holds() {
+        let repr = off_page_at(
+            &paged_repr(&[("Else\0where  ", 1, None), ("Body  one", 1, None)], false),
+            &[0],
+        );
+        let a = artifact_of(repr);
+        assert_eq!(a.markdown, "Body one\n");
+        assert!(a.coverage.balances());
+        assert_eq!(bucket(&a, OFF_PAGE_TEXT_NOT_PROJECTED), Some((12, 1)));
+        assert_eq!(bucket(&a, NULL_CHARACTERS_NOT_PROJECTED), None);
+    }
+
+    /// **Another finding does not restore an off-page run.** A wholly off-page run that is also
+    /// tiny carries `[OffPage, TinyText]`, and the reader produces the two independently. Review
+    /// found an exact-list match let such a run through, so the rule asks for membership.
+    #[test]
+    fn an_off_page_run_carrying_another_finding_is_still_left_out() {
+        let sealed = off_page_at(
+            &paged_repr(&[("Elsewhere", 1, None), ("Next", 1, None)], false),
+            &[0],
+        );
+        let mut payload = sealed.payload().clone();
+        if let NodeAttributes::TextRun(a) = &mut payload.nodes[0].attributes {
+            a.findings.push(crate::TextFinding::TinyText);
+        }
+        let repr =
+            DocumentRepresentation::seal(payload, sealed.geometry().to_vec()).unwrap();
+        let a = artifact_of(repr);
+        assert_eq!(a.markdown, "Next\n");
+        assert!(a.coverage.balances());
+        assert_eq!(bucket(&a, OFF_PAGE_TEXT_NOT_PROJECTED), Some((9, 1)));
     }
 
     /// **The finding alone is not enough**: a run whose origin is off the page but whose box the
