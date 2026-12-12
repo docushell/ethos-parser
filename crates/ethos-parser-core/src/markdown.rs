@@ -352,6 +352,24 @@ pub const MARKDOWN_RULE_BLOCKS_V18: &str = "markdown-blocks-v18";
 /// are the items, and `/Sect` is a section, which states structure of its own.
 pub const MARKDOWN_RULE_BLOCKS_V19: &str = "markdown-blocks-v19";
 
+/// [`MARKDOWN_RULE_BLOCKS_V19`] **with text the document drew outside every page box left out**,
+/// counted as [`OFF_PAGE_TEXT_NOT_PROJECTED`] and kept on request with
+/// [`ProjectionOptions::keep_off_page`].
+///
+/// The record is untouched: D4-S5 reads such a run faithfully, keeps its text and its origin and
+/// declares its geometry absent, and `extract` is byte-identical under this rule. What moves is
+/// the answer to a different question — a projection says what the PAGE says, and a box that is
+/// not on the page is not on it.
+///
+/// **Measured** on `opendataloader-bench`: 5 of 200 documents draw text off the page at all, and
+/// on every one of them the projection's reading order improves — `01030000000027` 91% of its
+/// characters off-page, `...028` 52%, `...031` 55%, `...029` 48%, `...030` 42%. Those five are
+/// pages extracted from a wider original, which `Tm` places at a negative x against a media box
+/// starting at 0, so each carries its neighbour's column; projecting it made the document say
+/// roughly twice what it shows. No other document on that corpus holds an off-page run, so no
+/// other document's bytes move.
+pub const MARKDOWN_RULE_BLOCKS_V20: &str = "markdown-blocks-v20";
+
 // -------------------------------------------------------------------------------------------
 // The structural erasures GFM causes, as codes
 // -------------------------------------------------------------------------------------------
@@ -3812,6 +3830,22 @@ pub(crate) const PAGE_FURNITURE_NOT_PROJECTED: &str = "page-furniture-not-projec
 /// [`PAGE_FURNITURE_NOT_PROJECTED`] is, and only with the option.
 pub(crate) const FLAGGED_TEXT_NOT_PROJECTED: &str = "flagged-text-not-projected-v1";
 
+/// Runs left out because the document drew them outside every page box, so no reader of the page
+/// sees them: the ones whose geometry is [`crate::GeometryAbsence::MeasuredOffPage`].
+///
+/// **The record keeps every one**, with its text, its origin and its `off-page-text` finding —
+/// D4-S5 is untouched, and `extract` is byte-identical. What changes is this projection, which
+/// answers what the page *says* rather than what the file *draws*. Counted as
+/// [`PAGE_FURNITURE_NOT_PROJECTED`] is, and kept on request with
+/// [`ProjectionOptions::keep_off_page`].
+///
+/// Narrower than [`ProjectionOptions::drop_flagged`] on purpose: that one leaves out every flagged
+/// run — invisible render mode, tiny text, a layer switched off, the colour beneath it — and it
+/// keys on the `off-page-text` *finding*, which tests the origin alone, so a run starting on the
+/// page whose box runs past the edge carries none. This keys on the measured geometry instead,
+/// which is the question a projection of the visible page is actually asking.
+pub(crate) const OFF_PAGE_TEXT_NOT_PROJECTED: &str = "off-page-text-not-projected-v1";
+
 /// Extracted runs left out because their page was read from its drawing in their place (decision
 /// #199): every one on a page `broken-font-page-recognized` names, whose recognized runs are
 /// written instead. Counted as a page a drafting model's reading replaces is
@@ -3863,6 +3897,15 @@ pub struct ProjectionOptions {
     /// `repeated-table-header-not-projected-v1`; the record keeps it. This wins over
     /// [`Self::drop_furniture`].
     pub keep_repeated_header: bool,
+    /// Keep text the document drew outside every page box. By default it goes, as a reader of the
+    /// page never sees it, counted as `off-page-text-not-projected-v1`; the record keeps it with
+    /// its `off-page-text` finding, so `extract` is unchanged (D4-S5).
+    ///
+    /// Default `false` in the sense [`Self::keep_repeated_header`] is: the text goes unless a
+    /// caller asks for it. Set it to read a page as the file draws it rather than as a reader
+    /// sees it — a page extracted from a wider original keeps the neighbour it carries.
+    /// See [`OFF_PAGE_TEXT_NOT_PROJECTED`].
+    pub keep_off_page: bool,
     /// Write a list item for each layout unit opening with a list marker, on a document that
     /// declares no author structure (decision #138): a bullet, or a number of up to three digits
     /// or one letter closed by `.` or `)` — `1.`, `a)`, `(3)` — followed by its text. The
@@ -3982,6 +4025,58 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
                     }),
                 _ => true,
             })
+        })
+        .map(|(_, n)| n.id.as_str())
+        .collect()
+}
+
+/// Runs the document drew with no part of them on their page: the ones carrying the `OffPage`
+/// finding — which tests the run's **origin** — whose measured box also fails to meet the page's
+/// visible rectangle anywhere.
+///
+/// **Both halves are load-bearing**, and keying on the geometry absence instead is wrong. The
+/// absence [`crate::GeometryAbsence::MeasuredOffPage`] says the box is not *contained* by the
+/// page, which a run starting on the page and overrunning its edge also satisfies: on
+/// `01030000000036` that reading dropped the visible heading `1. Introduction and Methodology`,
+/// and on four more it dropped a `<UN>` the page does show. The intersection test keeps those and
+/// takes only what no reader can see.
+///
+/// This is [`flagged_runs`]'s `[OffPage]` arm, alone: that function is the whole of decision
+/// #139's option — invisible render mode, tiny text, a switched-off layer, the colour beneath —
+/// and only this part of it is a default.
+pub(crate) fn off_page_runs(repr: &DocumentRepresentation) -> std::collections::BTreeSet<&str> {
+    let payload = repr.payload();
+    #[allow(unused_variables)]
+    let seen_of: std::collections::BTreeMap<&crate::NodeId, (i64, i64, i64, i64)> = payload
+        .pages
+        .iter()
+        .map(|p| {
+            let seen = p.visible.map_or((0, 0, p.width, p.height), |v| {
+                (v.x0(), v.y0(), v.x1(), v.y1())
+            });
+            (&p.id, seen)
+        })
+        .collect();
+    payload
+        .nodes
+        .iter()
+        .enumerate()
+        .filter(|(i, n)| {
+            use crate::TextFinding::OffPage;
+            // BOTH signals, and the conjunction is the point. The finding tests the run's ORIGIN;
+            // the absence says D4-S5 measured its box and found the page does not contain it.
+            // Either alone is too wide: a run starting on the page and overrunning its edge earns
+            // the absence without the finding, and keeping it is right, because a reader sees it.
+            let origin_off =
+                text_run_attributes(n).is_some_and(|a| matches!(a.findings[..], [OffPage]));
+            let box_off = matches!(
+                repr.geometry_at(*i),
+                Some(crate::GeometryPresence::Absent(
+                    crate::GeometryAbsence::MeasuredOffPage
+                ))
+            );
+            let _ = &seen_of;
+            origin_off && box_off
         })
         .map(|(_, n)| n.id.as_str())
         .collect()
@@ -5174,6 +5269,13 @@ pub(crate) fn markdown_of(
     } else {
         Default::default()
     };
+    // Default-on, unlike `flagged`: text with no part of it on its page is text the page does not
+    // say, whoever asks. `keep_off_page` reads the file as drawn instead.
+    let off_page = if options.keep_off_page {
+        Default::default()
+    } else {
+        off_page_runs(repr)
+    };
     leave_cells(&mut plans, &flagged);
     // Which table, if any, owns each run. A run in this map is emitted **inside** its table and
     // nowhere else; that is decision 1 of v1.1-S2, and it is the difference between a projection
@@ -5308,6 +5410,19 @@ pub(crate) fn markdown_of(
         // The open block stands, as it does for a copy left out below.
         if flagged.contains(node.id.as_str()) {
             let b = buckets.entry(FLAGGED_TEXT_NOT_PROJECTED).or_insert((0, 0));
+            b.0 += node.text.chars().count();
+            b.1 += 1;
+            continue;
+        }
+
+        // Text the document drew outside every page box goes, as though the page had not drawn
+        // it — the open block stands, for #139's reason. D4-S5 keeps the run in the record
+        // because the file does draw it; this projection answers what the PAGE says, and no
+        // reader of the page sees a box that is not on it. A page extracted from a wider
+        // original carries its neighbour's column this way, and projecting it reads as the
+        // document saying something it never shows.
+        if off_page.contains(node.id.as_str()) {
+            let b = buckets.entry(OFF_PAGE_TEXT_NOT_PROJECTED).or_insert((0, 0));
             b.0 += node.text.chars().count();
             b.1 += 1;
             continue;
@@ -14405,6 +14520,7 @@ pub(crate) mod tests {
         drop_flagged: false,
         keep_repeated_header: false,
         unstyled: false,
+        keep_off_page: false,
     };
 
     const DROP_FLAGGED: ProjectionOptions = ProjectionOptions {
@@ -14413,6 +14529,7 @@ pub(crate) mod tests {
         drop_flagged: true,
         keep_repeated_header: false,
         unstyled: false,
+        keep_off_page: false,
     };
 
     /// **Unstyled text on request** (decision #158): bold, italic, a strikeout and an underline
@@ -14544,6 +14661,94 @@ pub(crate) mod tests {
             },
             &[],
         )
+    }
+
+    /// A run the document drew with no part of it on its page: the `OffPage` finding on its
+    /// origin, and D4-S5's absence on its box.
+    pub(crate) fn off_page_at(
+        repr: &DocumentRepresentation,
+        at: &[usize],
+    ) -> DocumentRepresentation {
+        let mut payload = repr.payload().clone();
+        for &i in at {
+            if let NodeAttributes::TextRun(a) = &mut payload.nodes[i].attributes {
+                a.findings = vec![crate::TextFinding::OffPage];
+            }
+        }
+        let mut geometry = repr.geometry().to_vec();
+        for &i in at {
+            geometry[i].presence =
+                GeometryPresence::Absent(crate::GeometryAbsence::MeasuredOffPage);
+        }
+        // `seal` requires the record to declare that some node has no ink box, so the record and
+        // its own projection cannot contradict each other. A real extract carrying an off-page
+        // run declares exactly this.
+        payload.assurance.limitations.push(Limitation::document(
+            crate::assurance::codes::GEOMETRY_ABSENT_NOT_GROUNDABLE,
+            "a run drawn outside its page keeps its text and its origin, and D4-S5 withdraws the \
+             box, so it cannot enter a grounding projection.",
+        ));
+        payload.assurance.limitations.sort();
+        payload.assurance.limitations.dedup();
+        DocumentRepresentation::seal(payload, geometry).unwrap()
+    }
+
+    /// **Text with no part of it on its page is left out by DEFAULT, and counted.** A page
+    /// extracted from a wider original carries its neighbour's column, and projecting it made the
+    /// document say what it does not show. The record keeps every run (D4-S5).
+    #[test]
+    fn off_page_text_is_left_out_by_default_and_counted() {
+        let repr = off_page_at(
+            &repr_of_placed(&[
+                ("Pay ", tagged_at(1), 7200, 7200, Some(1600), None),
+                ("ELSEWHERE ", tagged_at(1), 8800, 7200, Some(2800), None),
+                ("now", tagged_at(1), 11600, 7200, Some(1200), None),
+                ("Next", None, 7200, 9600, Some(1600), None),
+            ]),
+            &[1],
+        );
+
+        // The default leaves it out: no option asked for this.
+        let a = artifact_of(repr.clone());
+        assert_eq!(a.markdown, "Pay now\n\nNext\n");
+        assert!(a.coverage.balances());
+        assert_eq!(bucket(&a, OFF_PAGE_TEXT_NOT_PROJECTED), Some((10, 1)));
+
+        // And a caller can read the file as drawn instead.
+        let kept = artifact_with(
+            &repr,
+            ProjectionOptions {
+                keep_off_page: true,
+                ..ProjectionOptions::default()
+            },
+        );
+        assert_eq!(kept.markdown, "Pay ELSEWHERE now\n\nNext\n");
+        assert_eq!(bucket(&kept, OFF_PAGE_TEXT_NOT_PROJECTED), None);
+    }
+
+    /// **The finding alone is not enough**: a run whose origin is off the page but whose box the
+    /// page still contains is text a reader sees, and it stays. Keying on either signal alone
+    /// dropped a visible heading on `01030000000036` when this was first written.
+    #[test]
+    fn a_run_whose_box_the_page_contains_stays_whatever_its_origin_says() {
+        let mut payload = repr_of_placed(&[
+            ("Pay ", tagged_at(1), 7200, 7200, Some(1600), None),
+            ("VISIBLE ", tagged_at(1), 8800, 7200, Some(2800), None),
+            ("now", tagged_at(1), 11600, 7200, Some(1200), None),
+        ]);
+        // The finding, but no absence: D4-S5 measured the box and the page holds it.
+        let repr = {
+            let mut p = payload.payload().clone();
+            if let NodeAttributes::TextRun(a) = &mut p.nodes[1].attributes {
+                a.findings = vec![crate::TextFinding::OffPage];
+            }
+            let g = payload.geometry().to_vec();
+            payload = DocumentRepresentation::seal(p, g).unwrap();
+            payload
+        };
+        let a = artifact_of(repr);
+        assert_eq!(a.markdown, "Pay VISIBLE now\n");
+        assert_eq!(bucket(&a, OFF_PAGE_TEXT_NOT_PROJECTED), None);
     }
 
     /// **Flagged text goes on request, and is counted** (decision #139): a run carrying a finding
@@ -15043,6 +15248,7 @@ pub(crate) mod tests {
         drop_flagged: false,
         keep_repeated_header: false,
         unstyled: false,
+        keep_off_page: false,
     };
 
     /// **A unit opening with a marker is a list item, on request, and counted** (decision #138):

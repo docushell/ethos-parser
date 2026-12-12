@@ -203,6 +203,11 @@ pub const HTML_RULE_BLOCKS_V18: &str = "html-blocks-v18";
 /// projections call one `crate::markdown::list_role`, so a change to it is a change to both.
 pub const HTML_RULE_BLOCKS_V19: &str = "html-blocks-v19";
 
+/// [`HTML_RULE_BLOCKS_V19`] **with text drawn outside every page box left out**, as
+/// [`crate::markdown::MARKDOWN_RULE_BLOCKS_V20`] leaves it out and for its reasons. The two
+/// projections answer the same question about the same page and must not disagree.
+pub const HTML_RULE_BLOCKS_V20: &str = "html-blocks-v20";
+
 // -------------------------------------------------------------------------------------------
 // The artifact
 // -------------------------------------------------------------------------------------------
@@ -509,6 +514,12 @@ pub fn to_html_with(
     } else {
         Default::default()
     };
+    // As in `crate::markdown`: default-on, and only this arm of #139's option.
+    let off_page = if options.keep_off_page {
+        Default::default()
+    } else {
+        crate::markdown::off_page_runs(repr)
+    };
     crate::markdown::leave_cells(&mut plans, &flagged);
     // Every merge costs GFM a slot; here a merge costs nothing unless the grid could not hold it,
     // so the blanket count is replaced by what was actually clamped away.
@@ -645,6 +656,17 @@ pub fn to_html_with(
         if flagged.contains(node.id.as_str()) {
             let b = buckets
                 .entry(crate::markdown::FLAGGED_TEXT_NOT_PROJECTED)
+                .or_insert((0, 0));
+            b.0 += node.text.chars().count();
+            b.1 += 1;
+            continue;
+        }
+
+        // Text with no part of it on its page, as in `crate::markdown`: the record keeps it
+        // (D4-S5), this projection answers what the page says.
+        if off_page.contains(node.id.as_str()) {
+            let b = buckets
+                .entry(crate::markdown::OFF_PAGE_TEXT_NOT_PROJECTED)
                 .or_insert((0, 0));
             b.0 += node.text.chars().count();
             b.1 += 1;
