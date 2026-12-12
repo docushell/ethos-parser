@@ -313,7 +313,7 @@
       "examples": [
         "markdown-blocks-v17",
         "markdown-blocks-v18",
-        "markdown-blocks-v19"
+        "markdown-blocks-v20"
       ]
     },
     "html_rule": {
@@ -323,7 +323,7 @@
       "examples": [
         "html-blocks-v17",
         "html-blocks-v18",
-        "html-blocks-v19"
+        "html-blocks-v20"
       ]
     },
     "locate_rule": {
@@ -663,10 +663,10 @@
       "form_annotation_rule": "form-annotations-v3",
       "furniture_rule": "margin-bands-v1",
       "heading_inference_rule": "type-size-v9",
-      "html_rule": "html-blocks-v19",
+      "html_rule": "html-blocks-v20",
       "layout_unit_rule": "line-units-v7",
       "locate_rule": "locate-scalar-exact-v1",
-      "markdown_rule": "markdown-blocks-v19",
+      "markdown_rule": "markdown-blocks-v20",
       "observation_rule": "page-observations-v5",
       "outline_rule": "outlines-v3",
       "page_budget": {
