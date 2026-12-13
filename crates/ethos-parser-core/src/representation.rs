@@ -93,7 +93,17 @@ pub const REPRESENTATION_ARTIFACT_TYPE: &str = "ethos.parser.representation.v0";
 /// `0.9.0` at decision #189: [`crate::Limitation`] gained `lost` and `kept`, which a projection
 /// copies as its `source_losses`. A page that lost text under `0.8.0` carries neither, so a
 /// projection of that record would say nothing was lost; this build refuses it instead.
-pub const REPRESENTATION_SCHEMA_VERSION: &str = "0.9.0";
+///
+/// `0.10.0` at decision #204: [`crate::GeometryAbsence`] gained `MeasuredAcrossPageEdge`, which
+/// splits `MeasuredOffPage` rather than adding to it. A box the page's edge merely CUTS carries
+/// `MeasuredOffPage` under `0.9.0` and `MeasuredAcrossPageEdge` here — and `markdown-blocks-v21`
+/// leaves the former out of the projection. So projecting a `0.9.0` record under this build would
+/// delete text a reader can see: on `fixtures/engine/heading-label-line`, whose nine body runs are
+/// that case, **598 source characters become 114**. The value is unchanged and its meaning is not,
+/// which is the one kind of drift a digest cannot catch — `geometry` is a sibling of
+/// `representation`, so `representation_c14n_sha256` does not cover it, and a record carrying the
+/// old meaning verifies perfectly. This build refuses it instead, as `0.9.0` refused `0.8.0`.
+pub const REPRESENTATION_SCHEMA_VERSION: &str = "0.10.0";
 
 /// What was read: the media type and the digest of the exact source bytes.
 ///
