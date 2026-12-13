@@ -387,12 +387,18 @@ const CORE: &[&str] = &[
     "HTML_RULE_BLOCKS_V17",
     "HTML_RULE_BLOCKS_V18",
     "HTML_RULE_BLOCKS_V19",
+    // Decisions #203 and #204. There is no V20: that id existed only inside the branch
+    // that became #204, so no artifact can carry it.
+    "HTML_RULE_BLOCKS_V21",
     "HTML_SCHEMA_VERSION",
     "HtmlArtifact",
     "MARKDOWN_ARTIFACT_TYPE",
     "MARKDOWN_RULE_BLOCKS_V17",
     "MARKDOWN_RULE_BLOCKS_V18",
     "MARKDOWN_RULE_BLOCKS_V19",
+    // Decisions #203 and #204. There is no V20: that id existed only inside the branch
+    // that became #204, so no artifact can carry it.
+    "MARKDOWN_RULE_BLOCKS_V21",
     "MARKDOWN_SCHEMA_VERSION",
     "TABLE_DETECTION_CHARTS_V1",
     "TABLE_DETECTION_CHARTS_V2",

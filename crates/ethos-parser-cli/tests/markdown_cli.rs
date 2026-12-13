@@ -1153,6 +1153,12 @@ fn no_cli_path_emits_markdown_without_its_map() {
                 | "--keep-repeated-header"
                 | "--infer-lists"
                 | "--drop-hidden"
+                // Decisions #203 and #204: it is the only flag here that makes the projection emit
+                // MORE, not less — the file as drawn, off-page text included — so it cannot be the
+                // flag law 1 guards against. The map is still the map of whatever is written
+                // (`off_page_text_is_left_out_by_default_and_counted` in core, whose second half sets
+                // `keep_off_page` and asserts the text comes back with its count).
+                | "--keep-off-page"
                 // Decision #158: it leaves out syntax only — the style's marks — and every
                 // `source` segment is the default's, text and nodes
                 // (`unstyled_text_writes_no_style_and_counts_the_styled_runs` in core).

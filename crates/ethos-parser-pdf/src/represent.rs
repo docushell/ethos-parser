@@ -1056,16 +1056,18 @@ mod tests {
     /// **The off-page sentence names the finding only where the artifact carries it.**
     ///
     /// `off-page-text` tests a run's origin, so a turned run that starts on the page and runs past
-    /// its edge is `MeasuredAcrossPageEdge` without it (decision #204). Where every off-page run has the finding the
-    /// sentence is the one 0.57.0 wrote, pinned as a literal so no golden moves for a case this did
-    /// not change.
+    /// its edge is `MeasuredAcrossPageEdge` without it (decision #204). The sentence is pinned as a
+    /// literal so that no wording of it moves unnoticed. It moved once, under #204, when the clause
+    /// gained `or across its edge` to name the second reason — and this pin was NOT moved with it,
+    /// so the test sat red on the branch while partial `cargo test` runs stopped before this crate.
+    /// A pin is only a pin if the run that would catch it reaches it: `--no-fail-fast`.
     #[test]
     fn the_off_page_sentence_names_the_finding_only_where_it_exists() {
         assert_eq!(
             off_page_clause(3, 0),
             "\n\nA further 3 node(s) WERE measured and the page does not hold their box: the font supplied \
              metrics, the run draws ink, and the document places the box outside its own page \
-             box, so no page-relative rectangle exists to report. This is a property of the \
+             box or across its edge, so no page-relative rectangle exists to report. This is a property of the \
              document rather than a shortfall of this reader — a page extracted from a wider \
              original is the case in practice — and it is neither clamped to fit nor dropped. \
              Each of these runs is in the artifact with its text, its origin and an \
