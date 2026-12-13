@@ -178,11 +178,36 @@ pub enum GeometryAbsence {
     /// the page and whose box runs past its edge carries none. What is absent is the box, and this
     /// says why.
     ///
+    /// **No part of the box is on the page** (decision #204). Containment is the stronger test
+    /// and it fails for both: where the page does not contain the box but the two still meet —
+    /// part on, part off — the absence is [`Self::MeasuredAcrossPageEdge`]. The two were one
+    /// variant until a projection needed to tell them apart: text the page cuts in half is text a
+    /// reader sees, and only text with no part of it on the page is text nobody can read.
+    ///
     /// Not a declarable limitation and not groundable, on the same footing as
     /// [`Self::NotReportedByStructureTree`]: a run whose box lies off the page cannot enter an
     /// `ethos.grounding.v1` projection, and `off-page-text` in the assurance block is where a
     /// consumer reading a summary learns how much of the document this reached.
     MeasuredOffPage,
+    /// The reader measured the run, and its box crosses the page's edge: part of it is on the
+    /// page and part is not (decision #204).
+    ///
+    /// The box is withdrawn for the same reason as [`Self::MeasuredOffPage`] — the grounding
+    /// schema requires `x0, y0 >= 0` and `x1 <= page.width`, which a box hanging over an edge
+    /// fails just as squarely — so this is an absence, not a measurement. What it is not is
+    /// invisible: **a reader sees the part that is on the page**, so a projection that leaves out
+    /// unreadable text must keep this and leave out only [`Self::MeasuredOffPage`].
+    ///
+    /// Splitting the two is the whole point of the variant. Asked only whether the page contained
+    /// the box, `markdown-blocks-v20` dropped a run starting off the left edge and running back
+    /// onto the page, text and all. The reader already distinguishes the cases elsewhere: a
+    /// recognized word whose centre is on the page and whose box runs past the edge keeps its
+    /// text, and the conformance fixture for it sits in `recognize.rs`.
+    ///
+    /// Not a declarable limitation and not groundable, for the reasons given on
+    /// [`Self::MeasuredOffPage`]; it is counted with it wherever the assurance block reports how
+    /// much of a document the engine reached, because in both the box is gone.
+    MeasuredAcrossPageEdge,
     /// The reader measured the run, and its baseline runs along neither axis of the declared
     /// coordinate system, so no `[x0, y0, x1, y1]` equals the rectangle its pen extent and font
     /// envelope cover (docs/22 §9 items 1 and 2).

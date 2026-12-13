@@ -123,7 +123,7 @@ profile declares that rendering authoritative. No such profile exists.
 
 ### 5.2 Typed absence
 
-A missing box is a **type**, never a sentinel and never a substitute. Seven variants say *why* the
+A missing box is a **type**, never a sentinel and never a substitute. Eight variants say *why* the
 geometry is not there:
 
 | Variant | Meaning |
@@ -133,7 +133,8 @@ geometry is not there:
 | `NoInkToMeasure` | The node draws nothing, so there is nothing to measure |
 | `CapabilityNotEnabled` | The profile has it switched off |
 | `NotReportedByStructureTree` | The node came from the tag tree, which names no coordinate (v2-S24) |
-| `MeasuredOffPage` | Measured, and the **document** draws it outside its own page, so no page-relative rectangle exists (D4-S5) |
+| `MeasuredOffPage` | Measured, and the **document** draws it outside its own page with **no part of it on the page**, so no page-relative rectangle exists (D4-S5, narrowed by #204) |
+| `MeasuredAcrossPageEdge` | Measured, and the box **crosses the page's edge**: part of it is on the page, so a reader sees that part, and still no page-relative rectangle exists (#204) |
 | `NotAxisAligned` | Measured, and the run's baseline runs along neither axis, so no `[x0, y0, x1, y1]` equals its turned rectangle and a bounding box would claim area the text does not cover (0.58.0) |
 
 Hard rules:
@@ -147,7 +148,7 @@ Hard rules:
 
 **One open divergence from the DocuShell companion spec.** It models geometry as a plain optional
 field and never names a variant for *why* it is absent. Typed absence carries strictly more
-information and all four variants serialize down to "no geometry" on their wire cleanly, so this
+information and every variant serializes down to "no geometry" on their wire cleanly, so this
 engine keeps the richer type without inventing a competing field name. Pending review; blocks
 nothing.
 

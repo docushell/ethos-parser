@@ -12,6 +12,7 @@ Prints one JSON object:
                   A:no_ink->measured:{adv<=0|adv>0}:{vertical|horizontal|other}
                   B:measured->measured:{vertical_signature|other}
                   C:->not_axis_aligned, D:->measured_off_page:{flagged|unflagged}
+                     (D also takes measured_across_page_edge since decision #204)
   other_keys      top-level / representation keys that differ, other than nodes and geometry
   limitations     codes added/removed, and for geometry-absent-not-groundable which clauses appear
   markdown/html   equal after normalising representation_sha256
@@ -295,7 +296,10 @@ def lockstep(path_a, path_b):
                 hit("A:%s->measured:%s:%s" % (ka, "adv<=0" if adv is not None and adv <= 0 else "adv>0", orient), nid)
             elif kb == "absent:not_axis_aligned":
                 hit("C:%s->not_axis_aligned" % ka, nid)
-            elif kb == "absent:measured_off_page":
+            # Decision #204 split the crossing case out; a box that merely runs past an edge is
+            # now `measured_across_page_edge`. Both belong in D -- the box is withdrawn either
+            # way, which is what this bucket counts.
+            elif kb in ("absent:measured_off_page", "absent:measured_across_page_edge"):
                 hit("D:%s->measured_off_page:%s" % (ka, "flagged" if "off_page" in findings or "off-page" in findings else "unflagged"), nid)
 
     out = {"nodes": n_nodes, "geometry": n_geo}

@@ -368,7 +368,7 @@ pub const MARKDOWN_RULE_BLOCKS_V19: &str = "markdown-blocks-v19";
 /// starting at 0, so each carries its neighbour's column; projecting it made the document say
 /// roughly twice what it shows. No other document on that corpus holds an off-page run, so no
 /// other document's bytes move.
-pub const MARKDOWN_RULE_BLOCKS_V20: &str = "markdown-blocks-v20";
+pub const MARKDOWN_RULE_BLOCKS_V21: &str = "markdown-blocks-v21";
 
 // -------------------------------------------------------------------------------------------
 // The structural erasures GFM causes, as codes
@@ -3833,8 +3833,10 @@ pub(crate) const FLAGGED_TEXT_NOT_PROJECTED: &str = "flagged-text-not-projected-
 /// Runs left out because the document drew them outside every page box, so no reader of the page
 /// sees them: the ones whose geometry is [`crate::GeometryAbsence::MeasuredOffPage`].
 ///
-/// **The record keeps every one**, with its text, its origin and its `off-page-text` finding —
-/// D4-S5 is untouched, and `extract` is byte-identical. What changes is this projection, which
+/// **The record keeps every one**, with its text, its origin, and its `off-page-text` finding
+/// where its origin is off the page too — that finding tests the origin alone, so a run drawn off
+/// the page from an origin on it carries none — D4-S5 is untouched, and `extract` is
+/// byte-identical. What changes is this projection, which
 /// answers what the page *says* rather than what the file *draws*. Counted as
 /// [`PAGE_FURNITURE_NOT_PROJECTED`] is, and kept on request with
 /// [`ProjectionOptions::keep_off_page`].
@@ -4030,56 +4032,48 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
         .collect()
 }
 
-/// Runs the document drew with no part of them on their page: the ones carrying the `OffPage`
-/// finding — which tests the run's **origin** — whose measured box also fails to meet the page's
-/// visible rectangle anywhere.
+/// Runs the document drew with no part of them on their page: the ones whose box D4-S5 measured
+/// and found clear of the page, [`crate::GeometryAbsence::MeasuredOffPage`].
 ///
-/// **Both halves are load-bearing**, and keying on the geometry absence instead is wrong. The
-/// absence [`crate::GeometryAbsence::MeasuredOffPage`] says the box is not *contained* by the
-/// page, which a run starting on the page and overrunning its edge also satisfies: on
-/// `01030000000036` that reading dropped the visible heading `1. Introduction and Methodology`,
-/// and on four more it dropped a `<UN>` the page does show. The intersection test keeps those and
-/// takes only what no reader can see.
+/// **The geometry decides it, alone** (decision #204). Until that decision the absence said only
+/// that the page did not *contain* the box, which a run starting on the page and overrunning its
+/// edge also satisfies, so this asked for the `OffPage` finding as well in order to spare such a
+/// run: keyed on the absence alone, that reading dropped the visible heading `1. Introduction and
+/// Methodology` on `01030000000036` and a `<UN>` the page does show on four more. #204 gave the
+/// crossing case its own absence, [`crate::GeometryAbsence::MeasuredAcrossPageEdge`], so the
+/// geometry now answers this rule's question exactly and the finding has no work left to do.
 ///
-/// This is [`flagged_runs`]'s `[OffPage]` arm, alone: that function is the whole of decision
-/// #139's option — invisible render mode, tiny text, a switched-off layer, the colour beneath —
-/// and only this part of it is a default.
+/// **Asking for the finding as well would now spare text nobody can see.** It tests the run's
+/// ORIGIN, and a run whose origin is on the page can still draw every glyph it has off the page;
+/// requiring it would keep that run, which is the opposite of what this rule is for.
+///
+/// Narrower than [`flagged_runs`], deliberately: that function is the whole of decision #139's
+/// option — invisible render mode, tiny text, a switched-off layer, the colour beneath — and
+/// leaving out unreadable off-page text is the only part of that ground which is a default.
 pub(crate) fn off_page_runs(repr: &DocumentRepresentation) -> std::collections::BTreeSet<&str> {
-    let payload = repr.payload();
-    #[allow(unused_variables)]
-    let seen_of: std::collections::BTreeMap<&crate::NodeId, (i64, i64, i64, i64)> = payload
-        .pages
-        .iter()
-        .map(|p| {
-            let seen = p.visible.map_or((0, 0, p.width, p.height), |v| {
-                (v.x0(), v.y0(), v.x1(), v.y1())
-            });
-            (&p.id, seen)
-        })
-        .collect();
-    payload
+    repr.payload()
         .nodes
         .iter()
         .enumerate()
         .filter(|(i, n)| {
-            use crate::TextFinding::OffPage;
-            // BOTH signals, and the conjunction is the point. The finding tests the run's ORIGIN;
-            // the absence says D4-S5 measured its box and found the page does not contain it.
-            // Either alone is too wide: a run starting on the page and overrunning its edge earns
-            // the absence without the finding, and keeping it is right, because a reader sees it.
-            // MEMBERSHIP, not an exact list: a wholly off-page run that is also tiny carries
-            // `[OffPage, TinyText]`, and an extra finding must not restore text that otherwise
-            // qualifies for omission.
-            let origin_off =
-                text_run_attributes(n).is_some_and(|a| a.findings.contains(&OffPage));
-            let box_off = matches!(
-                repr.geometry_at(*i),
-                Some(crate::GeometryPresence::Absent(
-                    crate::GeometryAbsence::MeasuredOffPage
-                ))
-            );
-            let _ = &seen_of;
-            origin_off && box_off
+            // The geometry alone, and it is now enough (decision #204). D4-S5 measures the box
+            // against the page, and `MeasuredOffPage` says no part of it is on one -- which is
+            // exactly this rule's question: text nobody can see.
+            //
+            // Until that variant split, the absence said only that the page did not CONTAIN the
+            // box, so this asked for the `OffPage` finding too, to spare a run that crosses an
+            // edge: a reader sees that run. Now the absence answers it exactly, and asking for
+            // the finding as well would SPARE text nobody can see -- this returns the runs to
+            // LEAVE OUT, so a second conjunct only shrinks that set -- because the finding tests
+            // the run's ORIGIN, and a run whose origin is on the page can still draw every glyph
+            // it has off the page.
+            text_run_attributes(n).is_some()
+                && matches!(
+                    repr.geometry_at(*i),
+                    Some(crate::GeometryPresence::Absent(
+                        crate::GeometryAbsence::MeasuredOffPage
+                    ))
+                )
         })
         .map(|(_, n)| n.id.as_str())
         .collect()
@@ -5576,6 +5570,9 @@ pub(crate) fn markdown_of(
             !overprinted.contains(id)
                 && !furniture.contains(id)
                 && !flagged.contains(id)
+                // And off-page: a tail this rule leaves out must not be closed up into the word
+                // above, or it is emitted AND counted dropped, and coverage refuses the artifact.
+                && !off_page.contains(id)
                 && !items.contains_key(id)
         });
         let ht = hyphen_tail(node, &text, next, &owner);
@@ -14682,6 +14679,22 @@ pub(crate) mod tests {
         repr: &DocumentRepresentation,
         at: &[usize],
     ) -> DocumentRepresentation {
+        absent_at(repr, at, crate::GeometryAbsence::MeasuredOffPage)
+    }
+
+    /// As [`off_page_at`], for a run whose box crosses its page's edge (decision #204).
+    pub(crate) fn across_edge_at(
+        repr: &DocumentRepresentation,
+        at: &[usize],
+    ) -> DocumentRepresentation {
+        absent_at(repr, at, crate::GeometryAbsence::MeasuredAcrossPageEdge)
+    }
+
+    fn absent_at(
+        repr: &DocumentRepresentation,
+        at: &[usize],
+        absence: crate::GeometryAbsence,
+    ) -> DocumentRepresentation {
         let mut payload = repr.payload().clone();
         for &i in at {
             if let NodeAttributes::TextRun(a) = &mut payload.nodes[i].attributes {
@@ -14690,8 +14703,7 @@ pub(crate) mod tests {
         }
         let mut geometry = repr.geometry().to_vec();
         for &i in at {
-            geometry[i].presence =
-                GeometryPresence::Absent(crate::GeometryAbsence::MeasuredOffPage);
+            geometry[i].presence = GeometryPresence::Absent(absence);
         }
         // `seal` requires the record to declare that some node has no ink box, so the record and
         // its own projection cannot contradict each other. A real extract carrying an off-page
@@ -14737,6 +14749,62 @@ pub(crate) mod tests {
         );
         assert_eq!(kept.markdown, "Pay ELSEWHERE now\n\nNext\n");
         assert_eq!(bucket(&kept, OFF_PAGE_TEXT_NOT_PROJECTED), None);
+    }
+
+    /// **A run the page cannot show is left out though its ORIGIN is on the page**, which is the
+    /// half of decision #204 the geometry alone can answer.
+    ///
+    /// A run beginning with a wide space puts its pen on the page and every glyph it draws off it.
+    /// The `OffPage` finding tests the origin, so it stays silent; `markdown-blocks-v20` asked for
+    /// that finding as a second conjunct and so kept the run, projecting text no reader can see.
+    /// Without this test the conjunct could be put back and the whole suite would still pass,
+    /// because every other off-page fixture here carries the finding.
+    #[test]
+    fn a_run_the_page_cannot_show_is_left_out_though_its_origin_is_on_the_page() {
+        let base = paged_repr(&[("Drawn past the edge", 1, None), ("Next", 1, None)], false);
+        let mut payload = base.payload().clone();
+        // The origin is on the page, so the reader raises nothing: findings stay empty.
+        if let NodeAttributes::TextRun(a) = &mut payload.nodes[0].attributes {
+            a.findings.clear();
+        }
+        payload.assurance.limitations.push(Limitation::document(
+            crate::assurance::codes::GEOMETRY_ABSENT_NOT_GROUNDABLE,
+            "a run drawn outside its page keeps its text and its origin, and D4-S5 withdraws the \
+             box, so it cannot enter a grounding projection.",
+        ));
+        payload.assurance.limitations.sort();
+        payload.assurance.limitations.dedup();
+        let mut geometry = base.geometry().to_vec();
+        geometry[0].presence =
+            GeometryPresence::Absent(crate::GeometryAbsence::MeasuredOffPage);
+        let repr = DocumentRepresentation::seal(payload, geometry).expect("seals");
+
+        let a = artifact_of(repr);
+        assert_eq!(a.markdown, "Next\n");
+        assert!(a.coverage.balances());
+        assert_eq!(bucket(&a, OFF_PAGE_TEXT_NOT_PROJECTED), Some((19, 1)));
+    }
+
+    /// **A run whose box crosses its page's edge is KEPT**, and this is what decision #204 is
+    /// for. A reader sees the part that is on the page, so leaving the run out would delete text
+    /// somebody can read.
+    ///
+    /// Until the split, D4-S5 gave this run the same `MeasuredOffPage` as a run with no part of
+    /// it on the page, and `markdown-blocks-v20` dropped both. Two conformance fixtures in this
+    /// repository were already this case and said so in their own comments: the rotated page,
+    /// whose turned box runs from 36 to 145.044 against a display height of 144, and the
+    /// recognized word "world", whose centre is on the image. One point of overshoot cost the
+    /// whole run.
+    #[test]
+    fn a_run_whose_box_crosses_the_page_edge_is_kept() {
+        let repr = across_edge_at(
+            &paged_repr(&[("Nearly all on", 1, None), ("Next", 1, None)], false),
+            &[0],
+        );
+        let a = artifact_of(repr);
+        assert_eq!(a.markdown, "Nearly all on\n\nNext\n");
+        assert!(a.coverage.balances());
+        assert_eq!(bucket(&a, OFF_PAGE_TEXT_NOT_PROJECTED), None);
     }
 
     /// **An off-page run leaves its table cell**, which keeps its other runs.

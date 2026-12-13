@@ -2940,6 +2940,10 @@ mod tests {
     fn a_word_past_its_pages_edge_keeps_its_text_and_not_its_box() {
         // PR 53's review: a word whose centre is on the page and whose box runs past its edge
         // reached the seal as a measured box outside the page, and the whole document was refused.
+        //
+        // Decision #204 gave the case its own absence. This fixture is the crossing one -- part of
+        // "world" is on the image and part is not -- so it reads `MeasuredAcrossPageEdge`, and a
+        // projection that leaves out unreadable text keeps it.
         let profile = Profile::ocr_v0();
         let mut fake = Fake::new();
         fake.reach = 24; // "world", 11..24, runs past the 20-pixel image; its centre, 17.5, is on it
@@ -2950,7 +2954,7 @@ mod tests {
         assert_eq!(
             world.geometry,
             ethos_parser_core::GeometryPresence::Absent(
-                ethos_parser_core::GeometryAbsence::MeasuredOffPage
+                ethos_parser_core::GeometryAbsence::MeasuredAcrossPageEdge
             )
         );
         crate::to_representation(&artifact, &profile).expect("seals");

@@ -204,9 +204,9 @@ pub const HTML_RULE_BLOCKS_V18: &str = "html-blocks-v18";
 pub const HTML_RULE_BLOCKS_V19: &str = "html-blocks-v19";
 
 /// [`HTML_RULE_BLOCKS_V19`] **with text drawn outside every page box left out**, as
-/// [`crate::markdown::MARKDOWN_RULE_BLOCKS_V20`] leaves it out and for its reasons. The two
+/// [`crate::markdown::MARKDOWN_RULE_BLOCKS_V21`] leaves it out and for its reasons. The two
 /// projections answer the same question about the same page and must not disagree.
-pub const HTML_RULE_BLOCKS_V20: &str = "html-blocks-v20";
+pub const HTML_RULE_BLOCKS_V21: &str = "html-blocks-v21";
 
 // -------------------------------------------------------------------------------------------
 // The artifact
@@ -797,6 +797,9 @@ pub fn to_html_with(
             !overprinted.contains(id)
                 && !furniture.contains(id)
                 && !flagged.contains(id)
+                // And off-page: a tail this rule leaves out must not be closed up into the word
+                // above, or it is emitted AND counted dropped, and coverage refuses the artifact.
+                && !off_page.contains(id)
                 && !items.contains_key(id)
         });
         let ht = hyphen_tail(node, &text, next, &owner);
@@ -2928,6 +2931,59 @@ mod tests {
     /// **Flagged text goes on request, as in Markdown, under the same count** (decision #139):
     /// out of the paragraph, which goes on, and out of its table cell; the default is `to_html`
     /// byte for byte.
+    /// **The off-page rule is this projection's too, and by default.** `html-blocks-v21` moves
+    /// with `markdown-blocks-v21` for it, so review of decision #204 was right that every test of
+    /// it lived in `markdown.rs` while the id moved here on trust.
+    ///
+    /// It also pins the two projections to the same answer: what one leaves out, the other does.
+    #[test]
+    fn off_page_text_is_left_out_of_the_html_projection_too() {
+        use crate::markdown::tests::{off_page_at, tagged_at};
+        let profile = Profile::default();
+        let sha = profile.profile_sha256().unwrap();
+        let repr = off_page_at(
+            &repr_of_placed(&[
+                ("Pay ", tagged_at(1), 7200, 7200, Some(1600), None),
+                ("ELSEWHERE ", tagged_at(1), 8800, 7200, Some(2800), None),
+                ("now", tagged_at(1), 11600, 7200, Some(1200), None),
+            ]),
+            &[1],
+        );
+        let html = to_html_with(
+            &repr,
+            &profile.parser_version,
+            &sha,
+            &profile.html_rule,
+            ProjectionOptions::default(),
+        )
+        .expect("projects");
+        assert_eq!(html.html, "<p>Pay now</p>\n");
+        assert!(html.coverage.balances());
+
+        let md = crate::to_markdown_with(
+            &repr,
+            &profile.parser_version,
+            &sha,
+            &profile.markdown_rule,
+            ProjectionOptions::default(),
+        )
+        .expect("projects");
+        assert_eq!(html.coverage.dropped, md.coverage.dropped);
+
+        let kept = to_html_with(
+            &repr,
+            &profile.parser_version,
+            &sha,
+            &profile.html_rule,
+            ProjectionOptions {
+                keep_off_page: true,
+                ..ProjectionOptions::default()
+            },
+        )
+        .expect("projects");
+        assert!(kept.html.contains("ELSEWHERE"));
+    }
+
     #[test]
     fn flagged_text_is_left_out_on_request_and_counted() {
         use crate::markdown::tests::{flagged_at, tagged_at};

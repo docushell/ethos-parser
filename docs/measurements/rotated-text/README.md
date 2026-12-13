@@ -51,7 +51,7 @@ no table, page or other assurance field.
 | same | 74 | opendataloader-bench `01030000000076` 73, `01030000000185` 1 |
 | measured upright → measured vertical | 52,644 | `nist-sp-800-53Ar5` margin note, all with the vertical signature |
 | → `not_axis_aligned` | 0 | any corpus (1 on the new fixture, 2 probes) |
-| measured → `measured_off_page`, no `off-page-text` finding | 2 | conformance `rotation-90` and its gate-zero copy |
+| measured → `measured_off_page`, no `off-page-text` finding (read as `measured_across_page_edge` since decision #204, which split the crossing case out; this run predates it) | 2 | conformance `rotation-90` and its gate-zero copy |
 
 **`rotation-90`.** The pen runs from user x 36 to 145.044, which `/Rotate 90` lays along display y, so
 the turned box is [6827, 3600, 8492, 14504] against a page 14400 tall — 1.04 pt past it. Ethos's own

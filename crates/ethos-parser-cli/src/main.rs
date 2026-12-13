@@ -640,8 +640,9 @@ struct MarkdownArgs {
 
     /// Keep text the document drew with no part of it on its page. By default it is left out, as
     /// no reader of the page sees it, counted under `off-page-text-not-projected-v1`; the
-    /// representation keeps every such run with its text, its origin and its `off-page-text`
-    /// finding (decision #203).
+    /// representation keeps every such run with its text and its origin, and its `off-page-text`
+    /// finding where its origin is off the page too, which is all that finding tests (decisions
+    /// #203 and #204).
     #[arg(long)]
     keep_off_page: bool,
 

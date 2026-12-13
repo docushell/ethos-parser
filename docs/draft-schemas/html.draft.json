@@ -54,7 +54,8 @@
       "examples": [
         "html-blocks-v17",
         "html-blocks-v18",
-        "html-blocks-v19"
+        "html-blocks-v19",
+        "html-blocks-v21"
       ]
     },
     "html": {
@@ -377,7 +378,7 @@
         "structural_erasures": []
       },
       "html": "<p>Hello Ethos</p>\n",
-      "html_rule": "html-blocks-v19",
+      "html_rule": "html-blocks-v21",
       "parser_version": "0.67.0",
       "profile_sha256": "sha256:01c5899aa3e7bc1b0676857a82c7787ba90572866ee8c3b29abaf487d89fbb62",
       "representation_sha256": "sha256:8a2d7c9d1f5401bf33f41f2c560ea5b67e9eeb2b65f9c1978a534099675caa08",
