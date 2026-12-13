@@ -1731,6 +1731,19 @@ run <output>/parsebench-2 --next '{<subset>: {"output_dir": …, "test_cases_dir
 Run without it, nothing registers the layout reader for provider `ethos`, and visual grounding
 scores 0 on every page.
 
+**`--next` is the only scoring path for this set, and the other one fails quietly.** Score a
+finished ParseBench-2 output directory through the per-group pipeline instead and it discovers the
+groups from the result dirs, then expands `text` into ParseBench's own `text_content` and
+`text_formatting` evaluation categories. ParseBench-2 names that subset `text`, so no test case
+carries either category: every result it found is reported `skipped` — 503 of the subset's 508
+documents, the other 5 being refusals that produced none — and both categories write a report
+saying `"total_examples": 0` with no metrics in it. Nothing errors, the dashboard lists both, and
+the run looks complete. The text dimension is that subset alone and three quarters of formatting
+is too, so the two dimensions that read running prose are the two that go missing. A per-subset
+score also needs a test-case root holding only that subset: given the whole dataset root, the
+scorer marks every document of every other subset "no inference result", scores it 0.0, and
+silently drowns the subset's own 508 pages in roughly 3,800 zeros.
+
 **Measured** on `0f6c8a3`, placed against `leaderboard-v2.csv` at `d7efdbc`, 56 rows, every one a
 hosted parsing service or an AI model:
 
