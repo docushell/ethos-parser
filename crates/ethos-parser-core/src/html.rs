@@ -203,7 +203,8 @@ pub const HTML_RULE_BLOCKS_V18: &str = "html-blocks-v18";
 /// projections call one `crate::markdown::list_role`, so a change to it is a change to both.
 pub const HTML_RULE_BLOCKS_V19: &str = "html-blocks-v19";
 
-/// [`HTML_RULE_BLOCKS_V19`] **with text drawn outside every page box left out**, as
+/// [`HTML_RULE_BLOCKS_V19`] **with text drawn with no part of it on its page left out, and a box
+/// the page's edge merely cuts kept**, as
 /// [`crate::markdown::MARKDOWN_RULE_BLOCKS_V21`] leaves it out and for its reasons. The two
 /// projections answer the same question about the same page and must not disagree.
 pub const HTML_RULE_BLOCKS_V21: &str = "html-blocks-v21";
@@ -2928,9 +2929,6 @@ mod tests {
         assert_eq!(html.coverage.dropped, md.coverage.dropped);
     }
 
-    /// **Flagged text goes on request, as in Markdown, under the same count** (decision #139):
-    /// out of the paragraph, which goes on, and out of its table cell; the default is `to_html`
-    /// byte for byte.
     /// **The off-page rule is this projection's too, and by default.** `html-blocks-v21` moves
     /// with `markdown-blocks-v21` for it, so review of decision #204 was right that every test of
     /// it lived in `markdown.rs` while the id moved here on trust.
@@ -2984,6 +2982,9 @@ mod tests {
         assert!(kept.html.contains("ELSEWHERE"));
     }
 
+    /// **Flagged text goes on request, as in Markdown, under the same count** (decision #139):
+    /// out of the paragraph, which goes on, and out of its table cell; the default is `to_html`
+    /// byte for byte.
     #[test]
     fn flagged_text_is_left_out_on_request_and_counted() {
         use crate::markdown::tests::{flagged_at, tagged_at};

@@ -199,7 +199,8 @@ pub enum GeometryAbsence {
     /// unreadable text must keep this and leave out only [`Self::MeasuredOffPage`].
     ///
     /// Splitting the two is the whole point of the variant. Asked only whether the page contained
-    /// the box, `markdown-blocks-v20` dropped a run starting off the left edge and running back
+    /// the box, the first form of the Markdown and HTML block rule (decision #203, superseded
+    /// before any release carried it) dropped a run starting off the left edge and running back
     /// onto the page, text and all. The reader already distinguishes the cases elsewhere: a
     /// recognized word whose centre is on the page and whose box runs past the edge keeps its
     /// text, and the conformance fixture for it sits in `recognize.rs`.

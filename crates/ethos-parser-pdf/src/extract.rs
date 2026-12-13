@@ -5836,7 +5836,19 @@ mod tests {
             quantize(200.0, QUANTUM_PER_POINT).unwrap(),
         );
         let page = ethos_parser_core::QRect::new(0, 0, w, h).expect("a page rectangle");
-        let edge = [-5000i64, -1, 0, 1, 5000, w - 1, w, w + 1, h, h + 1, h + 5000];
+        let edge = [
+            -5000i64,
+            -1,
+            0,
+            1,
+            5000,
+            w - 1,
+            w,
+            w + 1,
+            h,
+            h + 1,
+            h + 5000,
+        ];
         let mut checked = 0;
         for &x0 in &edge {
             for &x1 in &edge {

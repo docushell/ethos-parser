@@ -162,6 +162,7 @@
                   "hyphenation-rejoin-dropped-v1",
                   "overprinted-run-dropped-v1",
                   "flagged-text-not-projected-v1",
+                  "off-page-text-not-projected-v1",
                   "page-furniture-not-projected-v1",
                   "repeated-table-header-not-projected-v1",
                   "null-characters-not-projected-v1",

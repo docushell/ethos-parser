@@ -40,15 +40,18 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
-  text and its origin — `extract` is unchanged and D4-S5 still measures them — so this is a
-  projection rule, not a reading one. `ProjectionOptions::keep_off_page`, and
+  text and its origin — D4-S5 measures them as before and no run is removed from `extract` — so
+  this is a projection rule, not a reading one. `extract`'s BYTES do move, on two fixtures of the
+  85 pinned: #204's new absence renames what `rotation-90` and `engine/heading-label-line` report,
+  and `profile_sha256` becomes `sha256:e5f84e2c…` with the rule ids. `ProjectionOptions::keep_off_page`, and
   `markdown`/`html --keep-off-page`, read the file as drawn.
 - **A box that merely crosses the page's edge keeps its text** (#204). `MeasuredOffPage` now means
   no part of the box is on the page, and the new `GeometryAbsence::MeasuredAcrossPageEdge` names a
   box the edge cuts, part of which a reader sees. Both stay absences, because the grounding schema
   admits neither; what the new variant carries is that a reader sees some of it.
 - **New exports**: `MARKDOWN_RULE_BLOCKS_V21` and `HTML_RULE_BLOCKS_V21`. There is no `V20` — that
-  id existed only inside the branch that became #204, so no artifact can ever carry it.
+  id existed only inside the branch that became #204, so no published release carries it — only
+  that branch's own measurement builds ever wrote it.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

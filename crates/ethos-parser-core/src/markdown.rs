@@ -155,6 +155,7 @@ pub const MARKDOWN_SCHEMA_VERSION: &str = "1.2.0";
 /// | decision #186 | `markdown-blocks-v17` | a raised or lowered mark holds its line on a page that declares no structure too, where a run is **bold**: `script_continues` asked `body_line_continues`, whose unit filter excludes bold so that a bold line keeps its own block, and a mark off a bold line's baseline is no second line; and its own `glyph` read 0 where `pitch_reference` has no entry, collapsing the two-glyph bound, so an unmeasured run's glyph is measured from its own advance |
 /// | decision #200 | `markdown-blocks-v18` | a raised or lowered mark holds its line inside an **inferred heading** too: `mark_pair_shares_a_unit` excluded a heading run, so a footnote caller inside a heading left it written as two headings, `# Results` over `# and Discussion`, where the ground truth joins the caller to the heading's own text |
 /// | decision #202 | `markdown-blocks-v19` | a tagged list item is read through a `/Link` too: decision #184's wrapper set stopped at it, so a hyperlinked item was shredded — a reference whose author names each sit in a `/Link` came out as eight blocks, and a link list ejected each item's URL into a paragraph and made its description a second bullet. A census over 4,970 public documents chose the role: `/Link` stops the walk on 969 runs in 9 documents and `/Div`, which `OPEN-WORK.md` named the obvious absentee, on none |
+/// | decisions #203, #204 | `markdown-blocks-v21` | text the document draws with no part of it on its page is left out and counted under `off-page-text-not-projected-v1`, while a box the page's edge merely cuts keeps its text, since a reader sees part of it. `ProjectionOptions::keep_off_page` reads the file as drawn. There is no `v20`: the rule's first form was written and superseded inside the one branch, so no published release carries that id |
 ///
 /// **The `slice` column above disagrees with the `value` column on two rows and did so before
 /// this slice** — `v1.1-S3` is listed against `-v4` and `v2.2-S0` against `-v3`. Left as found
@@ -352,16 +353,25 @@ pub const MARKDOWN_RULE_BLOCKS_V18: &str = "markdown-blocks-v18";
 /// are the items, and `/Sect` is a section, which states structure of its own.
 pub const MARKDOWN_RULE_BLOCKS_V19: &str = "markdown-blocks-v19";
 
-/// [`MARKDOWN_RULE_BLOCKS_V19`] **with text the document drew outside every page box left out**,
-/// counted as [`OFF_PAGE_TEXT_NOT_PROJECTED`] and kept on request with
+/// [`MARKDOWN_RULE_BLOCKS_V19`] **with text the document drew with NO PART of it on its page left
+/// out**, counted as [`OFF_PAGE_TEXT_NOT_PROJECTED`] and kept on request with
 /// [`ProjectionOptions::keep_off_page`].
 ///
-/// The record is untouched: D4-S5 reads such a run faithfully, keeps its text and its origin and
-/// declares its geometry absent, and `extract` is byte-identical under this rule. What moves is
-/// the answer to a different question — a projection says what the PAGE says, and a box that is
-/// not on the page is not on it.
+/// **A box the page's edge merely cuts keeps its text** (decision #204): part of it is on the
+/// page, so a reader sees that part, and the geometry says which case it is —
+/// [`crate::GeometryAbsence::MeasuredOffPage`] for a box with no part on the page,
+/// [`crate::GeometryAbsence::MeasuredAcrossPageEdge`] for one the edge cuts. The predicate keys on
+/// that absence ALONE: the `off-page-text` finding tests a run's ORIGIN, and a run whose origin
+/// sits on the page can still draw every glyph it has off the page.
 ///
-/// **Measured** on `opendataloader-bench`: 5 of 200 documents draw text off the page at all, and
+/// No run leaves the record: D4-S5 reads such a run faithfully and keeps its text and its origin,
+/// so this rule answers a different question — a projection says what the PAGE says. `extract`'s
+/// bytes are NOT identical, though, and an earlier draft of this comment said they were: #204's
+/// new absence renames what two of the 85 pinned fixtures report, and `profile_sha256` moves with
+/// the rule ids.
+///
+/// **Measured** on `opendataloader-bench`, for #203's form, which #204 then narrowed without
+/// moving a single one of the 200 documents: 5 of them draw text off the page at all, and
 /// on every one of them the projection's reading order improves — `01030000000027` 91% of its
 /// characters off-page, `...028` 52%, `...031` 55%, `...029` 48%, `...030` 42%. Those five are
 /// pages extracted from a wider original, which `Tm` places at a negative x against a media box
@@ -14755,13 +14765,17 @@ pub(crate) mod tests {
     /// half of decision #204 the geometry alone can answer.
     ///
     /// A run beginning with a wide space puts its pen on the page and every glyph it draws off it.
-    /// The `OffPage` finding tests the origin, so it stays silent; `markdown-blocks-v20` asked for
-    /// that finding as a second conjunct and so kept the run, projecting text no reader can see.
+    /// The `OffPage` finding tests the origin, so it stays silent; this rule's first form (decision
+    /// #203, superseded before it shipped) asked for that finding as a second conjunct and so kept
+    /// the run, projecting text no reader can see.
     /// Without this test the conjunct could be put back and the whole suite would still pass,
     /// because every other off-page fixture here carries the finding.
     #[test]
     fn a_run_the_page_cannot_show_is_left_out_though_its_origin_is_on_the_page() {
-        let base = paged_repr(&[("Drawn past the edge", 1, None), ("Next", 1, None)], false);
+        let base = paged_repr(
+            &[("Drawn past the edge", 1, None), ("Next", 1, None)],
+            false,
+        );
         let mut payload = base.payload().clone();
         // The origin is on the page, so the reader raises nothing: findings stay empty.
         if let NodeAttributes::TextRun(a) = &mut payload.nodes[0].attributes {
@@ -14775,8 +14789,7 @@ pub(crate) mod tests {
         payload.assurance.limitations.sort();
         payload.assurance.limitations.dedup();
         let mut geometry = base.geometry().to_vec();
-        geometry[0].presence =
-            GeometryPresence::Absent(crate::GeometryAbsence::MeasuredOffPage);
+        geometry[0].presence = GeometryPresence::Absent(crate::GeometryAbsence::MeasuredOffPage);
         let repr = DocumentRepresentation::seal(payload, geometry).expect("seals");
 
         let a = artifact_of(repr);
@@ -14790,11 +14803,16 @@ pub(crate) mod tests {
     /// somebody can read.
     ///
     /// Until the split, D4-S5 gave this run the same `MeasuredOffPage` as a run with no part of
-    /// it on the page, and `markdown-blocks-v20` dropped both. Two conformance fixtures in this
-    /// repository were already this case and said so in their own comments: the rotated page,
+    /// it on the page, so the absence alone could not tell them apart. Two conformance fixtures in
+    /// this repository were already this case and said so in their own comments: the rotated page,
     /// whose turned box runs from 36 to 145.044 against a display height of 144, and the
-    /// recognized word "world", whose centre is on the image. One point of overshoot cost the
-    /// whole run.
+    /// recognized word "world", whose centre is on the image. **Be exact about what that cost
+    /// them: their box, and not their text.** Both have their origin on the page, so neither
+    /// carries the `off-page-text` finding, and the rule's first form — which required it as a
+    /// second conjunct — spared both. What that form did drop is the case the conjunct could not
+    /// see: origin off the page, box crossing back onto it. An earlier draft of this comment, of
+    /// decision #203's row and of `off_page_runs`'s rustdoc all claimed those fixtures lost their
+    /// text; they did not, and this is the third copy of that claim to be corrected.
     #[test]
     fn a_run_whose_box_crosses_the_page_edge_is_kept() {
         let repr = across_edge_at(
@@ -14869,8 +14887,7 @@ pub(crate) mod tests {
         if let NodeAttributes::TextRun(a) = &mut payload.nodes[0].attributes {
             a.findings.push(crate::TextFinding::TinyText);
         }
-        let repr =
-            DocumentRepresentation::seal(payload, sealed.geometry().to_vec()).unwrap();
+        let repr = DocumentRepresentation::seal(payload, sealed.geometry().to_vec()).unwrap();
         let a = artifact_of(repr);
         assert_eq!(a.markdown, "Next\n");
         assert!(a.coverage.balances());

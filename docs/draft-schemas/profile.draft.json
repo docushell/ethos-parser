@@ -313,6 +313,7 @@
       "examples": [
         "markdown-blocks-v17",
         "markdown-blocks-v18",
+        "markdown-blocks-v19",
         "markdown-blocks-v21"
       ]
     },
@@ -323,6 +324,7 @@
       "examples": [
         "html-blocks-v17",
         "html-blocks-v18",
+        "html-blocks-v19",
         "html-blocks-v21"
       ]
     },

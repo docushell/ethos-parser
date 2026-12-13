@@ -168,7 +168,10 @@ fn markdown_on_simple_text_is_the_artifact_the_scope_document_describes() {
 
     assert_eq!(a["artifact_type"], "ethos.markdown.v1");
     assert_eq!(a["schema_version"], "1.2.0");
-    assert_eq!(a["markdown_rule"], ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21);
+    assert_eq!(
+        a["markdown_rule"],
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21
+    );
     assert_eq!(a["markdown"], "Hello Ethos\n");
 
     // Every artifact carries the four identity fields plus both bindings.
@@ -1703,7 +1706,10 @@ fn the_profile_names_the_block_rule_and_has_retired_the_linear_one() {
          grid the Markdown now has. Deleted, not reworded, the way v1-S2 and v1-S8 retired theirs."
     );
 
-    assert_eq!(markdown_of(&repr)["markdown_rule"], ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21);
+    assert_eq!(
+        markdown_of(&repr)["markdown_rule"],
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21
+    );
 }
 
 // -------------------------------------------------------------------------------------------
@@ -2332,7 +2338,10 @@ fn an_odts_own_outline_level_projects_as_a_heading() {
         "one `#` and no other: five `<text:p>` follow it, and a `<text:p>` is not a \
          heading:\n{md}"
     );
-    assert_eq!(a["markdown_rule"], ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21);
+    assert_eq!(
+        a["markdown_rule"],
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21
+    );
     // **The negative, and it is the one that earns its place.** A heading that projected at its
     // own depth flattened nothing — this is the only guard that a predicate which forgot to
     // short-circuit on a level it CAN write would fail.
@@ -2429,7 +2438,10 @@ fn an_inferred_heading_projects_as_a_level_one_heading() {
         1,
         "one heading, and no body line became one"
     );
-    assert_eq!(md["markdown_rule"], ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21);
+    assert_eq!(
+        md["markdown_rule"],
+        ethos_parser_core::MARKDOWN_RULE_BLOCKS_V21
+    );
 
     let first = &md["anchor_map"]["segments"][0];
     assert_eq!(
