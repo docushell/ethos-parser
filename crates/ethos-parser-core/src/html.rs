@@ -581,7 +581,10 @@ pub fn to_html_with(
     let pitch = crate::markdown::pitch_reference(&payload.nodes);
     let stretches = crate::markdown::read_stretches(&payload.nodes, &pitch);
     let wrapped = crate::markdown::wrapped_labels(repr);
-    let overprinted = crate::markdown::overprinted_runs(&payload.nodes, &owner, &flagged, &pitch);
+    // As in Markdown: a run left out is no painting, so it is no copy's original either.
+    let no_painting: std::collections::BTreeSet<&str> = flagged.union(&off_page).copied().collect();
+    let overprinted =
+        crate::markdown::overprinted_runs(&payload.nodes, &owner, &no_painting, &pitch);
     let mut furniture = if options.drop_furniture {
         let mut furniture = crate::markdown::repeated_furniture(repr, &owner);
         furniture.extend(office);

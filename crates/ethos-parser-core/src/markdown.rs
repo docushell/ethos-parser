@@ -5337,7 +5337,11 @@ pub(crate) fn markdown_of(
     let pitch = pitch_reference(&payload.nodes);
     let stretches = read_stretches(&payload.nodes, &pitch);
     let wrapped = wrapped_labels(repr);
-    let overprinted = overprinted_runs(&payload.nodes, &owner, &flagged, &pitch);
+    // Off-page runs join `flagged` here for the reason `overprinted_runs` already gives about
+    // flagged text: a run this projection leaves out is no painting, so it cannot be a copy's
+    // ORIGINAL either -- otherwise the copy a reader *can* see goes with it, and both are gone.
+    let no_painting: std::collections::BTreeSet<&str> = flagged.union(&off_page).copied().collect();
+    let overprinted = overprinted_runs(&payload.nodes, &owner, &no_painting, &pitch);
     let mut furniture = if options.drop_furniture {
         let mut furniture = repeated_furniture(repr, &owner);
         furniture.extend(office);
@@ -14827,6 +14831,43 @@ pub(crate) mod tests {
 
     /// **An off-page run leaves its table cell**, which keeps its other runs.
     ///
+    /// **An off-page run is no copy's original, so the copy a reader CAN see stays** (decision
+    /// #203, CodeRabbit on PR #89).
+    ///
+    /// [`overprinted_runs`] already reasoned this out for decision #139's flagged set — "a run in
+    /// `left_out` is no painting ... or the copy a reader sees would go with it" — and the
+    /// off-page set was never added to it. So a page that paints a visible run over an off-page
+    /// one lost BOTH: the original as off-page, the copy as a copy, and nothing a reader could see
+    /// survived. The fifth site of that shape on this branch, and the only one no corpus or review
+    /// of mine found.
+    #[test]
+    fn an_off_page_run_is_no_overprint_original() {
+        // The first "The " is drawn off the page; the second is the one a reader sees.
+        let repr = off_page_at(
+            &overprint_of(&[
+                ("The ", 7200, 7200, Some(1600)),
+                ("The ", 7200, 7200, Some(1600)),
+                ("end", 8800, 7200, Some(1200)),
+                ("Next", 7200, 9600, Some(1600)),
+            ]),
+            &[0],
+        );
+        let a = artifact_of(repr);
+        assert_eq!(
+            a.markdown, "The end\n\nNext\n",
+            "the visible painting stays: it is a copy of nothing this projection writes"
+        );
+        assert!(a.coverage.balances());
+        assert!(
+            !a.coverage
+                .dropped
+                .iter()
+                .any(|b| b.code == OVERPRINTED_RUN_DROPPED),
+            "nothing was a copy, so the overprint bucket is absent: {:?}",
+            a.coverage.dropped
+        );
+    }
+
     /// Review of this rule found the cell still holding the run while the projection counted it
     /// dropped, so coverage charged the document twice for the one character and validation
     /// refused the artifact. None of the 200 benchmark documents has an accepted table holding
