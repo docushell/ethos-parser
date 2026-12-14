@@ -54,7 +54,8 @@
       "examples": [
         "markdown-blocks-v17",
         "markdown-blocks-v18",
-        "markdown-blocks-v19"
+        "markdown-blocks-v19",
+        "markdown-blocks-v21"
       ]
     },
     "markdown": {
@@ -161,6 +162,7 @@
                   "hyphenation-rejoin-dropped-v1",
                   "overprinted-run-dropped-v1",
                   "flagged-text-not-projected-v1",
+                  "off-page-text-not-projected-v1",
                   "page-furniture-not-projected-v1",
                   "repeated-table-header-not-projected-v1",
                   "null-characters-not-projected-v1",
@@ -373,10 +375,10 @@
         "structural_erasures": []
       },
       "markdown": "Hello Ethos\n",
-      "markdown_rule": "markdown-blocks-v19",
-      "parser_version": "0.67.0",
-      "profile_sha256": "sha256:01c5899aa3e7bc1b0676857a82c7787ba90572866ee8c3b29abaf487d89fbb62",
-      "representation_sha256": "sha256:8a2d7c9d1f5401bf33f41f2c560ea5b67e9eeb2b65f9c1978a534099675caa08",
+      "markdown_rule": "markdown-blocks-v21",
+      "parser_version": "0.68.0-dev.1",
+      "profile_sha256": "sha256:e5f84e2cf58f7b27e628d9838adc56e4fc7d9b3ff972d76e214d9416af34237d",
+      "representation_sha256": "sha256:80ee487b09424cb38744358420b8eac8f2d06a10881994f6962449f270b96b6d",
       "schema_version": "1.2.0",
       "source_losses": [],
       "source_sha256": "sha256:f2f6ab91c696a4dffd96512456184451634fda22e19face9f636f3b69c6286f3"

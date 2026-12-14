@@ -498,8 +498,11 @@ pub fn into_representation(
             n.kind == NodeKind::TextRun
                 && matches!(
                     g.presence,
+                    // Both, because the assurance block reports how much of the document the
+                    // engine reached and the box is gone in either (decision #204).
                     ethos_parser_core::GeometryPresence::Absent(
                         ethos_parser_core::GeometryAbsence::MeasuredOffPage
+                            | ethos_parser_core::GeometryAbsence::MeasuredAcrossPageEdge
                     )
                 )
         })
@@ -515,8 +518,11 @@ pub fn into_representation(
             n.kind == NodeKind::TextRun
                 && matches!(
                     g.presence,
+                    // Both, because the assurance block reports how much of the document the
+                    // engine reached and the box is gone in either (decision #204).
                     ethos_parser_core::GeometryPresence::Absent(
                         ethos_parser_core::GeometryAbsence::MeasuredOffPage
+                            | ethos_parser_core::GeometryAbsence::MeasuredAcrossPageEdge
                     )
                 )
                 && matches!(&n.attributes, ethos_parser_core::NodeAttributes::TextRun(a)
@@ -762,22 +768,24 @@ fn off_page_clause(off_page: u32, unflagged: u32) -> String {
     }
     let provenance = if unflagged == 0 {
         "Each of these runs is in the artifact with its text, its origin and an `off-page-text` \
-         finding; what is absent is the box, and `GeometryAbsence::MeasuredOffPage` is the reason."
+         finding; what is absent is the box: `GeometryAbsence::MeasuredOffPage` where no part of \
+         it is on the page, and `MeasuredAcrossPageEdge` where the box crosses the edge."
             .to_string()
     } else {
         format!(
             "Each of these runs is in the artifact with its text and its origin, and {} of them \
              with an `off-page-text` finding; the other {unflagged} have their origin inside the \
              visible page, which is what that finding tests — the run starts on the page and its \
-             box runs past the edge. What is absent is the box, and \
-             `GeometryAbsence::MeasuredOffPage` is the reason.",
+             box runs past the edge. What is absent is the box: \
+             `GeometryAbsence::MeasuredOffPage` where no part of it is on the page, and \
+             `MeasuredAcrossPageEdge` where the box crosses the edge.",
             off_page - unflagged
         )
     };
     format!(
         "\n\n\
-         A further {off_page} node(s) WERE measured and are not on the page: the font supplied \
-         metrics, the run draws ink, and the document places the box outside its own page box, so \
+         A further {off_page} node(s) WERE measured and the page does not hold their box: the font supplied \
+         metrics, the run draws ink, and the document places the box outside its own page box or across its edge, so \
          no page-relative rectangle exists to report. This is a property of the document rather \
          than a shortfall of this reader — a page extracted from a wider original is the case in \
          practice — and it is neither clamped to fit nor dropped. {provenance}"
@@ -967,7 +975,7 @@ mod tests {
         );
         assert!(
             some.detail
-                .contains("2 node(s) WERE measured and are not on the page"),
+                .contains("2 node(s) WERE measured and the page does not hold their box"),
             "the third reason states its own count: {}",
             some.detail
         );
@@ -1048,21 +1056,24 @@ mod tests {
     /// **The off-page sentence names the finding only where the artifact carries it.**
     ///
     /// `off-page-text` tests a run's origin, so a turned run that starts on the page and runs past
-    /// its edge is `MeasuredOffPage` without it. Where every off-page run has the finding the
-    /// sentence is the one 0.57.0 wrote, pinned as a literal so no golden moves for a case this did
-    /// not change.
+    /// its edge is `MeasuredAcrossPageEdge` without it (decision #204). The sentence is pinned as a
+    /// literal so that no wording of it moves unnoticed. It moved once, under #204, when the clause
+    /// gained `or across its edge` to name the second reason — and this pin was NOT moved with it,
+    /// so the test sat red on the branch while partial `cargo test` runs stopped before this crate.
+    /// A pin is only a pin if the run that would catch it reaches it: `--no-fail-fast`.
     #[test]
     fn the_off_page_sentence_names_the_finding_only_where_it_exists() {
         assert_eq!(
             off_page_clause(3, 0),
-            "\n\nA further 3 node(s) WERE measured and are not on the page: the font supplied \
+            "\n\nA further 3 node(s) WERE measured and the page does not hold their box: the font supplied \
              metrics, the run draws ink, and the document places the box outside its own page \
-             box, so no page-relative rectangle exists to report. This is a property of the \
+             box or across its edge, so no page-relative rectangle exists to report. This is a property of the \
              document rather than a shortfall of this reader — a page extracted from a wider \
              original is the case in practice — and it is neither clamped to fit nor dropped. \
              Each of these runs is in the artifact with its text, its origin and an \
-             `off-page-text` finding; what is absent is the box, and \
-             `GeometryAbsence::MeasuredOffPage` is the reason."
+             `off-page-text` finding; what is absent is the box: \
+             `GeometryAbsence::MeasuredOffPage` where no part of it is on the page, and \
+             `MeasuredAcrossPageEdge` where the box crosses the edge."
         );
 
         let mixed = off_page_clause(3, 1);

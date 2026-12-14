@@ -203,6 +203,12 @@ pub const HTML_RULE_BLOCKS_V18: &str = "html-blocks-v18";
 /// projections call one `crate::markdown::list_role`, so a change to it is a change to both.
 pub const HTML_RULE_BLOCKS_V19: &str = "html-blocks-v19";
 
+/// [`HTML_RULE_BLOCKS_V19`] **with text drawn with no part of it on its page left out, and a box
+/// the page's edge merely cuts kept**, as
+/// [`crate::markdown::MARKDOWN_RULE_BLOCKS_V21`] leaves it out and for its reasons. The two
+/// projections answer the same question about the same page and must not disagree.
+pub const HTML_RULE_BLOCKS_V21: &str = "html-blocks-v21";
+
 // -------------------------------------------------------------------------------------------
 // The artifact
 // -------------------------------------------------------------------------------------------
@@ -509,7 +515,17 @@ pub fn to_html_with(
     } else {
         Default::default()
     };
+    // As in `crate::markdown`: default-on, and only this arm of #139's option.
+    let off_page = if options.keep_off_page {
+        Default::default()
+    } else {
+        crate::markdown::off_page_runs(repr)
+    };
     crate::markdown::leave_cells(&mut plans, &flagged);
+    // And off-page runs, for the same reason: a cell still holding one would emit it
+    // while the skip below counts it dropped, and coverage would charge the document
+    // twice for one character -- which validation refuses.
+    crate::markdown::leave_cells(&mut plans, &off_page);
     // Every merge costs GFM a slot; here a merge costs nothing unless the grid could not hold it,
     // so the blanket count is replaced by what was actually clamped away.
     erasures.remove(GFM_SPAN_SLOTS_UNREPRESENTABLE);
@@ -565,7 +581,10 @@ pub fn to_html_with(
     let pitch = crate::markdown::pitch_reference(&payload.nodes);
     let stretches = crate::markdown::read_stretches(&payload.nodes, &pitch);
     let wrapped = crate::markdown::wrapped_labels(repr);
-    let overprinted = crate::markdown::overprinted_runs(&payload.nodes, &owner, &flagged, &pitch);
+    // As in Markdown: a run left out is no painting, so it is no copy's original either.
+    let no_painting: std::collections::BTreeSet<&str> = flagged.union(&off_page).copied().collect();
+    let overprinted =
+        crate::markdown::overprinted_runs(&payload.nodes, &owner, &no_painting, &pitch);
     let mut furniture = if options.drop_furniture {
         let mut furniture = crate::markdown::repeated_furniture(repr, &owner);
         furniture.extend(office);
@@ -595,6 +614,7 @@ pub fn to_html_with(
     let mut open_line: Option<crate::markdown::LineKey> = None;
     let mut line_ink: Option<(&crate::Node, i64, FontMeasure)> = None;
 
+    let mut last_kept: Option<&crate::Node> = None;
     for (i, node) in payload.nodes.iter().enumerate() {
         in_representation += node.text.chars().count();
         if let Some(cursor) = &mut cursor {
@@ -603,6 +623,8 @@ pub fn to_html_with(
 
         if joined_tail {
             joined_tail = false;
+            // It WAS emitted, joined onto the run above, so it is still what follows abuts to.
+            last_kept = Some(node);
             continue;
         }
 
@@ -651,6 +673,17 @@ pub fn to_html_with(
             continue;
         }
 
+        // Text with no part of it on its page, as in `crate::markdown`: the record keeps it
+        // (D4-S5), this projection answers what the page says.
+        if off_page.contains(node.id.as_str()) {
+            let b = buckets
+                .entry(crate::markdown::OFF_PAGE_TEXT_NOT_PROJECTED)
+                .or_insert((0, 0));
+            b.0 += node.text.chars().count();
+            b.1 += 1;
+            continue;
+        }
+
         // Decision #110, as in `crate::markdown`.
         if overprinted.contains(node.id.as_str()) {
             let b = buckets
@@ -660,6 +693,12 @@ pub fn to_html_with(
             b.1 += 1;
             continue;
         }
+
+        // As in `crate::markdown`: the run survived every drop above, so it is the one the next
+        // run abuts against. Asking `payload.nodes[i - 1]` let a run this projection left out
+        // decide the separator for the run after it (CodeRabbit on PR #89).
+        let prev_kept = last_kept;
+        last_kept = Some(node);
 
         if let Some(&t) = owner.get(node.id.as_str()) {
             if !emitted_tables[t] {
@@ -739,9 +778,17 @@ pub fn to_html_with(
                     *erasures.entry(code).or_insert(0) += 1;
                 }
                 // `-v12`: no space between two fragments of one word, as in a table cell.
-                let abuts = i
-                    .checked_sub(1)
-                    .and_then(|at| payload.nodes.get(at))
+                // Same page first, as in `crate::markdown` and for its reason: the origins
+                // `cell_runs_abut` compares are stated in the locator's page frame, so that is
+                // the page asked. The hazard predates the predecessor change rather than
+                // following from it. Pinned by `two_runs_on_different_pages_do_not_abut_in_html`
+                // — without it this guard could be deleted and the suite stay green while the
+                // two projections disagreed, which `-v12` exists to prevent.
+                let abuts = prev_kept
+                    .filter(|prev| {
+                        prev.native_locator.run_locator().map(|l| l.page)
+                            == node.native_locator.run_locator().map(|l| l.page)
+                    })
                     .is_some_and(|prev| {
                         crate::markdown::cell_runs_abut(prev, node, &pitch, &stretches)
                     });
@@ -771,6 +818,9 @@ pub fn to_html_with(
             !overprinted.contains(id)
                 && !furniture.contains(id)
                 && !flagged.contains(id)
+                // And off-page: a tail this rule leaves out must not be closed up into the word
+                // above, or it is emitted AND counted dropped, and coverage refuses the artifact.
+                && !off_page.contains(id)
                 && !items.contains_key(id)
         });
         let ht = hyphen_tail(node, &text, next, &owner);
@@ -1143,7 +1193,13 @@ pub fn to_html_with(
 
     // See the module header: this artifact declares the erasures it actually commits, and no
     // others.
-    let left_out: std::collections::BTreeSet<&str> = furniture.union(&flagged).copied().collect();
+    // Off-page runs too: the projection has already counted every character of theirs as
+    // dropped, and a NUL inside one would be counted a second time here.
+    let left_out: std::collections::BTreeSet<&str> = furniture
+        .union(&flagged)
+        .chain(off_page.iter())
+        .copied()
+        .collect();
     let coverage = census(
         payload,
         &left_out,
@@ -2891,6 +2947,84 @@ mod tests {
             md.coverage.source_chars_emitted
         );
         assert_eq!(html.coverage.dropped, md.coverage.dropped);
+    }
+
+    /// **Two runs on different pages never abut here either** (CodeRabbit on PR #89).
+    ///
+    /// `-v12` requires the two projections to move together, and the HTML half of the same-page
+    /// guard had no test: deleting it left the whole suite green while HTML emitted
+    /// `<li>Firstword</li>` and Markdown emitted `- First word`. Same fixture as
+    /// `two_runs_on_different_pages_do_not_abut`, so the two cannot drift apart.
+    #[test]
+    fn two_runs_on_different_pages_do_not_abut_in_html() {
+        let profile = Profile::default();
+        let repr = crate::markdown::tests::cross_page_list_repr();
+        let html = to_html_with(
+            &repr,
+            &profile.parser_version,
+            &profile.profile_sha256().unwrap(),
+            &profile.html_rule,
+            ProjectionOptions::default(),
+        )
+        .expect("projects");
+        assert_eq!(
+            html.html, "<ul>\n<li>First word</li>\n</ul>\n",
+            "runs on different pages must not join as one word, and the item must survive"
+        );
+        assert!(html.coverage.balances());
+    }
+
+    /// **The off-page rule is this projection's too, and by default.** `html-blocks-v21` moves
+    /// with `markdown-blocks-v21` for it, so review of decision #204 was right that every test of
+    /// it lived in `markdown.rs` while the id moved here on trust.
+    ///
+    /// It also pins the two projections to the same answer: what one leaves out, the other does.
+    #[test]
+    fn off_page_text_is_left_out_of_the_html_projection_too() {
+        use crate::markdown::tests::{off_page_at, tagged_at};
+        let profile = Profile::default();
+        let sha = profile.profile_sha256().unwrap();
+        let repr = off_page_at(
+            &repr_of_placed(&[
+                ("Pay ", tagged_at(1), 7200, 7200, Some(1600), None),
+                ("ELSEWHERE ", tagged_at(1), 8800, 7200, Some(2800), None),
+                ("now", tagged_at(1), 11600, 7200, Some(1200), None),
+            ]),
+            &[1],
+        );
+        let html = to_html_with(
+            &repr,
+            &profile.parser_version,
+            &sha,
+            &profile.html_rule,
+            ProjectionOptions::default(),
+        )
+        .expect("projects");
+        assert_eq!(html.html, "<p>Pay now</p>\n");
+        assert!(html.coverage.balances());
+
+        let md = crate::to_markdown_with(
+            &repr,
+            &profile.parser_version,
+            &sha,
+            &profile.markdown_rule,
+            ProjectionOptions::default(),
+        )
+        .expect("projects");
+        assert_eq!(html.coverage.dropped, md.coverage.dropped);
+
+        let kept = to_html_with(
+            &repr,
+            &profile.parser_version,
+            &sha,
+            &profile.html_rule,
+            ProjectionOptions {
+                keep_off_page: true,
+                ..ProjectionOptions::default()
+            },
+        )
+        .expect("projects");
+        assert!(kept.html.contains("ELSEWHERE"));
     }
 
     /// **Flagged text goes on request, as in Markdown, under the same count** (decision #139):

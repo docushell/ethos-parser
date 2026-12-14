@@ -560,6 +560,11 @@ struct HtmlArgs {
     #[arg(long)]
     keep_repeated_header: bool,
 
+    /// Keep text the document drew with no part of it on its page, as
+    /// `markdown --keep-off-page` does.
+    #[arg(long)]
+    keep_off_page: bool,
+
     /// On a document that declares no author structure (an untagged PDF), write a list item for
     /// each layout unit opening with a list marker, two or more in a row, counted, as
     /// `markdown --infer-lists` does.
@@ -632,6 +637,14 @@ struct MarkdownArgs {
     /// over `--drop-furniture`.
     #[arg(long)]
     keep_repeated_header: bool,
+
+    /// Keep text the document drew with no part of it on its page. By default it is left out, as
+    /// no reader of the page sees it, counted under `off-page-text-not-projected-v1`; the
+    /// representation keeps every such run with its text and its origin, and its `off-page-text`
+    /// finding where its origin is off the page too, which is all that finding tests (decisions
+    /// #203 and #204).
+    #[arg(long)]
+    keep_off_page: bool,
 
     /// On a document that declares no author structure (an untagged PDF), write a list item for
     /// each layout unit opening with a list marker — a bullet, or a number or a letter closed by
@@ -1652,6 +1665,7 @@ fn run_markdown(args: MarkdownArgs) -> ExitCode {
             args.infer_lists,
             args.drop_hidden,
             args.keep_repeated_header,
+            args.keep_off_page,
             args.unstyled,
         ),
     ) {
@@ -1725,6 +1739,7 @@ fn projection_options(
     infer_lists: bool,
     drop_hidden: bool,
     keep_repeated_header: bool,
+    keep_off_page: bool,
     unstyled: bool,
 ) -> ethos_parser_core::ProjectionOptions {
     let mut options = ethos_parser_core::ProjectionOptions::default();
@@ -1732,6 +1747,7 @@ fn projection_options(
     options.infer_lists = infer_lists;
     options.drop_flagged = drop_hidden;
     options.keep_repeated_header = keep_repeated_header;
+    options.keep_off_page = keep_off_page;
     options.unstyled = unstyled;
     options
 }
@@ -1805,6 +1821,7 @@ fn run_html(args: HtmlArgs) -> ExitCode {
             args.infer_lists,
             args.drop_hidden,
             args.keep_repeated_header,
+            args.keep_off_page,
             args.unstyled,
         ),
     ) {

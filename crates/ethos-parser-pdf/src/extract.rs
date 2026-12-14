@@ -1236,9 +1236,14 @@ fn extract_page(
             // edge carries none.
             let geometry = match geometry {
                 ethos_parser_core::GeometryPresence::Measured(r) if !geom.contains(r) => {
-                    ethos_parser_core::GeometryPresence::Absent(
-                        ethos_parser_core::GeometryAbsence::MeasuredOffPage,
-                    )
+                    // Which of the two it is matters to a projection and to nothing else here:
+                    // the box goes either way, because either way it cannot be expressed
+                    // (decision #204).
+                    ethos_parser_core::GeometryPresence::Absent(if geom.overlaps(r) {
+                        ethos_parser_core::GeometryAbsence::MeasuredAcrossPageEdge
+                    } else {
+                        ethos_parser_core::GeometryAbsence::MeasuredOffPage
+                    })
                 }
                 g => g,
             };
@@ -1388,6 +1393,9 @@ fn extract_page(
                 // a word whose box encloses nothing reports none, as a run without an advance.
                 geometry: match w.rect {
                     Some(r) if geom.contains(r) => ethos_parser_core::GeometryPresence::Measured(r),
+                    Some(r) if geom.overlaps(r) => ethos_parser_core::GeometryPresence::Absent(
+                        ethos_parser_core::GeometryAbsence::MeasuredAcrossPageEdge,
+                    ),
                     Some(_) => ethos_parser_core::GeometryPresence::Absent(
                         ethos_parser_core::GeometryAbsence::MeasuredOffPage,
                     ),
@@ -5455,6 +5463,27 @@ impl PageGeometry {
         r.x0() >= 0 && r.y0() >= 0 && r.x1() <= w && r.y1() <= h
     }
 
+    /// Whether any part of `r` is on the page: [`Self::contains`]'s weaker sibling, and the one
+    /// question that separates text a reader can see from text nobody can (decision #204).
+    ///
+    /// Strict, as [`ethos_parser_core::QRect::overlaps`] is: edges that only touch do not share
+    /// area (decision #161), so a box resting exactly on an edge is off the page.
+    ///
+    /// **A dimension that will not quantize returns `true`, where its sibling returns `false`.**
+    /// Both answers are the careful one. `contains` is asked whether a box may be emitted, and a
+    /// page it cannot measure is no grounds for emitting; this is asked whether a run may be left
+    /// out of a projection, and a page it cannot measure is no grounds for deleting text. The
+    /// cost of being wrong runs opposite ways, so the default does too.
+    fn overlaps(&self, r: ethos_parser_core::QRect) -> bool {
+        let (Ok(w), Ok(h)) = (
+            quantize(self.display_width, QUANTUM_PER_POINT),
+            quantize(self.display_height, QUANTUM_PER_POINT),
+        ) else {
+            return true;
+        };
+        r.x0() < w && 0 < r.x1() && r.y0() < h && 0 < r.y1()
+    }
+
     /// Map a point in the declared top-left system back into PDF user space (v1-S6).
     ///
     /// The exact inverse of [`Self::to_top_left`], and it exists for one caller: the annotated
@@ -5791,6 +5820,54 @@ mod tests {
         ] {
             assert!(!names_a_figure(heading), "{heading}");
         }
+    }
+
+    /// **`overlaps` is `QRect::overlaps` against the page, spelled a second time** (decision
+    /// #204), so this pins the two together: two spellings of one invariant is the drift
+    /// `docs/06-STEAL-REFUSE.md` warns about, and `contains` carries the same warning.
+    ///
+    /// The second spelling exists because the page is `[0, 0, w, h]` and building a `QRect` for
+    /// it can fail, while this must answer for every page. It must answer the same.
+    #[test]
+    fn overlaps_agrees_with_the_core_rectangle_test() {
+        let g = geom(100.0, 200.0, 0);
+        let (w, h) = (
+            quantize(100.0, QUANTUM_PER_POINT).unwrap(),
+            quantize(200.0, QUANTUM_PER_POINT).unwrap(),
+        );
+        let page = ethos_parser_core::QRect::new(0, 0, w, h).expect("a page rectangle");
+        let edge = [
+            -5000i64,
+            -1,
+            0,
+            1,
+            5000,
+            w - 1,
+            w,
+            w + 1,
+            h,
+            h + 1,
+            h + 5000,
+        ];
+        let mut checked = 0;
+        for &x0 in &edge {
+            for &x1 in &edge {
+                for &y0 in &edge {
+                    for &y1 in &edge {
+                        let Ok(r) = ethos_parser_core::QRect::new(x0, y0, x1, y1) else {
+                            continue;
+                        };
+                        assert_eq!(
+                            g.overlaps(r),
+                            r.overlaps(page),
+                            "disagreed on [{x0}, {y0}, {x1}, {y1}] against [0, 0, {w}, {h}]"
+                        );
+                        checked += 1;
+                    }
+                }
+            }
+        }
+        assert!(checked > 500, "only {checked} rectangles were legal");
     }
 
     fn geom(w: f64, h: f64, rot: i64) -> PageGeometry {

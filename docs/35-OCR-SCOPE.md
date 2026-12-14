@@ -200,7 +200,8 @@ is carried and drawn (§14). A
 recognizer that refuses the CPU fails `--ocr` by name for the whole document, as a
 missing one does. A word whose box's centre falls outside the page's visible box is not written and
 is counted; one whose centre is on the page and whose box runs past its edge is written without its
-box (`measured_off_page`), as a drawn run is; and one whose box encloses nothing — read in the
+box (`measured_across_page_edge` since decision #204, `measured_off_page` before it), as a drawn
+run is; and one whose box encloses nothing — read in the
 padding past a short line's end, a lone `−`, so both its edges fall on the line's last column — keeps
 its text and reports no box (`not_reported_by_reader`), as a drawn run without an advance does,
 where it refused the whole document (decision #125). Two declared limitations ride on every OCR

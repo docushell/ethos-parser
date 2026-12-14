@@ -33,6 +33,54 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 
 ---
 
+## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
+
+**A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
+#203 and #204, on top of the `v0.67.0` line.
+
+- **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
+  `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
+  text and its origin — D4-S5 measures them as before and no run is removed from `extract` — so
+  this is a projection rule, not a reading one. `extract`'s BYTES do move, on two fixtures of the
+  85 pinned: #204's new absence renames what `rotation-90` and `engine/heading-label-line` report,
+  and `profile_sha256` becomes `sha256:e5f84e2c…` with the rule ids. `ProjectionOptions::keep_off_page`, and
+  `markdown`/`html --keep-off-page`, read the file as drawn.
+- **A box that merely crosses the page's edge keeps its text** (#204). `MeasuredOffPage` now means
+  no part of the box is on the page, and the new `GeometryAbsence::MeasuredAcrossPageEdge` names a
+  box the edge cuts, part of which a reader sees. Both stay absences, because the grounding schema
+  admits neither; what the new variant carries is that a reader sees some of it.
+- **New exports**: `MARKDOWN_RULE_BLOCKS_V21` and `HTML_RULE_BLOCKS_V21`. There is no `V20` — that
+  id existed only inside the branch that became #204, so no published release carries it — only
+  that branch's own measurement builds ever wrote it.
+- **BREAKING — shape: representation `0.9.0` → `0.10.0`, and a `0.9.0` record is refused.** #204
+  split an existing `GeometryAbsence` value rather than adding beside it, so the same value means
+  something different either side of the line. A `0.9.0` record gives a box the page's edge merely
+  cuts `MeasuredOffPage`, which this build's projection leaves out: reading one back turned **598
+  source characters into 114** on `fixtures/engine/heading-label-line`, silently and with exit 0.
+  It now exits 2 with the named refusal instead. Every `representation_sha256` moves, and both
+  SDKs declare the new shape. No rule id moves with it, and the Markdown, HTML and elements shapes
+  do not — none gained a field. **Stored `extract` output from 0.67.0 or earlier must be
+  regenerated**; the engine cannot read it, and could not have detected the difference if it
+  tried, because `geometry` sits outside `representation_c14n_sha256`.
+
+### Text no reader of the page can see is left out (decisions #203 and #204)
+
+**A document may draw text where its page cannot show it** — a page cut from a wider original is the
+case in practice — and the projections wrote it as though a reader had seen it. They no longer do.
+
+**The rule keys on geometry alone.** A run whose box the page does not hold at all is left out;
+a run whose box the edge merely cuts is kept, because part of it is on the page. The earlier
+form of this rule also required the run's `off-page-text` finding, which tests the run's *origin* —
+so a run starting off an edge and running back onto the page was dropped with the rest, and a run
+whose origin sat on the page kept text nobody could see.
+
+**Measured on four corpora.** opendataloader-bench: overall 0.839276 → 0.847360, NID 0.898684 →
+0.906580, MHS 0.725806 → 0.735727, TEDS unchanged, 0 of 200 documents down. ParseBench's
+`text_content` and ParseBench-2's text dimension both move the same way, and ParseBench-2's text
+dimension had to be scored with `--next` to move at all — through the per-group pipeline it reported
+`"total_examples": 0` in every arm without erroring. On the owner's private corpus the rule fires on
+2 documents of 124 with no new refusal, crash or timeout in any arm.
+
 ## [0.67.0] — a page says what it lost, more damaged documents are read, and a page reads from its pixels
 
 **A MINOR, because readers, both projections and five shapes changed.** 61 commits since the

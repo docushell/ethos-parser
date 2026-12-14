@@ -663,9 +663,13 @@ fn a_rotated_page_reports_its_rotation_and_transformed_geometry() {
     // [6824, 3742, 8489, 14488], past 14400 too. So the box is measured and un-emittable, exactly
     // as D4-S5 answers ink the document draws off its page. Through 0.57.0 it was a horizontal
     // box that fit, which was the wrong rectangle.
+    //
+    // Decision #204: it runs PAST the edge, it does not clear the page -- 36 to 145.044 against a
+    // display height of 144 is one point of overshoot and the rest on the page -- so the absence
+    // is `MeasuredAcrossPageEdge`, and a projection that leaves out unreadable text keeps it.
     assert_eq!(
         r.geometry,
-        GeometryPresence::Absent(GeometryAbsence::MeasuredOffPage),
+        GeometryPresence::Absent(GeometryAbsence::MeasuredAcrossPageEdge),
         "the turned box runs past the page, and is not laid along x to fit"
     );
     assert!(

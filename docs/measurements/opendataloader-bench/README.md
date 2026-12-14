@@ -182,7 +182,7 @@ Whether the four codes the 0.46.0 table does not list fired then is not in the r
 | --- | ---: | ---: |
 | of 109 500 text nodes | 8 770 (8.0%) | **8 696 (7.9%)** |
 | `no_ink_to_measure` | 5 592, "whitespace runs" | 5 519 — every one whitespace-only, counted this time rather than inferred from the name |
-| `measured_off_page` | 3 047 | 3 047 |
+| `measured_off_page` | 3 047 | 3 047 | <!-- this run predates decision #204, which split the crossing case out as `measured_across_page_edge`; the 3 047 now divides between the two and has not been re-counted -->
 | `not_reported_by_reader` — the only reason that is this reader's | 130 | 130 |
 
 The 74 fewer are the 74 runs the 0.58.0 CHANGELOG counts on this corpus going `no_ink_to_measure`

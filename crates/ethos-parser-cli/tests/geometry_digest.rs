@@ -116,8 +116,11 @@ fn digest(file: &Path) -> String {
     }
 }
 
-/// `root/path` → the digest of its `geometry`, or the exit code. Regenerate by running this test
-/// and pasting the table it prints; name the moved boxes in the commit that does.
+/// `root/path` → the digest of its `geometry`, or the exit code. Regenerate by running this test,
+/// pasting the table it prints, **and then running `cargo fmt`** — the printer emits one entry per
+/// line and rustfmt wraps the long ones, so a paste left unformatted fails `cargo fmt --check`,
+/// which is exactly how decision #204 shipped this file dirty. Name the moved boxes in the commit
+/// that does.
 const PINNED: &[(&str, &str)] = &[
     (
         "conformance/failure/corrupt-header-valid/document.pdf",
@@ -158,7 +161,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "conformance/synthetic/rotation-90/document.pdf",
-        "sha256:67bc4a47d880d194dac3b20cf5060c120f11db6b0e2ec5c8def065856472f81b",
+        "sha256:790ee0d59d9659f18f42126da25729b49a093ed0c6824c52644cc87b25b29ca3",
     ),
     (
         "conformance/synthetic/simple-text/document.pdf",
@@ -252,8 +255,6 @@ const PINNED: &[(&str, &str)] = &[
         "engine/form-xfa-stub/document.pdf",
         "sha256:70a0dd2db9980624fa756687a73db0013b66821e90af4e8e65b7626f19cfd9dd",
     ),
-    // Decision #37: the form's run, "Drawn inside the form", is read and boxed at (40, 46) in
-    // user space under the page's `cm`; the page's own run did not move.
     (
         "engine/form-xobject-text-drawn/document.pdf",
         "sha256:ca11ae50d0cbbcc5e219fc247cfcfe6abaeb7ccbbf22e6950e626fd94638498c",
@@ -272,7 +273,7 @@ const PINNED: &[(&str, &str)] = &[
     ),
     (
         "engine/heading-label-line/document.pdf",
-        "sha256:3350da623b0547b5cf0feba2a0e17b2fc9ffc7784ee15d8dd01206acc582f322",
+        "sha256:ed0788cec1e06021bdaf901681c48505252ecde1b9cb65dad639d330039fb9c7",
     ),
     (
         "engine/horizontal-scaling-tz/document.pdf",
@@ -326,7 +327,6 @@ const PINNED: &[(&str, &str)] = &[
         "engine/off-page-and-offset-box/document.pdf",
         "sha256:6d4bc69319a24d1cd8acd7f904a6d39a280e8ea834c0da530a6215ed0082c96b",
     ),
-    // gutter-columns-v4: the page's two slabs swap, so s1..s5 name other runs; no box moved.
     (
         "engine/rotated-and-mirrored-text/document.pdf",
         "sha256:cb42330caa34ab6751a528bf26958485ee77ac452ba09c678ce96936a238f026",
@@ -510,8 +510,8 @@ fn every_box_on_the_committed_fixtures_is_pinned() {
         .collect();
     panic!(
         "the geometry `extract` emits moved on {} of {} document(s):\n{}\n\nIf the move is \
-         intended, paste this over `PINNED` in the commit that makes it, and name there which \
-         boxes moved and why:\n\nconst PINNED: &[(&str, &str)] = &[\n{table}];\n",
+         intended, paste this over `PINNED` in the commit that makes it, run `cargo fmt`, and name \
+         there which boxes moved and why:\n\nconst PINNED: &[(&str, &str)] = &[\n{table}];\n",
         moved.len(),
         now.len(),
         moved.join("\n")

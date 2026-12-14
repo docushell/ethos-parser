@@ -11,7 +11,9 @@ Prints one JSON object:
   categories      every node-level difference (as reprdiff.py names them), plus
                   A:no_ink->measured:{adv<=0|adv>0}:{vertical|horizontal|other}
                   B:measured->measured:{vertical_signature|other}
-                  C:->not_axis_aligned, D:->measured_off_page:{flagged|unflagged}
+                  C:->not_axis_aligned,
+                  D:->{measured_off_page|measured_across_page_edge}:{flagged|unflagged}
+                     (the second since decision #204; the key says which)
   other_keys      top-level / representation keys that differ, other than nodes and geometry
   limitations     codes added/removed, and for geometry-absent-not-groundable which clauses appear
   markdown/html   equal after normalising representation_sha256
@@ -295,8 +297,12 @@ def lockstep(path_a, path_b):
                 hit("A:%s->measured:%s:%s" % (ka, "adv<=0" if adv is not None and adv <= 0 else "adv>0", orient), nid)
             elif kb == "absent:not_axis_aligned":
                 hit("C:%s->not_axis_aligned" % ka, nid)
-            elif kb == "absent:measured_off_page":
-                hit("D:%s->measured_off_page:%s" % (ka, "flagged" if "off_page" in findings or "off-page" in findings else "unflagged"), nid)
+            # Decision #204 split the crossing case out; a box that merely runs past an edge is
+            # now `measured_across_page_edge`. Both belong in D -- the box is withdrawn either
+            # way, which is what this bucket counts -- but the key NAMES which one, because a
+            # bucket that reported both as `measured_off_page` would hide the split it tracks.
+            elif kb in ("absent:measured_off_page", "absent:measured_across_page_edge"):
+                hit("D:%s->%s:%s" % (ka, kb.split(":", 1)[1], "flagged" if "off_page" in findings or "off-page" in findings else "unflagged"), nid)
 
     out = {"nodes": n_nodes, "geometry": n_geo}
     other_keys = sorted(k for k in set(other_a) | set(other_b) if other_a.get(k) != other_b.get(k))
@@ -319,6 +325,10 @@ def lockstep(path_a, path_b):
                 "slices": re.search(r"reader\*\* \(([^)]*)\)", t).group(1) if re.search(r"reader\*\* \(([^)]*)\)", t) else None,
                 "offpage_legacy_sentence": "its origin and an `off-page-text` finding" in t,
                 "offpage_unflagged_branch": "have their origin inside the visible page" in t,
+                # Decision #204: the clause now names two reasons, and bucket D above reports the
+                # split. Probe the second, or a run could show the split and not whether the
+                # sentence a reader sees has caught up with it.
+                "offpage_across_edge_sentence": "`MeasuredAcrossPageEdge` where the box crosses the edge" in t,
                 "not_axis_aligned_clause": "do not run along an axis" in t,
             }
     # Assurance other than limitations.

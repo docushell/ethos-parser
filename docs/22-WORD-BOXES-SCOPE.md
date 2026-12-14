@@ -31,7 +31,8 @@ to is recorded below with the version it ships in.
   `Tz`, and a text-matrix turn the CTM cancels, also typed text `no_ink_to_measure`; a mirroring CTM
   laid the box the wrong way along its baseline, and upside-down text put it on the wrong side; the
   only `/Rotate` text measured, conformance `rotation-90`, turns 1.04 pt past its page, so it becomes
-  `measured_off_page` and loses its horizontal grounding element instead of gaining a box.
+  `measured_across_page_edge` (decision #204: it crosses the edge, it does not clear the page) and
+  loses its horizontal grounding element instead of gaining a box.
   `PdfLocator::advance` still measures before rotation, a known defect left open.
 - **`PdfLocator::advance` along the declared x — fixed 2026-10-11, decision #61.** The advance is
   the pen's travel in the declared system wherever that travel runs forward along its x axis —
