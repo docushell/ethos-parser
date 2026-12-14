@@ -135,13 +135,14 @@ and counts its 36 characters.
 ## Benchmarks
 
 Scored on three public benchmarks, each with its own scorer, as its leaderboard is scored today.
-Measured on `caf1b7c` (the assist column on `0f6c8a3`). Higher is better.
+Measured on `74260d6`, except the ParseBench rows, which are on `caf1b7c`, and the assist column,
+on `0f6c8a3`. Higher is better.
 
 | Benchmark | ethos-parser | + `--ocr` | + assist model |
 | --- | ---: | ---: | ---: |
 | [ParseBench](https://github.com/run-llama/ParseBench), ~2,000 pages, overall | 52.33 | 55.77 | 65.34 |
 | [ParseBench-2](https://huggingface.co/datasets/llamaindex/ParseBench-2), ~4,300 pages, overall | 56.07 | 59.00 | — |
-| [opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench), 200 PDFs, overall | 0.837 | — | — |
+| [opendataloader-bench](https://github.com/opendataloader-project/opendataloader-bench), 200 PDFs, overall | 0.847 | 0.849 | — |
 
 - **ethos-parser** is the engine alone: no OCR, no model, no GPU.
 - **+ `--ocr`** adds the bundled recognizer for scanned pages: neural networks that run on your
@@ -191,9 +192,9 @@ scores 86.69. Placed among them:
 
 ### opendataloader-bench
 
-200 real-world PDFs, scored on reading order, tables and headings. ethos-parser scores 0.837. Placed
-among the 12 engines in the benchmark's table it is 6th of 13, within 0.004 of the one above it, at
-0.036 s a page ‡.
+200 real-world PDFs, scored on reading order, tables and headings. ethos-parser scores 0.847. Placed
+among the 12 engines in the benchmark's table it is 5th of 13 — 0.013 below the engine above it and
+0.006 above the one below — at 0.036 s a page ‡.
 
 <details>
 <summary><b>The full table</b></summary>
@@ -206,8 +207,8 @@ among the 12 engines in the benchmark's table it is 6th of 13, within 0.004 of t
 | nutrient | 0.885 | 0.925 | 0.708 | 0.819 | 0.008 |
 | docling | 0.882 | 0.898 | 0.887 | 0.824 | 0.762 |
 | marker | 0.861 | 0.890 | 0.808 | 0.796 | 53.932 |
+| **ethos-parser** | **0.847** | 0.907 | 0.667 | 0.736 | 0.036 ‡ |
 | unstructured [hi_res] | 0.841 | 0.904 | 0.588 | 0.749 | 3.008 |
-| **ethos-parser** | **0.837** | 0.899 | 0.667 | 0.715 | 0.036 ‡ |
 | edgeparse | 0.837 | 0.894 | 0.717 | 0.706 | 0.036 |
 | opendataloader | 0.831 | 0.902 | 0.489 | 0.739 | 0.015 |
 | mineru | 0.831 | 0.857 | 0.873 | 0.743 | 5.962 |
@@ -216,9 +217,9 @@ among the 12 engines in the benchmark's table it is 6th of 13, within 0.004 of t
 | markitdown | 0.589 | 0.844 | 0.273 | 0.000 | 0.114 |
 | liteparse | 0.576 | 0.866 | 0.000 | 0.000 | 1.061 |
 
-- The other rows are the 12 engines in the benchmark's README table. Two hybrid variants its
-  repository carries but its README does not list also score above ethos-parser: 0.877 and 0.845.
-- ethos-parser's 0.8373 and edgeparse's 0.8370 both round to 0.837.
+- The other rows are the 12 engines in the benchmark's README table. Of the two hybrid variants its
+  repository carries but its README does not list, one still scores above ethos-parser, at 0.877;
+  the other, at 0.845, now scores below it.
 - The liteparse row is the version the benchmark measured. LiteParse's own README reports 0.886
   for its current version; the benchmark has not re-measured it.
 - ethos-parser's adapter asks for `markdown --unstyled`, since this benchmark's reading order
