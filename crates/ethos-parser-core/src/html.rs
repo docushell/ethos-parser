@@ -778,9 +778,20 @@ pub fn to_html_with(
                     *erasures.entry(code).or_insert(0) += 1;
                 }
                 // `-v12`: no space between two fragments of one word, as in a table cell.
-                let abuts = prev_kept.is_some_and(|prev| {
-                    crate::markdown::cell_runs_abut(prev, node, &pitch, &stretches)
-                });
+                // Same page first, as in `crate::markdown` and for its reason: the origins
+                // `cell_runs_abut` compares are stated in the locator's page frame, so that is
+                // the page asked. The hazard predates the predecessor change rather than
+                // following from it. Pinned by `two_runs_on_different_pages_do_not_abut_in_html`
+                // — without it this guard could be deleted and the suite stay green while the
+                // two projections disagreed, which `-v12` exists to prevent.
+                let abuts = prev_kept
+                    .filter(|prev| {
+                        prev.native_locator.run_locator().map(|l| l.page)
+                            == node.native_locator.run_locator().map(|l| l.page)
+                    })
+                    .is_some_and(|prev| {
+                        crate::markdown::cell_runs_abut(prev, node, &pitch, &stretches)
+                    });
                 if !abuts {
                     e.syntax(" ");
                 }
@@ -2936,6 +2947,31 @@ mod tests {
             md.coverage.source_chars_emitted
         );
         assert_eq!(html.coverage.dropped, md.coverage.dropped);
+    }
+
+    /// **Two runs on different pages never abut here either** (CodeRabbit on PR #89).
+    ///
+    /// `-v12` requires the two projections to move together, and the HTML half of the same-page
+    /// guard had no test: deleting it left the whole suite green while HTML emitted
+    /// `<li>Firstword</li>` and Markdown emitted `- First word`. Same fixture as
+    /// `two_runs_on_different_pages_do_not_abut`, so the two cannot drift apart.
+    #[test]
+    fn two_runs_on_different_pages_do_not_abut_in_html() {
+        let profile = Profile::default();
+        let repr = crate::markdown::tests::cross_page_list_repr();
+        let html = to_html_with(
+            &repr,
+            &profile.parser_version,
+            &profile.profile_sha256().unwrap(),
+            &profile.html_rule,
+            ProjectionOptions::default(),
+        )
+        .expect("projects");
+        assert_eq!(
+            html.html, "<ul>\n<li>First word</li>\n</ul>\n",
+            "runs on different pages must not join as one word, and the item must survive"
+        );
+        assert!(html.coverage.balances());
     }
 
     /// **The off-page rule is this projection's too, and by default.** `html-blocks-v21` moves

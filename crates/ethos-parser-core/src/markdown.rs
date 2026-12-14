@@ -5535,8 +5535,25 @@ pub(crate) fn markdown_of(
                     *erasures.entry(code).or_insert(0) += 1;
                 }
                 // `-v12`: no space between two fragments of one word, as in a table cell.
-                let abuts =
-                    prev_kept.is_some_and(|prev| cell_runs_abut(prev, node, &pitch, &stretches));
+                // Same page first. `cell_runs_abut`'s geometric clauses compare page-RELATIVE
+                // origins and never ask which page, so two runs whose coordinates line up either
+                // side of a boundary join as one word — a hazard that PREDATES the predecessor
+                // change above: with nothing dropped between them `i - 1` is already the last
+                // run of the page before. The LOCATOR's page is asked because the origins
+                // guarded are stated in its frame; `represent.rs` fills it and `parent` from the
+                // same page, so on any record this engine wrote the two notions agree and the
+                // choice is unobservable. Where a format has no pages both sides are `None`, the
+                // pair passes here, and `cell_runs_abut`'s own `(Some, Some)` destructure and
+                // its DOCX/PPTX paragraph test refuse it instead — so no format loses the guard.
+                // Guarded here rather than inside `cell_runs_abut` only because its other
+                // callers restart their predecessor per table slot and so cannot hand it one
+                // from another page (CodeRabbit on PR #89).
+                let abuts = prev_kept
+                    .filter(|prev| {
+                        prev.native_locator.run_locator().map(|l| l.page)
+                            == node.native_locator.run_locator().map(|l| l.page)
+                    })
+                    .is_some_and(|prev| cell_runs_abut(prev, node, &pitch, &stretches));
                 if !abuts {
                     e.syntax(" ");
                 }
@@ -12018,6 +12035,122 @@ pub(crate) mod tests {
         assert_eq!(
             a.markdown, "- Mission\n",
             "the run left out must not put a space between two fragments that abut"
+        );
+        assert!(a.coverage.balances());
+    }
+
+    /// The cross-page list fixture: `First` ending at 8200 on page 1, `word` starting at 8200 on
+    /// page 2 with the same baseline, and an omitted off-page run between them. Shared, because
+    /// `-v12` requires both projections to move together and the HTML half of the guard was
+    /// otherwise untested (CodeRabbit on PR #89).
+    pub(crate) fn cross_page_list_repr() -> DocumentRepresentation {
+        let mut alloc = IdAllocator::new(Profile::default().profile_sha256().unwrap());
+        let page = |alloc: &mut IdAllocator, index: u32| PageRecord {
+            id: alloc.next(IdKind::Page).unwrap(),
+            index,
+            width: 61200,
+            height: 79200,
+            rotation: 0,
+            turn: 0,
+            visible: None,
+            drawn_boxes: Vec::new(),
+        };
+        let (p1, p2) = (page(&mut alloc, 1), page(&mut alloc, 2));
+        let body = Some(StructuralLocator::PdfTagged(
+            PdfTaggedLocator {
+                mcid: 1,
+                role_path: ["Document", "L", "LI", "LBody"].map(String::from).to_vec(),
+                standard_role_path: None,
+                element_id: None,
+                block_element: None,
+                derivation: DerivationClass::Extracted,
+            }
+            .into(),
+        ));
+        // `First` ends at 8200 on page 1 and `word` starts at 8200 on page 2, same baseline, so
+        // the coordinates line up across the boundary. The off-page run sits between them.
+        let mut nodes = vec![
+            placed_run(
+                &mut alloc,
+                &p1.id,
+                1,
+                "First",
+                body.clone(),
+                7200,
+                7200,
+                Some(1000),
+                None,
+            ),
+            placed_run(
+                &mut alloc,
+                &p2.id,
+                1,
+                "ELSEWHERE",
+                body.clone(),
+                70000,
+                7200,
+                Some(2700),
+                None,
+            ),
+            placed_run(
+                &mut alloc,
+                &p2.id,
+                2,
+                "word",
+                body.clone(),
+                8200,
+                7200,
+                Some(800),
+                None,
+            ),
+        ];
+        // `placed_run` hardcodes `PdfLocator { page: 1 }` and `parent` was already `p2.id`, so
+        // without this the runs share a locator page: the test passed under a `parent` guard and
+        // FAILED under the one that shipped. It discriminated, in the wrong direction. Moving
+        // both, as the repo's own multi-page fixture does, pins the behaviour under either
+        // notion — and so distinguishes neither, which is the open question, not a settled one.
+        for n in &mut nodes[1..] {
+            if let NativeLocator::Pdf(at) = &mut n.native_locator {
+                at.page = 2;
+            }
+        }
+        let geometry = nodes
+            .iter()
+            .map(|n| NodeGeometry {
+                node: n.id.clone(),
+                presence: GeometryPresence::Measured(QRect::new(0, 0, 100, 100).unwrap()),
+            })
+            .collect();
+        let measured =
+            DocumentRepresentation::seal(payload(nodes, vec![p1, p2]), geometry).unwrap();
+        off_page_at(&measured, &[1])
+    }
+
+    /// **Two runs on DIFFERENT pages never abut** (CodeRabbit on PR #89, against the fix above).
+    ///
+    /// `cell_runs_abut`'s geometric clauses compare page-RELATIVE origins and never ask which
+    /// page, so two runs whose coordinates line up either side of a page boundary join with no
+    /// space.
+    ///
+    /// **This PREDATES the predecessor change, and an earlier draft of this comment said it did
+    /// not.** With nothing dropped between them `prev_kept` IS `nodes[i - 1]`, which at a
+    /// boundary is already the last run of the page before, and the join already fired. Reaching
+    /// back past a dropped run widens the reach; it did not create the hole.
+    ///
+    /// **Which page is asked, and the limit of what this test proves.** The locator's, because
+    /// the origins it guards are stated in that frame. An earlier draft said "as every other
+    /// geometric comparison here asks it" and that was FALSE: the pairwise join predicates above
+    /// — `body_line_continues`, `unit_gap_continues`, `label_line_continues` — all gate on
+    /// `parent`, and only the key builders use `loc.page`. The choice is unobservable in
+    /// practice, because `represent.rs` sets a run's `parent` and its `PdfLocator::page` from the
+    /// same page, so the two cannot disagree on a record this engine wrote. **The fixture below
+    /// moves both, so it pins "different pages" under either notion and distinguishes neither.**
+    #[test]
+    fn two_runs_on_different_pages_do_not_abut() {
+        let a = artifact_of(cross_page_list_repr());
+        assert_eq!(
+            a.markdown, "- First word\n",
+            "runs on different pages must not join as one word, and the item must survive"
         );
         assert!(a.coverage.balances());
     }
