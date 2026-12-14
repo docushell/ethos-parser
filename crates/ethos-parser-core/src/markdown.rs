@@ -5372,6 +5372,7 @@ pub(crate) fn markdown_of(
     let mut open_line: Option<LineKey> = None;
     let mut line_ink: Option<(&crate::Node, i64, FontMeasure)> = None;
 
+    let mut last_kept: Option<&crate::Node> = None;
     for (i, node) in payload.nodes.iter().enumerate() {
         in_representation += node.text.chars().count();
         if let Some(cursor) = &mut cursor {
@@ -5380,6 +5381,8 @@ pub(crate) fn markdown_of(
 
         if joined_tail {
             joined_tail = false;
+            // It WAS emitted, joined onto the run above, so it is still what follows abuts to.
+            last_kept = Some(node);
             continue;
         }
 
@@ -5450,6 +5453,15 @@ pub(crate) fn markdown_of(
             b.1 += 1;
             continue;
         }
+
+        // **The run survived every drop above, so it is the one the NEXT run abuts against.**
+        // This used to ask `payload.nodes[i - 1]` — the previous run in the RECORD, dropped or
+        // not — so a run this projection left out still decided the separator for the run after
+        // it, and two fragments of one word came out as `M ission` (CodeRabbit on PR #89). The
+        // census cannot catch that: the space it adds is `syntax`, so coverage balances either
+        // way. `emit_table` has always tracked its own `prev` for the same comparison.
+        let prev_kept = last_kept;
+        last_kept = Some(node);
 
         // A cell's run. The table is emitted the first time one of its runs comes up in reading
         // order, and every later run of the same table is already inside it.
@@ -5523,10 +5535,8 @@ pub(crate) fn markdown_of(
                     *erasures.entry(code).or_insert(0) += 1;
                 }
                 // `-v12`: no space between two fragments of one word, as in a table cell.
-                let abuts = i
-                    .checked_sub(1)
-                    .and_then(|at| payload.nodes.get(at))
-                    .is_some_and(|prev| cell_runs_abut(prev, node, &pitch, &stretches));
+                let abuts =
+                    prev_kept.is_some_and(|prev| cell_runs_abut(prev, node, &pitch, &stretches));
                 if !abuts {
                     e.syntax(" ");
                 }
@@ -11938,6 +11948,78 @@ pub(crate) mod tests {
             .collect();
         let list = DocumentRepresentation::seal(payload(nodes, vec![page]), geometry).unwrap();
         assert_eq!(artifact_of(list).markdown, "- Mission ready\n");
+    }
+
+    /// **A run left out does not decide whether the runs around it abut** (CodeRabbit on PR #89).
+    ///
+    /// The `-v12` list-item rule asks whether this run abuts the one before it, and it asked
+    /// `payload.nodes[i - 1]` — the previous node in the RECORD, dropped or not. So a run the
+    /// projection left out still decided the separator for the run after it, and two fragments of
+    /// one word that abut came out with a space between them. **Coverage cannot catch this**: the
+    /// space is `syntax`, so the census balances either way, which is why four corpora and four
+    /// reviews missed it. The same lookup is in `crate::html` and moved with this one.
+    #[test]
+    fn a_run_left_out_does_not_decide_whether_its_neighbours_abut() {
+        let mut alloc = IdAllocator::new(Profile::default().profile_sha256().unwrap());
+        let page = PageRecord {
+            id: alloc.next(IdKind::Page).unwrap(),
+            index: 1,
+            width: 61200,
+            height: 79200,
+            rotation: 0,
+            turn: 0,
+            visible: None,
+            drawn_boxes: Vec::new(),
+        };
+        let body = Some(StructuralLocator::PdfTagged(
+            PdfTaggedLocator {
+                mcid: 1,
+                role_path: ["Document", "L", "LI", "LBody"].map(String::from).to_vec(),
+                standard_role_path: None,
+                element_id: None,
+                block_element: None,
+                derivation: DerivationClass::Extracted,
+            }
+            .into(),
+        ));
+        // `M` ends at 7500 and `ission` starts there: two fragments of one word. Between them in
+        // the record sits a run the document drew off the page entirely.
+        let nodes: Vec<Node> = [
+            ("M", 7200, 300),
+            ("ELSEWHERE", 70000, 2700),
+            ("ission", 7500, 1500),
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, (t, x, a))| {
+            placed_run(
+                &mut alloc,
+                &page.id,
+                i as u32 + 1,
+                t,
+                body.clone(),
+                *x,
+                7200,
+                Some(*a),
+                None,
+            )
+        })
+        .collect();
+        let geometry = nodes
+            .iter()
+            .map(|n| NodeGeometry {
+                node: n.id.clone(),
+                presence: GeometryPresence::Measured(QRect::new(0, 0, 100, 100).unwrap()),
+            })
+            .collect();
+        let measured = DocumentRepresentation::seal(payload(nodes, vec![page]), geometry).unwrap();
+        // `off_page_at` also declares the limitation the seal requires beside an absent box.
+        let a = artifact_of(off_page_at(&measured, &[1]));
+        assert_eq!(
+            a.markdown, "- Mission\n",
+            "the run left out must not put a space between two fragments that abut"
+        );
+        assert!(a.coverage.balances());
     }
 
     /// **A run whose advance is the column pitch is not joined onto the next cell** — the test

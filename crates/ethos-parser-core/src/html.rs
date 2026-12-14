@@ -614,6 +614,7 @@ pub fn to_html_with(
     let mut open_line: Option<crate::markdown::LineKey> = None;
     let mut line_ink: Option<(&crate::Node, i64, FontMeasure)> = None;
 
+    let mut last_kept: Option<&crate::Node> = None;
     for (i, node) in payload.nodes.iter().enumerate() {
         in_representation += node.text.chars().count();
         if let Some(cursor) = &mut cursor {
@@ -622,6 +623,8 @@ pub fn to_html_with(
 
         if joined_tail {
             joined_tail = false;
+            // It WAS emitted, joined onto the run above, so it is still what follows abuts to.
+            last_kept = Some(node);
             continue;
         }
 
@@ -690,6 +693,12 @@ pub fn to_html_with(
             b.1 += 1;
             continue;
         }
+
+        // As in `crate::markdown`: the run survived every drop above, so it is the one the next
+        // run abuts against. Asking `payload.nodes[i - 1]` let a run this projection left out
+        // decide the separator for the run after it (CodeRabbit on PR #89).
+        let prev_kept = last_kept;
+        last_kept = Some(node);
 
         if let Some(&t) = owner.get(node.id.as_str()) {
             if !emitted_tables[t] {
@@ -769,12 +778,9 @@ pub fn to_html_with(
                     *erasures.entry(code).or_insert(0) += 1;
                 }
                 // `-v12`: no space between two fragments of one word, as in a table cell.
-                let abuts = i
-                    .checked_sub(1)
-                    .and_then(|at| payload.nodes.get(at))
-                    .is_some_and(|prev| {
-                        crate::markdown::cell_runs_abut(prev, node, &pitch, &stretches)
-                    });
+                let abuts = prev_kept.is_some_and(|prev| {
+                    crate::markdown::cell_runs_abut(prev, node, &pitch, &stretches)
+                });
                 if !abuts {
                     e.syntax(" ");
                 }
