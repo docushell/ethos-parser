@@ -129,24 +129,27 @@ in its README table.
   without of 14. It is above unstructured [hi_res] (0.8414), edgeparse (0.8370), opendataloader and
   mineru (0.831). Of the two hybrid variants whose results the benchmark's repository carries but
   whose README does not list, one still scores above it at 0.877; the other, 0.845, now scores
-  below. The gaps either side of the default row are 0.013 to marker above and 0.006 to
+  below. The gaps either side of the default row are 0.013 to marker (0.8608) above and 0.006 to
   unstructured [hi_res] below, so neither is a tie: the previous printed tie with edgeparse
-  (0.8373 to 0.8370) is gone.
+  (0.8373 to 0.8370) is gone. The four-decimal figures for the other engines are their own
+  `evaluation.json` in the harness, which is where their printed rows come from too — subtracting
+  the rounded cells instead gives 0.014, and the unrounded 0.8608364 is the one to work from.
 - **What moved, and when.** The rows above were 0.837 / 0.899 / 0.667 / 0.715 on `caf1b7c`.
   Decisions #203 and #204 — text drawn with no part of it on its page is left out of the
   projections — carry **+0.0081** of the rise, on 10 documents of 200 with none falling, and five of
   those ten are pages extracted from a wider original whose neighbouring column the projection used
   to repeat. The rest, 0.8373 → 0.839276, accumulated over the decisions between `caf1b7c` and this
-  branch's base, of which #200 was the last, at +0.000063. Tables do not move at all:
-  the rule removes text, and it removes none from a table.
+  branch's base, of which #200 was the last, at +0.000063. Tables do not move at all: the rule
+  removes text, and it removes none from a table.
 - **The `--ocr` row, first measured 2026-12-03 on decision #186 and re-measured on `74260d6`.** Its
   whole margin over the default is **one document of 200**: the corpus's single page carrying no
   drawn text, which goes overall 0.2191 → 0.6019 (NID 0.4381 → 0.9682, MHS 0.0 → 0.2357) — the same
-  document, to the same figures, as in 2026-12-03's run. On the other 199 the lane changes
-  nothing, because a recognizer has nothing to add to a page whose text is already drawn. **TEDS is
-  identical in both lanes** — a recognizer reads glyphs, not table structure — so the lane does not
-  narrow the table gap to the rows above. Measured per document as well as in the mean: 0 documents
-  score lower under `--ocr` than under the default.
+  document, and the same run to the precision each was printed at: 2026-12-03's record reads NID
+  0.9681 for it, the truncation of the 0.96816 both runs produce, where this one rounds. On the
+  other 199 the lane changes nothing, because a recognizer has nothing to add to a page whose text
+  is already drawn. **TEDS is identical in both lanes** — a recognizer reads glyphs, not table
+  structure — so the lane does not narrow the table gap to the rows above. Measured per document as
+  well as in the mean: 0 documents score lower under `--ocr` than under the default.
 - Its adapter asks for `markdown --unstyled` (decision #158): the reading-order metric compares the
   Markdown's raw characters, and the benchmark's ground truth writes no bold or underline, so the
   marks for a run's style would count as wrong characters. The text is as without the flag.

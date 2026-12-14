@@ -43,11 +43,15 @@ other engines' rows comparable, since every one of them is that same file:
 **overall 0.847360, NID 0.906580, TEDS 0.666615, MHS 0.735727** — the figures decision #204 records,
 reproduced to six decimals by a run that did not read them. Against the same harness's run of the
 build before the branch (0.839276, 0.898684, 0.666615, 0.725806): **10 documents of 200 move and
-none falls.** Five move far — `…028` +0.4170, `…031` +0.3576, `…027` +0.3479, `…030` +0.2447, `…029`
-+0.2430, the pages extracted from a wider original whose neighbouring column the projection used to
-repeat — and five move a little: `…036` +0.0020, `…001` +0.0019, `…004` +0.0010, `…003` and `…002`
-+0.0007. **TEDS is identical to every decimal**, which is the rule working: it removes text, and it
-removes none from a table. This is the row `docs/BENCHMARKS.md` prints as 0.847, 5th of 13.
+none falls.** **These are deltas of the harness's per-document `overall`, where decision #203's row
+quotes NID for the same five documents** — the two coincide on `…027` and `…030`, whose ground truth
+holds no table and no heading, and part on the rest, so the figures there and here are the same run
+read on two metrics and not a disagreement. Five move far — `…028` +0.4170, `…031` +0.3576, `…027`
++0.3479, `…030` +0.2447, `…029` +0.2430, the pages extracted from a wider original whose
+neighbouring column the projection used to repeat — and five move a little: `…036` +0.0020, `…001`
++0.0019, `…004` +0.0010, `…003` and `…002` +0.0007. **TEDS is identical to every decimal**, which
+is the rule working: it removes text, and it removes none from a table. This is the row
+`docs/BENCHMARKS.md` prints as 0.847, 5th of 13.
 **Determinism, checked here rather than assumed**: the 200 documents parsed a second time through
 the same adapter are byte-identical to the run that was scored, all 200 files, so the figure above
 comes from output that reproduces.
@@ -55,9 +59,10 @@ comes from output that reproduces.
 **The `--ocr` lane, in the same run:** overall 0.849274, NID 0.909231, TEDS 0.666615, MHS 0.737930.
 **Exactly one document of 200 differs from the default lane** — `01030000000107`, the corpus's only
 page carrying no drawn text, 0.2191 -> 0.6019 (NID 0.4381 -> 0.9682, MHS 0.0 -> 0.2357) — so
-2026-12-03's finding about this lane reproduces on this commit, on the same document and to the same
-figures. The margin it adds to the mean is +0.001914, all of it that one page. Before this run the
-lane's row had been measured only by a script outside this repository; `ETHOS_PARSER_BENCH_OCR=1`
+2026-12-03's finding about this lane reproduces on this commit, on the same document. That record
+prints its NID as 0.9681, the truncation of the 0.96816 both runs produce; this one rounds. The
+margin it adds to the mean is +0.001914, all of it that one page. Before this run the lane's row
+had been measured only by a script outside this repository; `ETHOS_PARSER_BENCH_OCR=1`
 in the adapter is that gap closed, and it changes nothing when unset.
 
 **The units do not travel.** TEDS is a tree edit distance over an HTML DOM; `table-gate-v1.md`
