@@ -1107,6 +1107,43 @@ fn drop_hidden_keeps_a_scan_in_strips_and_its_tiny_text_layer() {
     assert_eq!(bucket, None);
 }
 
+/// **A scan set on its page through a turned matrix keeps its text layer** (decision #205): a
+/// scanner's deskew turns the picture a fraction of a degree, the record gives a turned picture no
+/// rectangle, and so no run is listed inside it. `--drop-hidden` cannot say the invisible text is
+/// not that picture's words, and leaves it in; text set under a point on the same page, which no
+/// picture explains, still goes, counted.
+#[test]
+fn drop_hidden_keeps_the_text_layer_of_a_turned_scan() {
+    let (text, bucket) = drop_hidden_of(
+        "drop-hidden-turned",
+        "q 300 2 -2 400 0 0 cm /Im0 Do Q \
+         BT 3 Tr /F1 12 Tf 1 0 0 1 40 350 Tm (Deskewed words) Tj ET \
+         BT 0 Tr /F1 0.5 Tf 1 0 0 1 40 60 Tm (Tiny words) Tj ET \
+         BT 0 Tr /F1 12 Tf 1 0 0 1 40 100 Tm (Seen words) Tj ET",
+    );
+    assert!(
+        text.contains("Deskewed words") && text.contains("Seen words"),
+        "{text}"
+    );
+    assert!(!text.contains("Tiny words"), "{text}");
+    assert_eq!(bucket, Some(("Tiny words".len() as u64, 1)));
+}
+
+/// **A scan on a very large page is still a scan** (decision #205): the half-page test multiplies
+/// two sides, and a page a hundred million points a side has an area past a 64-bit integer. The
+/// product wrapped, the scan read as covering nothing, and its text layer went.
+#[test]
+fn drop_hidden_keeps_a_scan_on_a_very_large_page() {
+    let (text, bucket) = drop_hidden_on(
+        "drop-hidden-large-page",
+        "/MediaBox [0 0 100000000 100000000]",
+        "q 100000000 0 0 90000000 0 0 cm /Im0 Do Q \
+         BT 3 Tr /F1 12 Tf 1 0 0 1 40 350 Tm (Scanned words) Tj ET",
+    );
+    assert!(text.contains("Scanned words"), "{text}");
+    assert_eq!(bucket, None);
+}
+
 /// Double-run byte identity — standing rule 6.
 #[test]
 fn two_runs_are_byte_identical() {

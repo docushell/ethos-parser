@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203 and #204, on top of the `v0.67.0` line.
+#203, #204 and #205, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -62,6 +62,19 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   do not — none gained a field. **Stored `extract` output from 0.67.0 or earlier must be
   regenerated**; the engine cannot read it, and could not have detected the difference if it
   tried, because `geometry` sits outside `representation_c14n_sha256`.
+- **`--drop-hidden` keeps the text layer of a scan set on its page through a turned matrix**
+  (#205). A scanner's deskew turns the page image a fraction of a degree; the record gives a
+  turned picture no rectangle and lists no run inside it, so the scan test of 0.66.0 could not
+  fire, and the option took the whole text layer off five scanned pages of ParseBench and
+  ParseBench-2. A run flagged only as drawn invisible, under a point or not, now also stays on a
+  page holding a picture whose place the record does not state: it may be that picture's words,
+  and the option leaves out only what it can say is unseen. What that gives up: on such a page
+  every such run stays, under the picture or not, and inside a small placed picture too. The
+  half-page test is computed in 128 bits, where a page a hundred million points a side wrapped
+  it. Default Markdown and HTML and `extract` do not move — byte-identical, old build against
+  new, on 6,545 benchmark PDFs — and no rule id, shape or profile field does. With the option,
+  ParseBench content faithfulness goes 0.674397 → 0.675155 (0.675253 without it) and the
+  ParseBench-2 score 0.560918 → 0.561326 (0.561179 without it).
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

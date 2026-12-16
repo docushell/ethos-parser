@@ -658,8 +658,9 @@ struct MarkdownArgs {
     /// with nothing painted through its clip), off the visible page, under a point, in a layer the
     /// document switches off, or filled in the colour painted beneath it. A scan's text layer
     /// stays — invisible text inside placed images covering half its page or more together — and
-    /// an off-page line goes only where its box is known and misses the visible page (a line
-    /// crossing the media box's edge has none, and stays). Counted under the
+    /// so does invisible text on a page holding a picture whose place is not known, as one set
+    /// through a turned matrix. An off-page line goes only where its box is known and misses the
+    /// visible page (a line crossing the media box's edge has none, and stays). Counted under the
     /// census bucket `flagged-text-not-projected-v1`; the representation keeps every run and its
     /// findings.
     #[arg(long)]

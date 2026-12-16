@@ -3936,7 +3936,10 @@ pub struct ProjectionOptions {
     /// the colour beneath it — what a reader of the page does not see. **A scan's text layer
     /// stays**: a run whose findings are `invisible-render-mode`, with `tiny-text` or not, and
     /// whose origin a placed image holds (`runs_inside`, decision #97) on a page its images
-    /// together cover half of or more, is the words of the picture under it. **An off-page run
+    /// together cover half of or more, is the words of the picture under it. **So does every run
+    /// of those findings on a page holding a picture whose place the record does not state**
+    /// (decision #205) — one set through a turned matrix, as a deskewed scan is — wherever on
+    /// the page the run lies, since it may be that picture's words. **An off-page run
     /// goes only where its measured box is known and misses the visible box**; one extract gives no
     /// box — any whose box crosses the media box's edge — stays. A run goes as though the page had not drawn it: the block around it goes
     /// on, and a table cell keeps its other runs. Counted as `flagged-text-not-projected-v1`. See
@@ -3967,11 +3970,23 @@ pub(crate) fn emitter(nodes: &[crate::Node], markup: Markup, unstyled: bool) -> 
 }
 
 /// The runs [`ProjectionOptions::drop_flagged`] leaves out: every text run carrying a finding,
-/// but two kinds of run a reader does see.
+/// but three kinds of run a reader may see.
 ///
 /// - **A scan's text layer**: a run whose findings are `invisible-render-mode`, and
 ///   `tiny-text` with it or not, whose origin lies in a placed image (`runs_inside`, decision #97)
 ///   on a page where the images together cover half the page or more — one picture, or strips.
+/// - **Any run of those findings on a page holding a picture whose place the record does not
+///   state** (decision #205), wherever on the page the run lies: a picture set through a turned
+///   matrix ([`crate::PaintedRect::NotAxisAligned`], a scanner's deskew of a fraction of a
+///   degree) or one this profile cannot express (`Malformed`). Such a picture has no rectangle,
+///   so no run is listed inside it and its share of the page cannot be measured; the run may be
+///   its words, and what this cannot say is unseen stays. Measured before it was written: on
+///   ParseBench and ParseBench-2 the option took the whole text layer off five scanned pages a
+///   reader sees whole, every one a deskewed scan. **Known limits**: the record states neither
+///   such a picture's size nor whether it shows, and `NotAxisAligned` is also what a placement
+///   collapsed to a line or a point reads as, so one of any size, on the page or off it, keeps
+///   every such run of its page — a run inside a small placed picture too, which on any other
+///   page goes. Narrowing it needs the reader to record an extent for a turned picture.
 /// - **A run that may show**: a run whose one finding is `off-page` — its origin is off the
 ///   visible box — unless its measured box is known and misses that box. Extract gives no box to
 ///   a run whose box crosses the media box's edge, so such a run stays, whether one glyph or every
@@ -3991,20 +4006,28 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
         .collect();
     // Each page's placed images, cut to the page, and the runs they hold.
     let mut placed: std::collections::BTreeMap<u32, (Vec<Ink>, Vec<&str>)> = Default::default();
+    // The pages holding a picture whose place the record does not state (decision #205).
+    let mut unplaced: std::collections::BTreeSet<&crate::NodeId> = Default::default();
     for n in &payload.nodes {
         if let (crate::NodeAttributes::Image(a), crate::NativeLocator::PdfImage(at)) =
             (&n.attributes, &n.native_locator)
         {
-            if let (Some(r), Some(((x0, y0, x1, y1), _))) = (at.rect.painted(), pages.get(&at.page))
-            {
-                let entry = placed.entry(at.page).or_default();
-                entry.0.push((
-                    r.x0().max(*x0),
-                    r.y0().max(*y0),
-                    r.x1().min(*x1),
-                    r.y1().min(*y1),
-                ));
-                entry.1.extend(a.runs_inside.iter().map(|id| id.as_str()));
+            match (at.rect.painted(), pages.get(&at.page)) {
+                (Some(r), Some(((x0, y0, x1, y1), _))) => {
+                    let entry = placed.entry(at.page).or_default();
+                    entry.0.push((
+                        r.x0().max(*x0),
+                        r.y0().max(*y0),
+                        r.x1().min(*x1),
+                        r.y1().min(*y1),
+                    ));
+                    entry.1.extend(a.runs_inside.iter().map(|id| id.as_str()));
+                }
+                // By the image's own page node, which is what a run's `parent` names too.
+                (None, _) => {
+                    unplaced.insert(&n.parent);
+                }
+                (Some(_), None) => {}
             }
         }
     }
@@ -4012,7 +4035,11 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
         .into_iter()
         .filter(|(page, (rects, _))| {
             pages.get(page).is_some_and(|((x0, y0, x1, y1), _)| {
-                2 * union_area(rects) >= (x1 - x0).max(0) * (y1 - y0).max(0)
+                // In 128 bits: a page a hundred million points a side has an area past `i64`,
+                // and the product wrapped either way — a scan read as covering nothing, or a
+                // small picture as covering half a page of negative area (decision #205).
+                let side = |lo: &i64, hi: &i64| (i128::from(*hi) - i128::from(*lo)).max(0);
+                2 * union_area(rects) >= side(x0, x1) * side(y0, y1)
             })
         })
         .flat_map(|(_, (_, runs))| runs)
@@ -4028,7 +4055,7 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
             text_run_attributes(n).is_some_and(|a| match a.findings[..] {
                 [] => false,
                 [InvisibleRenderMode] | [InvisibleRenderMode, TinyText] => {
-                    !scanned.contains(n.id.as_str())
+                    !scanned.contains(n.id.as_str()) && !unplaced.contains(&n.parent)
                 }
                 [OffPage] => measured_box(repr, *i)
                     .zip(seen_of.get(&n.parent))
@@ -4091,7 +4118,7 @@ pub(crate) fn off_page_runs(repr: &DocumentRepresentation) -> std::collections::
 
 /// The area the rectangles `(x0, y0, x1, y1)` cover together, overlaps once: column by column
 /// between the x edges, the y spans each column holds merged.
-fn union_area(rects: &[(i64, i64, i64, i64)]) -> i64 {
+fn union_area(rects: &[(i64, i64, i64, i64)]) -> i128 {
     let mut xs: Vec<i64> = rects.iter().flat_map(|r| [r.0, r.2]).collect();
     xs.sort_unstable();
     xs.dedup();
@@ -4103,12 +4130,12 @@ fn union_area(rects: &[(i64, i64, i64, i64)]) -> i64 {
                 .map(|r| (r.1, r.3))
                 .collect();
             spans.sort_unstable();
-            let (mut total, mut reach) = (0, i64::MIN);
+            let (mut total, mut reach) = (0_i128, i64::MIN);
             for (lo, hi) in spans {
-                total += (hi - lo.max(reach)).max(0);
+                total += (i128::from(hi) - i128::from(lo.max(reach))).max(0);
                 reach = reach.max(hi);
             }
-            total * (w[1] - w[0])
+            total * (i128::from(w[1]) - i128::from(w[0]))
         })
         .sum()
 }
@@ -15203,6 +15230,104 @@ pub(crate) mod tests {
             plain.coverage.source_chars_emitted,
             "nothing else moved"
         );
+    }
+
+    /// **Invisible text stays where a picture's place is not known** (decision #205): a picture
+    /// set through a turned matrix, or one this profile cannot express, has no rectangle, so no
+    /// run is listed inside it and the half-page test has nothing to measure. The text may be that
+    /// picture's words, and the option does not leave out what it cannot say is unseen. **Its own
+    /// page only**: invisible text on the next page still goes, as does a run carrying another
+    /// finding, and a picture whose place is known and holds no run keeps nothing, as before.
+    #[test]
+    fn invisible_text_stays_where_a_picture_has_no_known_place() {
+        use crate::representation::PaintedRect;
+        let lines = resealed(
+            &paged_repr(
+                &[
+                    ("Scanned", 1, None),
+                    ("Hidden", 1, None),
+                    ("Seen", 1, None),
+                    ("Elsewhere", 2, None),
+                ],
+                false,
+            ),
+            |nodes| {
+                for (i, finding) in [
+                    (0, crate::TextFinding::InvisibleRenderMode),
+                    (1, crate::TextFinding::FillMatchesBackground),
+                    (3, crate::TextFinding::InvisibleRenderMode),
+                ] {
+                    if let NodeAttributes::TextRun(a) = &mut nodes[i].attributes {
+                        a.findings = vec![finding];
+                    }
+                }
+            },
+            &[],
+        );
+        let pictured = |rect: PaintedRect| {
+            let mut payload = lines.payload().clone();
+            let mut geometry = lines.geometry().to_vec();
+            let image = Node {
+                id: crate::NodeId::from_parts(IdKind::Image, 1),
+                kind: NodeKind::Image,
+                parent: payload.pages[0].id.clone(),
+                ordinal: 4,
+                text: String::new(),
+                native_locator: NativeLocator::PdfImage(crate::representation::PdfImageLocator {
+                    page: payload.pages[0].index,
+                    object: 9,
+                    generation: 0,
+                    rect,
+                }),
+                structural_locator: None,
+                derivation: DerivationClass::Extracted,
+                attributes: NodeAttributes::Image(crate::representation::ImageAttributes {
+                    stream_sha256: Sha256Hex::parse(format!("sha256:{}", "0".repeat(64))).unwrap(),
+                    stream_bytes: 0,
+                    filters: Vec::new(),
+                    media_type: crate::representation::ImageMediaType::Standalone(
+                        "image/jpeg".into(),
+                    ),
+                    pixel_width: None,
+                    pixel_height: None,
+                    image_mask: false,
+                    runs_inside: Vec::new(),
+                }),
+            };
+            // A box in the sidecar, as the image test above gives one: the seal asks a record with
+            // an unmeasured node to declare it, and the locator's `rect` is what this rule reads.
+            geometry.push(NodeGeometry {
+                node: image.id.clone(),
+                presence: GeometryPresence::Measured(QRect::new(0, 0, 6000, 6000).unwrap()),
+            });
+            payload.nodes.push(image);
+            artifact_with(
+                &DocumentRepresentation::seal(payload, geometry).unwrap(),
+                DROP_FLAGGED,
+            )
+        };
+
+        let bare = artifact_with(&lines, DROP_FLAGGED);
+        assert!(!bare.markdown.contains("Scanned"), "{}", bare.markdown);
+        assert_eq!(bucket(&bare, FLAGGED_TEXT_NOT_PROJECTED), Some((22, 3)));
+
+        for unplaced in [PaintedRect::NotAxisAligned, PaintedRect::Malformed] {
+            let a = pictured(unplaced);
+            assert!(
+                a.markdown.contains("Scanned") && a.markdown.contains("Seen"),
+                "{unplaced:?}: {}",
+                a.markdown
+            );
+            for gone in ["Hidden", "Elsewhere"] {
+                assert!(!a.markdown.contains(gone), "{gone}: {}", a.markdown);
+            }
+            assert_eq!(bucket(&a, FLAGGED_TEXT_NOT_PROJECTED), Some((15, 2)));
+            assert!(a.coverage.balances());
+        }
+
+        let small = pictured(PaintedRect::Painted(QRect::new(0, 0, 6000, 6000).unwrap()));
+        assert!(!small.markdown.contains("Scanned"), "{}", small.markdown);
+        assert_eq!(bucket(&small, FLAGGED_TEXT_NOT_PROJECTED), Some((22, 3)));
     }
 
     /// **A flagged run is no visible run's original** (review): a run painted first and flagged,
