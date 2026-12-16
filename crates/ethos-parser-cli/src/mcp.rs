@@ -627,7 +627,14 @@ fn tools() -> Value {
                  document's `path` (PDF or office; the format is decided by its bytes) or a \
                  `representation` `extract` returned, not both. Returns the Markdown text \
                  `ethos-parser markdown` projects, without its anchor map, after a summary of \
-                 what the projection left out and what the source's pages lost. To cite a \
+                 what the projection left out and what the source's pages lost. When the summary \
+                 names `flagged-runs-written-v1`, it counts the text runs written here that \
+                 `drop_hidden` would leave out: runs carrying a finding — drawn invisible, under \
+                 a point, in a layer the document switches off, off the visible page, or filled \
+                 in the colour painted beneath them. A run may be one letter or a whole line. A \
+                 finding says how the page draws a run, no more: its words may still show another \
+                 way. No count is no clean bill: flagged text `drop_hidden` keeps, and text a \
+                 reader of the page does not see that carries no finding, are not counted. To cite a \
                  passage, pass its exact text to `locate`: text this projection added or joined — \
                  heading marks, table pipes, a hyphenated word closed up — lies in no node, and \
                  `locate` finds none of it.",
@@ -644,6 +651,16 @@ fn tools() -> Value {
                             "The artifact `extract` returned — the object itself, or a path to \
                              bytes this engine wrote. Give this or `path`.",
                         "type": ["object", "string"]
+                    },
+                    "drop_hidden": {
+                        "type": "boolean",
+                        "description":
+                            "Leave out the runs `flagged-runs-written-v1` counts, as \
+                             `ethos-parser markdown --drop-hidden` does. A scan's text layer \
+                             stays; the words of a small picture or of outlined glyphs can go. \
+                             The summary then counts what went as \
+                             `flagged-text-not-projected-v1`, in characters and nodes, a \
+                             different measure. Default `false`."
                     }
                 }
             }
@@ -739,7 +756,7 @@ fn tool_extract(args: &Value) -> Result<(String, Artifact), Failure> {
     // The same ceiling the CLI applies (v2-S15). MCP is a long-lived process handling untrusted
     // documents repeatedly, so an unbounded read here is the one that matters most.
     let head = read_supplied_file(path).map_err(|e| Failure::from(&e))?;
-    // The default profile: MCP exposes no knobs, so an artifact from this surface is the
+    // The default profile: this tool takes no knob, so an artifact from this surface is the
     // unbounded one, exactly as it was before `extract --max-pages` existed.
     let artifact = crate::representation_for_bytes(&head, &ethos_parser_core::Profile::default())
         .map_err(|e| Failure::from(&e))?;
@@ -947,10 +964,23 @@ fn locate_summary(found: &ethos_parser_core::Locations) -> String {
 /// The two inputs are the CLI's two: `path` is `markdown --source`, extracted under the default
 /// profile with no fingerprint to check, and `representation` is re-validated as every other tool
 /// re-validates it. Exactly one, because a call naming both would leave unsaid which one answered.
+///
+/// `drop_hidden` is the CLI's `--drop-hidden` and nothing more (decision #206): the one option
+/// this surface offers, mapped one to one onto the library's, so the text is still what the
+/// command prints. The summary counts the runs written, or the bucket left out; a flagged run the
+/// option keeps is in neither.
 fn tool_markdown(
     args: &mut Value,
     ledger: &mut ledger::Ledger,
 ) -> Result<(String, Artifact), Failure> {
+    // Read first, so a bad value costs no extraction; and refused, not read as `false`: a host
+    // told the flagged text was left out must not be handed it.
+    let drop_hidden = match args.get("drop_hidden") {
+        None => false,
+        Some(v) => v
+            .as_bool()
+            .ok_or_else(|| Failure::new(INVALID_PARAMS, "`drop_hidden` must be a boolean"))?,
+    };
     let has_path = args.get("path").is_some();
     let has_representation = args.get("representation").is_some();
     let repr = match (has_path, has_representation) {
@@ -984,11 +1014,14 @@ fn tool_markdown(
     // moves — it is the same constructor with the same argument, and one of the two would have
     // been wrong.
     let profile_sha256 = repr.payload().identity.profile_sha256.clone();
-    let artifact = ethos_parser_core::to_markdown(
+    let mut options = ethos_parser_core::ProjectionOptions::default();
+    options.drop_flagged = drop_hidden;
+    let artifact = ethos_parser_core::to_markdown_with(
         &repr,
         &profile.parser_version,
         &profile_sha256,
         &profile.markdown_rule,
+        options,
     )
     .map_err(|e| Failure::from(&e))?;
 
@@ -1143,7 +1176,7 @@ mod ledger {
 
     use super::{Failure, INVALID_PARAMS};
 
-    /// How many verified digests are remembered. A constant, not a knob: MCP exposes none.
+    /// How many verified digests are remembered. A constant, not a knob.
     pub(super) const CAPACITY: usize = 64;
 
     /// The identity of one buffer: its length and the SHA-256 of every byte of it.

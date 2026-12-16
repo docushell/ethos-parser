@@ -206,7 +206,8 @@ pub const HTML_RULE_BLOCKS_V19: &str = "html-blocks-v19";
 /// [`HTML_RULE_BLOCKS_V19`] **with text drawn with no part of it on its page left out, and a box
 /// the page's edge merely cuts kept**, as
 /// [`crate::markdown::MARKDOWN_RULE_BLOCKS_V21`] leaves it out and for its reasons. The two
-/// projections answer the same question about the same page and must not disagree.
+/// projections answer the same question about the same page and must not disagree. Decision
+/// #206's count is folded in, as in Markdown.
 pub const HTML_RULE_BLOCKS_V21: &str = "html-blocks-v21";
 
 // -------------------------------------------------------------------------------------------
@@ -1186,6 +1187,13 @@ pub fn to_html_with(
     // Decision #168, as in `crate::markdown`.
     if e.boxes_written() > 0 {
         erasures.insert(crate::markdown::DRAWN_BOXES_WRITTEN, e.boxes_written());
+    }
+    // Decision #206, as in `crate::markdown`.
+    if !options.drop_flagged {
+        let written = crate::markdown::flagged_written(repr, &e.segments);
+        if written > 0 {
+            erasures.insert(crate::markdown::FLAGGED_RUNS_WRITTEN, written);
+        }
     }
     let emitted_chars = e.emitted_chars;
     let anchor_map = AnchorMap::new(e.segments, &e.markdown)?;
@@ -3081,7 +3089,17 @@ mod tests {
             plain
         );
         assert!(plain.html.contains("IGNORE"));
+        // Decision #206: the default counts the flagged run it wrote, and the option writes none.
+        let written = |a: &HtmlArtifact| {
+            a.coverage
+                .structural_erasures
+                .iter()
+                .find(|e| e.code == crate::markdown::FLAGGED_RUNS_WRITTEN)
+                .map_or(0, |e| e.count)
+        };
+        assert_eq!(written(&plain), 1);
         let a = both(&repr);
+        assert_eq!(written(&a), 0);
         assert_eq!(a.html, "<p>Pay now</p>\n");
         assert!(a
             .coverage
