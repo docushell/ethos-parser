@@ -628,6 +628,83 @@ fn markdown_through_mcp_is_the_text_the_cli_prints() {
     );
 }
 
+/// **`drop_hidden` hands a host the text `ethos-parser markdown --drop-hidden` prints, and the
+/// summary says it either way** (decision #206, which amends #36). Without the argument the host
+/// reads the flagged run and the summary counts it by name; with it the text is the CLI's with the
+/// flag and the summary names the bucket and its characters; a value that is no boolean is refused
+/// rather than read as `false`, since a host told the text was left out must not get it.
+#[test]
+fn markdown_through_mcp_drops_flagged_text_as_the_cli_does() {
+    let pdf = repo_root().join("fixtures/engine/invisible-render-mode/document.pdf");
+    let pdf = pdf.to_str().expect("utf-8");
+    let cli = |flags: &[&str]| -> Value {
+        let out = Command::new(env!("CARGO_BIN_EXE_ethos-parser"))
+            .arg("markdown")
+            .args(flags)
+            .args(["--source", pdf])
+            .output()
+            .expect("engine markdown runs");
+        assert_eq!(out.status.code(), Some(0), "markdown must succeed");
+        serde_json::from_slice(&out.stdout).expect("canonical JSON")
+    };
+    let (kept, dropped) = (cli(&[]), cli(&["--drop-hidden"]));
+    assert_ne!(
+        kept["markdown"], dropped["markdown"],
+        "the fixture hides a line"
+    );
+
+    let responses = session(&[
+        call("markdown", json!({ "path": pdf }), 1),
+        call("markdown", json!({ "path": pdf, "drop_hidden": false }), 2),
+        call("markdown", json!({ "path": pdf, "drop_hidden": true }), 3),
+        // No such file: the value is refused before the path is read.
+        call(
+            "markdown",
+            json!({ "path": "/nonexistent.pdf", "drop_hidden": "yes" }),
+            4,
+        ),
+        call("markdown", json!({ "path": pdf, "drop_hidden": null }), 5),
+    ]);
+    let view = |i: usize| {
+        let result = &responses[i]["result"];
+        assert_eq!(result["isError"], json!(false), "{result}");
+        let content = result["content"].as_array().expect("content");
+        assert_eq!(content.len(), 2, "a summary, then the text: {result}");
+        (
+            content[0]["text"].as_str().expect("summary").to_owned(),
+            content[1]["text"].clone(),
+        )
+    };
+
+    let (summary, text) = view(0);
+    assert_eq!(text, kept["markdown"], "the CLI's text, unchanged");
+    assert!(
+        summary.contains(" flagged-runs-written-v1: 1."),
+        "{summary}"
+    );
+    assert_eq!(view(1), (summary, text), "`false` is the default");
+
+    let (summary, text) = view(2);
+    assert_eq!(text, dropped["markdown"], "the CLI's text with the flag");
+    assert!(
+        summary.contains(" flagged-text-not-projected-v1: 18 character(s) in 1 node(s)."),
+        "{summary}"
+    );
+    assert!(!summary.contains("flagged-runs-written-v1"), "{summary}");
+
+    for refused in [3, 4] {
+        let result = &responses[refused]["result"];
+        assert_eq!(result["isError"], json!(true), "{result}");
+        assert!(
+            result["content"][0]["text"]
+                .as_str()
+                .expect("message")
+                .contains("`drop_hidden` must be a boolean"),
+            "{result}"
+        );
+    }
+}
+
 /// The relay boundary holds: no tool here emits a verdict, and `verify` is not among them.
 ///
 /// `docs/07-VERIFY-BOUNDARY.md` — the engine invokes a verifier, it does not verify. Wrapping the

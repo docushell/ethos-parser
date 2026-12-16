@@ -378,6 +378,11 @@ pub const MARKDOWN_RULE_BLOCKS_V19: &str = "markdown-blocks-v19";
 /// starting at 0, so each carries its neighbour's column; projecting it made the document say
 /// roughly twice what it shows. No other document on that corpus holds an off-page run, so no
 /// other document's bytes move.
+///
+/// **`-v21` carries decision #206 too, folded in**: [`FLAGGED_RUNS_WRITTEN`] joins
+/// `coverage.structural_erasures`, and no byte of the Markdown changes. Folded on `-v10`'s
+/// precedent and at its cost: no release carries `-v21`, so two commits on `main` write different
+/// artifact JSON under it on a document whose count is not zero.
 pub const MARKDOWN_RULE_BLOCKS_V21: &str = "markdown-blocks-v21";
 
 // -------------------------------------------------------------------------------------------
@@ -3840,6 +3845,20 @@ pub(crate) const PAGE_FURNITURE_NOT_PROJECTED: &str = "page-furniture-not-projec
 /// [`PAGE_FURNITURE_NOT_PROJECTED`] is, and only with the option.
 pub(crate) const FLAGGED_TEXT_NOT_PROJECTED: &str = "flagged-text-not-projected-v1";
 
+/// Flagged runs the projection WROTE (decision #206): the distinct runs [`flagged_runs`] names —
+/// the ones [`ProjectionOptions::drop_flagged`] would leave out — that a `source` segment names
+/// too. Their text is written; what does not reach it is the finding, which stays on the record,
+/// so this is a structural code and no character bucket, as [`HEADING_LEVEL_UNRESOLVED`] is.
+///
+/// **Defined by the option, not by the findings**: a flagged run the option keeps — a scan's text
+/// layer, invisible text on a page decision #205 spares, an off-page run that may show — is
+/// written and not counted. **Runs, not characters, and not the option's bucket**: a run may be
+/// one letter or a whole line, and `flagged-text-not-projected-v1` also holds flagged runs of
+/// whitespace, which no segment names, and runs the default already leaves out as off-page, so
+/// its node count can be larger. **An absent code is no clean bill**, for the first reason and
+/// because text can be hidden in a way that leaves no finding. Only without the option.
+pub(crate) const FLAGGED_RUNS_WRITTEN: &str = "flagged-runs-written-v1";
+
 /// Runs left out because the document drew them outside every page box, so no reader of the page
 /// sees them: the ones whose geometry is [`crate::GeometryAbsence::MeasuredOffPage`].
 ///
@@ -3942,8 +3961,9 @@ pub struct ProjectionOptions {
     /// the page the run lies, since it may be that picture's words. **An off-page run
     /// goes only where its measured box is known and misses the visible box**; one extract gives no
     /// box — any whose box crosses the media box's edge — stays. A run goes as though the page had not drawn it: the block around it goes
-    /// on, and a table cell keeps its other runs. Counted as `flagged-text-not-projected-v1`. See
-    /// [`flagged_runs`].
+    /// on, and a table cell keeps its other runs. Counted as `flagged-text-not-projected-v1`;
+    /// without the option, the runs it would leave out are counted as `flagged-runs-written-v1`
+    /// (decision #206). See [`flagged_runs`].
     pub drop_flagged: bool,
     /// Write every run's text without the marks for its style (decision #158): no `**`, `*`,
     /// `~~`, `<u>`, `<sup>` or `<sub>` in Markdown, no `<strong>`, `<em>`, `<s>`, `<u>`, `<sup>`
@@ -3993,6 +4013,11 @@ pub(crate) fn emitter(nodes: &[crate::Node], markup: Markup, unstyled: bool) -> 
 ///   glyph lies off the page.
 pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::BTreeSet<&str> {
     let payload = repr.payload();
+    // Most documents: nothing flagged, so no scan to test for (review of PR 94).
+    let flagged = |n| text_run_attributes(n).is_some_and(|a| !a.findings.is_empty());
+    if !payload.nodes.iter().any(flagged) {
+        return Default::default();
+    }
     type Ink = (i64, i64, i64, i64);
     let pages: std::collections::BTreeMap<u32, (Ink, &crate::NodeId)> = payload
         .pages
@@ -4005,7 +4030,8 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
         })
         .collect();
     // Each page's placed images, cut to the page, and the runs they hold.
-    let mut placed: std::collections::BTreeMap<u32, (Vec<Ink>, Vec<&str>)> = Default::default();
+    let mut placed: std::collections::BTreeMap<u32, (Vec<[i64; 4]>, Vec<&str>)> =
+        Default::default();
     // The pages holding a picture whose place the record does not state (decision #205).
     let mut unplaced: std::collections::BTreeSet<&crate::NodeId> = Default::default();
     for n in &payload.nodes {
@@ -4015,12 +4041,12 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
             match (at.rect.painted(), pages.get(&at.page)) {
                 (Some(r), Some(((x0, y0, x1, y1), _))) => {
                     let entry = placed.entry(at.page).or_default();
-                    entry.0.push((
+                    entry.0.push([
                         r.x0().max(*x0),
                         r.y0().max(*y0),
                         r.x1().min(*x1),
                         r.y1().min(*y1),
-                    ));
+                    ]);
                     entry.1.extend(a.runs_inside.iter().map(|id| id.as_str()));
                 }
                 // By the image's own page node, which is what a run's `parent` names too.
@@ -4039,7 +4065,7 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
                 // and the product wrapped either way — a scan read as covering nothing, or a
                 // small picture as covering half a page of negative area (decision #205).
                 let side = |lo: &i64, hi: &i64| (i128::from(*hi) - i128::from(*lo)).max(0);
-                2 * union_area(rects) >= side(x0, x1) * side(y0, y1)
+                2 * crate::geom::union_area(rects) >= side(x0, x1) * side(y0, y1)
             })
         })
         .flat_map(|(_, (_, runs))| runs)
@@ -4067,6 +4093,19 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
         })
         .map(|(_, n)| n.id.as_str())
         .collect()
+}
+
+/// How many of [`flagged_runs`] the projection wrote ([`FLAGGED_RUNS_WRITTEN`]). One segment may
+/// name several runs and one run several segments, so the ids are counted, not the segments.
+pub(crate) fn flagged_written(repr: &DocumentRepresentation, segments: &[Segment]) -> usize {
+    let flagged = flagged_runs(repr);
+    segments
+        .iter()
+        .filter(|s| s.kind == SegmentKind::Source)
+        .flat_map(|s| &s.node_ids)
+        .filter(|id| flagged.contains(id.as_str()))
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
 }
 
 /// Runs the document drew with no part of them on their page: the ones whose box D4-S5 measured
@@ -4114,30 +4153,6 @@ pub(crate) fn off_page_runs(repr: &DocumentRepresentation) -> std::collections::
         })
         .map(|(_, n)| n.id.as_str())
         .collect()
-}
-
-/// The area the rectangles `(x0, y0, x1, y1)` cover together, overlaps once: column by column
-/// between the x edges, the y spans each column holds merged.
-fn union_area(rects: &[(i64, i64, i64, i64)]) -> i128 {
-    let mut xs: Vec<i64> = rects.iter().flat_map(|r| [r.0, r.2]).collect();
-    xs.sort_unstable();
-    xs.dedup();
-    xs.windows(2)
-        .map(|w| {
-            let mut spans: Vec<(i64, i64)> = rects
-                .iter()
-                .filter(|r| r.0 <= w[0] && w[1] <= r.2 && r.1 < r.3)
-                .map(|r| (r.1, r.3))
-                .collect();
-            spans.sort_unstable();
-            let (mut total, mut reach) = (0_i128, i64::MIN);
-            for (lo, hi) in spans {
-                total += (i128::from(hi) - i128::from(lo.max(reach))).max(0);
-                reach = reach.max(hi);
-            }
-            total * (i128::from(w[1]) - i128::from(w[0]))
-        })
-        .sum()
 }
 
 /// Takes the runs `left` names out of every planned cell (decision #139), so the projection meets
@@ -6021,6 +6036,13 @@ pub(crate) fn markdown_of(
     // Decision #168.
     if e.boxes_written() > 0 {
         erasures.insert(DRAWN_BOXES_WRITTEN, e.boxes_written());
+    }
+    // Decision #206. With the option on no flagged run is written, so there is nothing to count.
+    if !options.drop_flagged {
+        let written = flagged_written(repr, &e.segments);
+        if written > 0 {
+            erasures.insert(FLAGGED_RUNS_WRITTEN, written);
+        }
     }
     let emitted_chars = e.emitted_chars;
     let anchor_map = AnchorMap::new(e.segments, &e.markdown)?;
@@ -15232,6 +15254,40 @@ pub(crate) mod tests {
         );
     }
 
+    /// **The default says how many flagged runs it wrote** (decision #206): the runs
+    /// `drop_flagged` would leave out, each counted once where a byte of it is written. A flagged
+    /// run of spaces writes none and is not counted, though the option's own bucket holds it; with
+    /// the option on no flagged run is written, so the code is absent; and a record with no
+    /// finding carries none, so its artifact is the one it was.
+    #[test]
+    fn flagged_runs_the_default_writes_are_counted() {
+        let lines = repr_of_placed(&[
+            ("Pay ", tagged_at(1), 7200, 7200, Some(1600), None),
+            ("IGNORE ", tagged_at(1), 8800, 7200, Some(2800), None),
+            ("now", tagged_at(1), 11600, 7200, Some(1200), None),
+            ("   ", None, 7200, 19600, Some(1600), None),
+            ("Next", None, 7200, 32000, Some(1600), None),
+        ]);
+        assert_eq!(
+            erasure(&artifact_of(lines.clone()), FLAGGED_RUNS_WRITTEN),
+            0
+        );
+
+        let repr = flagged_at(&lines, &[1, 3]);
+        let plain = artifact_of(repr.clone());
+        assert!(plain.markdown.contains("IGNORE"), "{}", plain.markdown);
+        assert_eq!(erasure(&plain, FLAGGED_RUNS_WRITTEN), 1);
+        assert_eq!(bucket(&plain, FLAGGED_TEXT_NOT_PROJECTED), None);
+
+        let dropped = artifact_with(&repr, DROP_FLAGGED);
+        assert_eq!(erasure(&dropped, FLAGGED_RUNS_WRITTEN), 0);
+        assert_eq!(
+            bucket(&dropped, FLAGGED_TEXT_NOT_PROJECTED).map(|(_, nodes)| nodes),
+            Some(2),
+            "the option's bucket counts the run of spaces too"
+        );
+    }
+
     /// **Invisible text stays where a picture's place is not known** (decision #205): a picture
     /// set through a turned matrix, or one this profile cannot express, has no rectangle, so no
     /// run is listed inside it and the half-page test has nothing to measure. The text may be that
@@ -15357,7 +15413,7 @@ pub(crate) mod tests {
     fn flagged_text_leaves_its_table_cell() {
         let repr = flagged_at(
             &repr_with_table(
-                &["Name", "Q1", "Alpha", "10", "secret", "hidden"],
+                &["Name", "Q1", "Alpha", "10", "sec|ret", "hidden"],
                 2,
                 3,
                 &[
@@ -15370,13 +15426,16 @@ pub(crate) mod tests {
             ),
             &[4, 5],
         );
+        // Decision #206: the cell's escape splits one run over several segments, counted once.
+        let plain = artifact_of(repr.clone());
+        assert_eq!(erasure(&plain, FLAGGED_RUNS_WRITTEN), 2);
         let a = artifact_with(&repr, DROP_FLAGGED);
         assert_eq!(
             a.markdown,
             "| Name | Q1 |  |\n| --- | --- | --- |\n| Alpha | 10 |  |\n"
         );
         assert!(a.coverage.balances());
-        assert_eq!(bucket(&a, FLAGGED_TEXT_NOT_PROJECTED), Some((12, 2)));
+        assert_eq!(bucket(&a, FLAGGED_TEXT_NOT_PROJECTED), Some((13, 2)));
     }
 
     /// **A word broken before flagged text left out is not closed up with it**.

@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204 and #205, on top of the `v0.67.0` line.
+#203, #204, #205 and #206, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -75,6 +75,26 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   new, on 6,545 benchmark PDFs — and no rule id, shape or profile field does. With the option,
   ParseBench content faithfulness goes 0.674397 → 0.675155 (0.675253 without it) and the
   ParseBench-2 score 0.560918 → 0.561326 (0.561179 without it).
+- **Markdown and HTML count the flagged runs `--drop-hidden` would leave out** (#206). Without
+  the option that text was written and the artifact did not say so.
+  `coverage.structural_erasures` now holds `flagged-runs-written-v1`: the runs written that the
+  option would leave out, each counted once, present only where there is one. No byte of the
+  text moves: default Markdown and HTML text, `extract` and both `--drop-hidden` artifacts are
+  byte-identical, old build against new, on 6,545 benchmark PDFs, and the new entry is the only
+  difference in the artifact JSON, on 186 of them. It counts runs, not characters, and its
+  absence is no clean bill: text can be hidden in a way that leaves no finding, and a flagged
+  run the option keeps, a scan's text layer for one, is written and not counted. No rule id,
+  shape or profile field moves, so an earlier build of `main` writes other artifact JSON under
+  `markdown-blocks-v21` and `html-blocks-v21` where the count is not zero; output kept from one
+  is re-run.
+- **`--drop-hidden` no longer costs the square of the pictures on a page** (#206). Its scan test
+  runs on every default projection now, so it sums their area in one sweep: with the option, a
+  page of 60,000 pictures goes from 8.8 s to 0.27 s, its output unchanged.
+- **MCP's `markdown` tool takes `drop_hidden`** (#206), an optional boolean. With it the text is
+  what `ethos-parser markdown --drop-hidden` prints, and the summary counts what was left out;
+  without it the text is as before, and the summary names `flagged-runs-written-v1` where there
+  is a run to count. A value that is no boolean is refused, not read as `false`. The SDKs wrap
+  no `markdown` and gain nothing.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

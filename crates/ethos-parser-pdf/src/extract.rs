@@ -289,9 +289,7 @@ fn stray_text(
 }
 
 /// Decision #161 (PR 58's review): the area `rects` cover together inside `within`, overlap
-/// counted once. A sweep across x: each rectangle enters at its left edge and leaves at its right,
-/// and a segment tree over the distinct y edges keeps the height covered between — O(n log n) in
-/// the rectangles, as a page may place tens of thousands of strips.
+/// counted once.
 fn union_area(rects: &[crate::tables::QuantRect], within: crate::tables::QuantRect) -> i128 {
     let inside: Vec<[i64; 4]> = rects
         .iter()
@@ -303,67 +301,8 @@ fn union_area(rects: &[crate::tables::QuantRect], within: crate::tables::QuantRe
                 r.y1.min(within.y1),
             ]
         })
-        .filter(|[x0, y0, x1, y1]| x0 < x1 && y0 < y1)
         .collect();
-    if inside.is_empty() {
-        return 0;
-    }
-    let mut ys: Vec<i64> = inside.iter().flat_map(|r| [r[1], r[3]]).collect();
-    ys.sort_unstable();
-    ys.dedup();
-    let mut edges: Vec<(i64, i32, usize, usize)> = Vec::with_capacity(2 * inside.len());
-    for [x0, y0, x1, y1] in &inside {
-        let (a, b) = (
-            ys.partition_point(|y| y < y0),
-            ys.partition_point(|y| y < y1),
-        );
-        edges.push((*x0, 1, a, b));
-        edges.push((*x1, -1, a, b));
-    }
-    edges.sort_unstable();
-    let mut cover = Cover {
-        ys: &ys,
-        count: vec![0; 4 * ys.len()],
-        height: vec![0; 4 * ys.len()],
-    };
-    let (mut total, mut last) = (0i128, edges[0].0);
-    for (x, enter, a, b) in edges {
-        total += i128::from(cover.height[1]) * i128::from(x - last);
-        cover.add(1, 0, ys.len() - 1, a, b, enter);
-        last = x;
-    }
-    total
-}
-
-/// [`union_area`]'s segment tree over `ys`: node `at` holds the span `ys[lo]..ys[hi]`, `count` how
-/// many rectangles cover all of it, and `height` how much of it is covered.
-struct Cover<'a> {
-    ys: &'a [i64],
-    count: Vec<i32>,
-    height: Vec<i64>,
-}
-
-impl Cover<'_> {
-    /// A rectangle over the spans `a..b` enters (`enter` 1) or leaves (-1) under node `at`.
-    fn add(&mut self, at: usize, lo: usize, hi: usize, a: usize, b: usize, enter: i32) {
-        if b <= lo || hi <= a {
-            return;
-        }
-        if a <= lo && hi <= b {
-            self.count[at] += enter;
-        } else {
-            let mid = (lo + hi) / 2;
-            self.add(2 * at, lo, mid, a, b, enter);
-            self.add(2 * at + 1, mid, hi, a, b, enter);
-        }
-        self.height[at] = if self.count[at] > 0 {
-            self.ys[hi] - self.ys[lo]
-        } else if hi - lo == 1 {
-            0
-        } else {
-            self.height[2 * at] + self.height[2 * at + 1]
-        };
-    }
+    ethos_parser_core::geom::union_area(&inside)
 }
 
 /// Whether a document declares no **author** structure — decision #29's gate
