@@ -4013,6 +4013,11 @@ pub(crate) fn emitter(nodes: &[crate::Node], markup: Markup, unstyled: bool) -> 
 ///   glyph lies off the page.
 pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::BTreeSet<&str> {
     let payload = repr.payload();
+    // Most documents: nothing flagged, so no scan to test for (review of PR 94).
+    let flagged = |n| text_run_attributes(n).is_some_and(|a| !a.findings.is_empty());
+    if !payload.nodes.iter().any(flagged) {
+        return Default::default();
+    }
     type Ink = (i64, i64, i64, i64);
     let pages: std::collections::BTreeMap<u32, (Ink, &crate::NodeId)> = payload
         .pages
@@ -4025,7 +4030,8 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
         })
         .collect();
     // Each page's placed images, cut to the page, and the runs they hold.
-    let mut placed: std::collections::BTreeMap<u32, (Vec<Ink>, Vec<&str>)> = Default::default();
+    let mut placed: std::collections::BTreeMap<u32, (Vec<[i64; 4]>, Vec<&str>)> =
+        Default::default();
     // The pages holding a picture whose place the record does not state (decision #205).
     let mut unplaced: std::collections::BTreeSet<&crate::NodeId> = Default::default();
     for n in &payload.nodes {
@@ -4035,12 +4041,12 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
             match (at.rect.painted(), pages.get(&at.page)) {
                 (Some(r), Some(((x0, y0, x1, y1), _))) => {
                     let entry = placed.entry(at.page).or_default();
-                    entry.0.push((
+                    entry.0.push([
                         r.x0().max(*x0),
                         r.y0().max(*y0),
                         r.x1().min(*x1),
                         r.y1().min(*y1),
-                    ));
+                    ]);
                     entry.1.extend(a.runs_inside.iter().map(|id| id.as_str()));
                 }
                 // By the image's own page node, which is what a run's `parent` names too.
@@ -4059,7 +4065,7 @@ pub(crate) fn flagged_runs(repr: &DocumentRepresentation) -> std::collections::B
                 // and the product wrapped either way — a scan read as covering nothing, or a
                 // small picture as covering half a page of negative area (decision #205).
                 let side = |lo: &i64, hi: &i64| (i128::from(*hi) - i128::from(*lo)).max(0);
-                2 * union_area(rects) >= side(x0, x1) * side(y0, y1)
+                2 * crate::geom::union_area(rects) >= side(x0, x1) * side(y0, y1)
             })
         })
         .flat_map(|(_, (_, runs))| runs)
@@ -4147,30 +4153,6 @@ pub(crate) fn off_page_runs(repr: &DocumentRepresentation) -> std::collections::
         })
         .map(|(_, n)| n.id.as_str())
         .collect()
-}
-
-/// The area the rectangles `(x0, y0, x1, y1)` cover together, overlaps once: column by column
-/// between the x edges, the y spans each column holds merged.
-fn union_area(rects: &[(i64, i64, i64, i64)]) -> i128 {
-    let mut xs: Vec<i64> = rects.iter().flat_map(|r| [r.0, r.2]).collect();
-    xs.sort_unstable();
-    xs.dedup();
-    xs.windows(2)
-        .map(|w| {
-            let mut spans: Vec<(i64, i64)> = rects
-                .iter()
-                .filter(|r| r.0 <= w[0] && w[1] <= r.2 && r.1 < r.3)
-                .map(|r| (r.1, r.3))
-                .collect();
-            spans.sort_unstable();
-            let (mut total, mut reach) = (0_i128, i64::MIN);
-            for (lo, hi) in spans {
-                total += (i128::from(hi) - i128::from(lo.max(reach))).max(0);
-                reach = reach.max(hi);
-            }
-            total * (i128::from(w[1]) - i128::from(w[0]))
-        })
-        .sum()
 }
 
 /// Takes the runs `left` names out of every planned cell (decision #139), so the projection meets

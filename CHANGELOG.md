@@ -87,6 +87,9 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   shape or profile field moves, so an earlier build of `main` writes other artifact JSON under
   `markdown-blocks-v21` and `html-blocks-v21` where the count is not zero; output kept from one
   is re-run.
+- **`--drop-hidden` no longer costs the square of the pictures on a page** (#206). Its scan test
+  runs on every default projection now, so it sums their area in one sweep: with the option, a
+  page of 60,000 pictures goes from 8.8 s to 0.27 s, its output unchanged.
 - **MCP's `markdown` tool takes `drop_hidden`** (#206), an optional boolean. With it the text is
   what `ethos-parser markdown --drop-hidden` prints, and the summary counts what was left out;
   without it the text is as before, and the summary names `flagged-runs-written-v1` where there
