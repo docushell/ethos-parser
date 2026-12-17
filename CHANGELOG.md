@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206 and #207, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207 and #208, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -122,6 +122,16 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   with as many bytes as it says: the page read as blank or cut short, `complete`, and the font's
   codes as letters its own map denies. A lost page is declared as `page-not-read`, as any other. A
   `/CIDToGIDMap` not read is no longer taken for the identity.
+- **A few hundred bytes of PDF no longer abort the process** (#208). `lopdf` resolves an indirect
+  `/Length` while it reads the stream, and follows one that leads back to itself through an object
+  stream until the stack overflows, which no caller can catch: 428 bytes were enough to end
+  `ethos-parser`, or any process that links the crate. Every such chain is now followed first, and
+  one through more than 16 objects refuses the file, `malformed`, exit 2. A file needs two at
+  most. The cross-reference sections are now read before `lopdf` loads the file, so where one
+  cannot be read the message names it, where it was `lopdf`'s "invalid file trailer". Such a file
+  still exits 2, but its error code can change: a locked one was `encrypted` and is `malformed`. A
+  name inside a comment no longer costs the square of the file at open: 300 KB of `/W%` took 6 s
+  and takes 0.01 s.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. No rule
   id, shape or profile field moves.

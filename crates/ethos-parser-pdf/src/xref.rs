@@ -420,6 +420,15 @@ fn find_xref_tables(bytes: &[u8]) -> Vec<usize> {
     out
 }
 
+/// The offset `lopdf` starts reading at: what the last `startxref` before the last `%%EOF` says.
+pub(crate) fn start(bytes: &[u8]) -> Option<usize> {
+    let bytes = &bytes[..find_last(bytes, b"%%EOF")?];
+    let at = find_last(bytes, b"startxref")? + b"startxref".len();
+    let at = crate::freed::space(bytes, at);
+    let at = at + usize::from(bytes.get(at) == Some(&b'+'));
+    usize::try_from(crate::freed::uint(bytes, at)?.0).ok()
+}
+
 /// The integer `startxref` declares.
 fn startxref_offset(bytes: &[u8]) -> Option<usize> {
     let at = find_last(bytes, b"startxref")?;
@@ -791,6 +800,16 @@ mod tests {
              the repair branching on the backend's window, which would make a widened window \
              silently change which documents are trimmed"
         );
+    }
+
+    /// `lopdf` reads the last `startxref` before the last `%%EOF`, its offset signed or not.
+    #[test]
+    fn the_newest_section_starts_where_the_backend_starts() {
+        let at = |tail: &str| start(format!("startxref\n7\n{tail}").as_bytes());
+        assert_eq!(at("startxref\n+9\n%%EOF\n"), Some(9));
+        assert_eq!(at("%%EOF\nstartxref\n9\n"), Some(7));
+        assert_eq!(at("startxref\n-9\n%%EOF\n"), None);
+        assert_eq!(at("startxref\n9\n"), None);
     }
 
     #[test]

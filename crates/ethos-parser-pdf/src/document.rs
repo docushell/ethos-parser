@@ -24,11 +24,13 @@
 //! `classify` takes `&Document` today; M3's `extract` will take the same `&Document`. Nothing
 //! below the CLI opens a file.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::Path;
 use std::sync::Arc;
 
 use ethos_parser_core::{EngineError, Profile, Sha256Hex};
+
+use crate::freed::Sections;
 
 /// A PDF that has been read, validated as a PDF, and parsed once.
 ///
@@ -123,7 +125,8 @@ impl Document {
     ///   never folded into "malformed" or "complex": a human can supply a password, and no amount
     ///   of retrying fixes it otherwise. This check is explicit because `lopdf` *succeeds* on an
     ///   encrypted document and reports zero pages, which would otherwise read as an empty
-    ///   document rather than a locked one.
+    ///   document rather than a locked one. A locked document whose cross-reference sections
+    ///   cannot be read is malformed: `lopdf` never loads it.
     /// - [`EngineError::Malformed`] — the document violates the PDF specification. Includes the
     ///   known-hostile `synthetic/table-regular-grid`, whose xref entries are 19 bytes where PDF
     ///   32000-1 §7.5.4 requires 20.
@@ -139,13 +142,10 @@ impl Document {
         // Before `lopdf` reads a byte. It allocates a cross-reference stream's `/W` field widths
         // before reading the stream, and a failed allocation aborts the process: no `Result` and
         // no `catch_unwind` survives it, so one 454-byte file ended an MCP session (review
-        // 2026-09-26).
-        if let Some((at, entry)) = wide_w_entry(bytes) {
-            return Err(EngineError::ResourceLimit {
-                limit: format!("/W entry {entry} at byte {at}"),
-                configured: W_ENTRY_MAX.to_string(),
-            });
-        }
+        // 2026-09-26). It resolves an indirect `/Length` while it reads the stream, and a stack
+        // that overflows aborts the process too: [`Sections::read`] follows each number first
+        // (decision #208).
+        let lengths = scan_names(bytes)?;
 
         // The document as written, first. The repairs are a fallback and nothing else: a
         // well-formed document never goes near them, so the common path is byte-for-byte the v0
@@ -153,14 +153,13 @@ impl Document {
         // both repairs** — neither is reachable except through the `Err` arm, so no document that
         // loads as written can be altered by either, whatever its bytes look like.
         let mut loaded = std::borrow::Cow::Borrowed(bytes);
-        let (mut inner, repaired) = match load(bytes) {
-            Ok(doc) => (doc, Repaired::default()),
+        let (mut inner, sections, repaired) = match read_and_load(bytes, &lengths) {
+            Ok((doc, sections)) => (doc, sections, Repaired::default()),
             Err(original) => {
-                let original = map_lopdf_error(original);
-                match Self::repair_and_reload(bytes, profile, &original) {
-                    Some((doc, repaired, fixed)) => {
+                match Self::repair_and_reload(bytes, &lengths, profile, &original) {
+                    Some((doc, sections, repaired, fixed)) => {
                         loaded = fixed.into();
-                        (doc, repaired)
+                        (doc, sections, repaired)
                     }
                     // The ORIGINAL error, not one about the repair. A caller asked why this
                     // document failed; "the repair did not apply" answers a question nobody
@@ -183,7 +182,15 @@ impl Document {
         // object a later revision deleted loaded from an older section because `lopdf` records no
         // free entry (review 2026-09-26). Read as live, a deleted comment or redacted text is
         // evidence, and a writer puts it back on the page.
-        let sections = crate::freed::Sections::read(&loaded, inner.xref_start)?;
+        if let Some((number, generation)) = sections.lost {
+            return Err(EngineError::Malformed {
+                what: "pdf object".into(),
+                detail: format!(
+                    "object {number} {generation} R is in use in the cross-reference table and did \
+                     not load"
+                ),
+            });
+        }
         if let Some((number, generation)) = sections
             .deleted
             .iter()
@@ -202,7 +209,7 @@ impl Document {
             // The kind of section a writer gives a copy stays the file's own.
             let kind = inner.reference_table.cross_reference_type;
             drop(inner);
-            inner = sections.reload(&loaded).map_err(map_lopdf_error)?;
+            inner = sections.reload(&loaded)?;
             inner.reference_table.cross_reference_type = kind;
         }
         // `lopdf` unpacks all an object stream holds, listed or not, in a file that is not
@@ -230,7 +237,7 @@ impl Document {
             // An object `lopdf` did not decrypt keeps its ciphertext, which every later stage reads
             // as text: one annotation's `/Contents` a byte short was read as its text, `extracted`,
             // exit 0 (review 2026-09-26).
-            decrypt_again(bytes, &mut inner)?;
+            decrypt_again(&loaded, &mut inner)?;
         }
 
         // `lopdf` drops an object it cannot parse, and leaves a stream whose `/Length` it could not
@@ -323,7 +330,8 @@ impl Document {
 
     /// The two bounded repairs, attempted only after a normal parse failed.
     ///
-    /// Returns the document, what was repaired, and the repaired bytes it loaded from.
+    /// Returns the document, what its sections say, what was repaired, and the repaired bytes it
+    /// loaded from.
     ///
     /// Returns `None` — leaving the caller to report the original error — when the profile
     /// disables the repairs, when the failure is not a structural one, or when every
@@ -346,9 +354,10 @@ impl Document {
     /// pins its survivors.
     fn repair_and_reload(
         bytes: &[u8],
+        lengths: &BTreeSet<u32>,
         profile: &Profile,
         original: &EngineError,
-    ) -> Option<(lopdf::Document, Repaired, Vec<u8>)> {
+    ) -> Option<(lopdf::Document, Sections, Repaired, Vec<u8>)> {
         if !profile.xref_repair.is_enabled() {
             return None;
         }
@@ -371,9 +380,10 @@ impl Document {
 
         // The trim alone may be the whole repair.
         if bytes_trimmed_after_eof.is_some() {
-            if let Ok(doc) = load(candidate) {
+            if let Ok((doc, sections)) = read_and_load(candidate, lengths) {
                 return Some((
                     doc,
+                    sections,
                     Repaired {
                         xref_entries_padded: None,
                         bytes_trimmed_after_eof,
@@ -386,9 +396,10 @@ impl Document {
         let repair = crate::xref::repair_xref(candidate).ok()?;
         // The repaired bytes must parse cleanly. If they do not, the document had something else
         // wrong with it and the original error is still the honest answer.
-        let doc = load(&repair.bytes).ok()?;
+        let (doc, sections) = read_and_load(&repair.bytes, lengths).ok()?;
         Some((
             doc,
+            sections,
             Repaired {
                 xref_entries_padded: Some(repair.entries_padded),
                 bytes_trimmed_after_eof,
@@ -477,12 +488,24 @@ struct Repaired {
 /// `lopdf`'s load, each object and cross-reference stream it decodes held to
 /// [`crate::budget::MAX_DECODED_BYTES`] (review 2026-09-25). An object stream past it is
 /// dropped rather than refused, and [`unloaded_in_use`] refuses every object it held.
-pub(crate) fn load(bytes: &[u8]) -> Result<lopdf::Document, lopdf::Error> {
+///
+/// Called on bytes whose sections [`Sections::read`] read, or that [`Sections::reload`] states, and
+/// on no other: what it refuses, this would not return from.
+pub(crate) fn load(bytes: &[u8]) -> Result<lopdf::Document, EngineError> {
     let options = lopdf::LoadOptions::with_max_decompressed_size(crate::budget::MAX_DECODED_BYTES);
-    lopdf::Document::load_mem_with_options(bytes, options)
+    lopdf::Document::load_mem_with_options(bytes, options).map_err(map_lopdf_error)
 }
 
-fn map_lopdf_error(e: lopdf::Error) -> EngineError {
+/// What the sections of `bytes` say, and the document `lopdf` loads from them.
+fn read_and_load(
+    bytes: &[u8],
+    lengths: &BTreeSet<u32>,
+) -> Result<(lopdf::Document, Sections), EngineError> {
+    let sections = Sections::read(bytes, lengths)?;
+    Ok((load(bytes)?, sections))
+}
+
+pub(crate) fn map_lopdf_error(e: lopdf::Error) -> EngineError {
     use lopdf::Error as L;
     match e {
         L::Decompress(lopdf::DecompressError::MemoryLimitExceeded { limit }) => {
@@ -524,74 +547,108 @@ fn map_lopdf_error(e: lopdf::Error) -> EngineError {
 ///
 /// `lopdf` 0.44 reads a cross-reference stream by zero-allocating one buffer per field width
 /// (`parser_aux.rs:568`), so `/W [70368744177664 4 2]` asks for 64 TiB. No cross-reference field
-/// is wider than 8 bytes, but [`wide_w_entry`] reads every `/W` in the file, and a CIDFont's `/W`
+/// is wider than 8 bytes, but [`scan_names`] reads every `/W` in the file, and a CIDFont's `/W`
 /// opens with CIDs and glyph widths. 2^20 sits far above those and far below any allocation a
 /// machine refuses: three buffers of 1 MiB at most.
 const W_ENTRY_MAX: i64 = 1 << 20;
 
-/// The first of a `/W` array's first three integers above [`W_ENTRY_MAX`], as its byte offset
-/// and its text.
+/// Every number a `/Length` in `bytes` names by a reference, or the refusal of a `/W` entry above
+/// [`W_ENTRY_MAX`].
 ///
-/// **Every `/W` in the file**, not only a cross-reference stream's: `lopdf` decodes whatever
-/// stream `startxref`, `/Prev` or `/XRefStm` names, `/Type /XRef` or not, and those offsets can
-/// point anywhere. The name, the whitespace and the `%` comments are read as `lopdf` reads them,
-/// so `/#57` is `/W` too. An integer too long for `i64` counts as above the ceiling.
-fn wide_w_entry(bytes: &[u8]) -> Option<(usize, String)> {
-    const WHITESPACE: &[u8] = b" \t\n\r\0\x0c";
-    let skip_space = |mut i: usize| {
-        while let Some(&c) = bytes.get(i) {
-            if c == b'%' {
-                while bytes.get(i).is_some_and(|c| !b"\r\n".contains(c)) {
-                    i += 1;
-                }
-            } else if WHITESPACE.contains(&c) {
-                i += 1;
-            } else {
-                break;
-            }
+/// **Every name in the file**, read once and before `lopdf` reads a byte: it decodes whatever
+/// stream `startxref`, `/Prev` or `/XRefStm` names, `/Type /XRef` or not, and reads an object at
+/// any offset a section states, and those can point anywhere.
+fn scan_names(bytes: &[u8]) -> Result<BTreeSet<u32>, EngineError> {
+    use crate::freed::{after, space, uint};
+    // Where each run of comments read so far starts and ends: a name may stand in one, so a run
+    // read again for every name in it costs the square of the file.
+    let mut comments = BTreeMap::new();
+    let line_end = |c: &u8| b"\r\n".contains(c);
+    let last_line = bytes.iter().rposition(line_end).map_or(0, |i| i + 1);
+    let mut skip = |i: usize| {
+        let blank = |c: &&u8| b" \t\n\r\0\x0c".contains(c);
+        let at = i + bytes[i..].iter().take_while(blank).count();
+        // As [`space`], which passes no comment without a line end.
+        if bytes.get(at) != Some(&b'%') || at >= last_line {
+            return at;
         }
-        i
+        let read = comments.range(..=at).next_back().map(|(_, &end)| end);
+        read.filter(|&end| at < end).unwrap_or_else(|| {
+            let end = space(bytes, at);
+            comments.insert(at, end);
+            end
+        })
     };
+    let mut lengths = BTreeSet::new();
     for at in (0..bytes.len()).filter(|&i| bytes[i] == b'/') {
-        let name = &bytes[at + 1..];
-        let len = match name {
-            [b'W', ..] => 1,
-            [b'#', b'5', b'7', ..] => 3,
-            _ => continue,
+        if let Some((at, entry)) = wide_w_entry(bytes, at, &mut skip) {
+            return Err(EngineError::ResourceLimit {
+                limit: format!("/W entry {entry} at byte {at}"),
+                configured: W_ENTRY_MAX.to_string(),
+            });
+        }
+        let mut reference = || {
+            let (number, i) = uint(bytes, skip(name_end(bytes, at, b"Length")?))?;
+            let (_, i) = uint(bytes, skip(i))?;
+            after(bytes, skip(i), b"R")?;
+            u32::try_from(number).ok()
         };
-        // `/Width` and `/W2` are other names: a name runs to whitespace or a delimiter.
-        if name
-            .get(len)
-            .is_some_and(|c| !WHITESPACE.contains(c) && !b"()<>[]{}/%".contains(c))
-        {
-            continue;
-        }
-        let mut i = skip_space(at + 1 + len);
-        if bytes.get(i) != Some(&b'[') {
-            continue;
-        }
-        i += 1;
-        for _ in 0..3 {
-            i = skip_space(i);
-            let sign = usize::from(bytes.get(i).is_some_and(|c| b"+-".contains(c)));
-            let digits = bytes[i + sign..]
-                .iter()
-                .take_while(|c| c.is_ascii_digit())
-                .count();
-            let end = i + sign + digits;
-            // A real, a reference or a nested array: `lopdf` reads no width from this array.
-            if digits == 0 || bytes.get(end) == Some(&b'.') {
-                break;
+        lengths.extend(reference());
+    }
+    Ok(lengths)
+}
+
+/// Where `name` ends in the name whose `/` is at `at`, if it starts with it. A byte may be written
+/// as `#` and two hexadecimal digits, as `lopdf` reads it, so `/#57` is `/W`. What follows is the
+/// caller's to check: a `/W` needs `[`, which `/Width` has not.
+fn name_end(bytes: &[u8], at: usize, name: &[u8]) -> Option<usize> {
+    let mut i = at + 1;
+    for byte in name {
+        i += match bytes.get(i..)? {
+            [b, ..] if b == byte => 1,
+            [b'#', hex @ ..] => {
+                let hex = std::str::from_utf8(hex.get(..2)?).ok()?;
+                (u8::from_str_radix(hex, 16).ok()? == *byte).then_some(3)?
             }
-            let text = &bytes[i..end];
-            let value = std::str::from_utf8(text)
-                .ok()
-                .and_then(|t| t.parse::<i64>().ok());
-            if value.is_none_or(|v| v > W_ENTRY_MAX) {
-                return Some((i, String::from_utf8_lossy(text).into_owned()));
-            }
-            i = end;
+            _ => return None,
+        };
+    }
+    Some(i)
+}
+
+/// The first of the first three integers above [`W_ENTRY_MAX`] in the array of the `/W` whose `/`
+/// is at `at`, as its byte offset and its text. An integer too long for `i64` counts as above the
+/// ceiling. `skip` is where white space and comments end.
+fn wide_w_entry(
+    bytes: &[u8],
+    at: usize,
+    skip: &mut impl FnMut(usize) -> usize,
+) -> Option<(usize, String)> {
+    let mut i = skip(name_end(bytes, at, b"W")?);
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    i += 1;
+    for _ in 0..3 {
+        i = skip(i);
+        let sign = usize::from(bytes.get(i).is_some_and(|c| b"+-".contains(c)));
+        let digits = bytes[i + sign..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        let end = i + sign + digits;
+        // A real, a reference or a nested array: `lopdf` reads no width from this array.
+        if digits == 0 || bytes.get(end) == Some(&b'.') {
+            break;
         }
+        let text = &bytes[i..end];
+        let value = std::str::from_utf8(text)
+            .ok()
+            .and_then(|t| t.parse::<i64>().ok());
+        if value.is_none_or(|v| v > W_ENTRY_MAX) {
+            return Some((i, String::from_utf8_lossy(text).into_owned()));
+        }
+        i = end;
     }
     None
 }
@@ -1006,6 +1063,23 @@ fn walk_page_tree(doc: &lopdf::Document) -> Result<Vec<(u32, lopdf::ObjectId)>, 
 mod tests {
     use super::*;
     use crate::test_support::{bench_fixture, conformance_fixture};
+
+    /// **A name is read in time that grows with the file**, whatever comments stand behind it.
+    /// Each shape took minutes where each name read on to the end of the comments.
+    #[test]
+    fn names_in_comments_are_read_once() {
+        for shape in ["/Length%", "/W%", "%/Length\n", "%/W\n"] {
+            let lengths = scan_names(format!("{}\n5 0 R", shape.repeat(200_000)).as_bytes());
+            let last = lengths
+                .expect("no /W entry")
+                .into_iter()
+                .collect::<Vec<_>>();
+            assert_eq!(last.is_empty(), shape.contains('W'), "{shape}");
+        }
+        let names = "%/W".repeat(50_000);
+        let staged = format!("/W{names}\n[1 {names}\n2 {names}\n9999999]");
+        assert!(scan_names(staged.as_bytes()).is_err());
+    }
 
     /// **Whether an object is written as a stream is read past its dictionary's strings,
     /// hex strings and comments**, so a `>>` or a `stream` inside one decides

@@ -50,6 +50,8 @@ use lopdf::content::{Content, Operation};
 use lopdf::xref::{decode_xref_stream_with_limit, Xref, XrefEntry};
 use lopdf::{Dictionary, Object, ObjectId, Stream};
 
+use crate::document::{load, map_lopdf_error};
+
 /// What a section says of each number it names: where the object is, or `None` for a free entry.
 type Mentions = HashMap<u32, Option<XrefEntry>>;
 
@@ -59,18 +61,38 @@ pub(crate) struct Sections {
     newest: Mentions,
     /// Every number whose newest entry is free and that an older section lists in use.
     pub(crate) deleted: BTreeSet<u32>,
+    /// The first object in use whose newest copy, at an offset, cannot be read and whose older one
+    /// an object stream holds, where `lopdf` keeps that one.
+    pub(crate) lost: Option<ObjectId>,
     /// The newest section's dictionary.
     trailer: Dictionary,
 }
 
+/// How many other objects the one a `/Length` names may be read through. A length stored in an
+/// object stream is read through that stream and the integer its own `/Length` names (PDF 32000-1
+/// §7.5.7), so no file needs more than two. `lopdf` reads each on the stack: 1,024 fit a 2 MiB one
+/// in a debug build.
+const MAX_LENGTH_READS: usize = 16;
+
 impl Sections {
-    /// The chain of sections that starts at byte `at` of `bytes`.
+    /// The sections of `bytes`, read before `lopdf` loads them. `lengths` is every number a
+    /// `/Length` in them names.
     ///
     /// # Errors
     ///
     /// [`EngineError::Malformed`], naming the byte of a section that was not read, or that names
-    /// one, or an object `lopdf` can only have read from an older section.
-    pub(crate) fn read(bytes: &[u8], mut at: usize) -> Result<Self, EngineError> {
+    /// one, or a `/Length` `lopdf` would follow until its stack overflows, which no `Result`
+    /// survives. [`EngineError::ResourceLimit`] for a section that decodes past its budget, and
+    /// [`EngineError::Unsupported`] for one behind a filter `lopdf` does not decode.
+    pub(crate) fn read(bytes: &[u8], lengths: &BTreeSet<u32>) -> Result<Self, EngineError> {
+        let no_start = || EngineError::Malformed {
+            what: "cross-reference section".into(),
+            detail: "no `startxref` before the last `%%EOF` names one".into(),
+        };
+        let mut at = crate::xref::start(bytes).ok_or_else(no_start)?;
+        // The table `lopdf` loads by at first, which reads the newest section's `/XRefStm` after the
+        // section next older, and no other's.
+        let (mut by_lopdf, mut behind) = (Mentions::new(), Mentions::new());
         let mut newest = Mentions::new();
         let (mut deleted, mut moved) = (BTreeSet::new(), BTreeSet::new());
         let mut first = None;
@@ -83,7 +105,7 @@ impl Sections {
                      or replaces is not known"
                 ),
             };
-            let (table, trailer) = section(bytes, at).ok_or_else(unread)?;
+            let (table, trailer) = section(bytes, at)?.ok_or_else(unread)?;
             let offset = |key: &[u8]| match trailer.get(key) {
                 Err(_) | Ok(Object::Null) => Ok(None),
                 Ok(o) => {
@@ -94,9 +116,14 @@ impl Sections {
             // Read as the section next older than its table, whose free entries it does not undo.
             // A stream read before has nothing to add.
             let hidden = match offset(b"XRefStm")? {
-                Some(s) if streams.insert(s) => section(bytes, s).ok_or_else(unread)?.0,
+                Some(s) if streams.insert(s) => section(bytes, s)?.ok_or_else(unread)?.0,
                 _ => Mentions::new(),
             };
+            merge(&mut by_lopdf, &table);
+            merge(&mut by_lopdf, &std::mem::take(&mut behind));
+            if first.is_none() {
+                behind.clone_from(&hidden);
+            }
             for (number, entry) in table.into_iter().chain(hidden) {
                 // Byte 0 is `%PDF-`: a row in use there places no object, and a reference to it is
                 // null (PDF 32000-1 §7.3.10), as qpdf and pdf.js read it.
@@ -118,31 +145,31 @@ impl Sections {
             first.get_or_insert(trailer);
             match prev {
                 Some(prev) => at = prev,
-                None => break,
-            }
-        }
-        // Where `lopdf` cannot read the newer copy, at an offset, it keeps the older one that an
-        // object stream still holds.
-        for number in moved {
-            if let Some(Some(XrefEntry::Normal { offset, generation })) = newest.get(&number) {
-                let written = bytes.get(*offset as usize..).filter(|written| {
-                    object_id_at(written, 0) == Some((number, *generation))
-                        && object(written).is_some()
-                });
-                if written.is_none() {
-                    return Err(EngineError::Malformed {
-                        what: "pdf object".into(),
-                        detail: format!(
-                            "object {number} {generation} R is in use in the cross-reference table \
-                             and did not load"
-                        ),
-                    });
+                None => {
+                    // `lopdf` reads no `/XRefStm` of a trailer without a `/Prev`.
+                    behind.clear();
+                    break;
                 }
             }
         }
+        merge(&mut by_lopdf, &behind);
+        // [`Sections::reload`] loads by the newest entries.
+        lengths_end(bytes, lengths, [&by_lopdf, &newest])?;
+        // Where `lopdf` cannot read the newer copy, at an offset, it keeps the older one that an
+        // object stream still holds.
+        let lost = moved.into_iter().find_map(|number| {
+            let Some(XrefEntry::Normal { offset, generation }) = newest.get(&number)? else {
+                return None;
+            };
+            let id = (number, *generation);
+            let written = bytes.get(*offset as usize..).unwrap_or_default();
+            let read = object_id_at(written, 0) == Some(id) && object(written).is_some();
+            (!read).then_some(id)
+        });
         Ok(Self {
             newest,
             deleted,
+            lost,
             trailer: first.unwrap_or_default(),
         })
     }
@@ -191,7 +218,7 @@ impl Sections {
     /// # Errors
     ///
     /// As `lopdf`'s load.
-    pub(crate) fn reload(&self, bytes: &[u8]) -> Result<lopdf::Document, lopdf::Error> {
+    pub(crate) fn reload(&self, bytes: &[u8]) -> Result<lopdf::Document, EngineError> {
         let (mut index, mut rows) = (Vec::new(), Vec::new());
         for (number, entry) in self.in_use() {
             index.extend([i64::from(number).into(), 1.into()]);
@@ -207,10 +234,72 @@ impl Sections {
         let section = Object::Stream(Stream::new(trailer, rows));
         // `lopdf` exports no writer of one object, so it is written as an operator's operand.
         let operations = vec![Operation::new("endobj", vec![section])];
-        let section = Content { operations }.encode()?;
+        let section = Content { operations }.encode().map_err(map_lopdf_error)?;
         let end = format!("\nstartxref\n{}\n%%EOF\n", bytes.len() + 1);
-        crate::document::load(&[bytes, b"\n0 0 obj ", &section, end.as_bytes()].concat())
+        load(&[bytes, b"\n0 0 obj ", &section, end.as_bytes()].concat())
     }
+}
+
+/// Add what `said` lists in use and `table` does not, as `lopdf` merges an older section.
+fn merge(table: &mut Mentions, said: &Mentions) {
+    for (&number, entry) in said.iter().filter(|(_, entry)| entry.is_some()) {
+        table.entry(number).or_insert_with(|| entry.clone());
+    }
+}
+
+/// Refuse a `/Length` that `lopdf`, loading by one of `tables`, reads through more than
+/// [`MAX_LENGTH_READS`] other objects (decision #208). `lengths` is every number one names.
+///
+/// `lopdf` resolves an indirect `/Length` while it reads the stream. It stops at an object it is
+/// already reading, but 0.44 starts that list anew at each object stream (`reader.rs`,
+/// `get_compressed_object`): one that holds its own length is followed for ever.
+fn lengths_end(
+    bytes: &[u8],
+    lengths: &BTreeSet<u32>,
+    tables: [&Mentions; 2],
+) -> Result<(), EngineError> {
+    // The stream at an offset, where one is, and the object its `/Length` names.
+    let stream_at = |offset: u32| {
+        let written = bytes.get(offset as usize..)?;
+        let stream = object(written)?;
+        let length = stream.as_stream().ok()?.dict.get(b"Length").ok()?;
+        Some((object_id_at(written, 0)?, length.as_reference().ok()?.0))
+    };
+    let mut streams = HashMap::new();
+    for (table, &length) in tables
+        .iter()
+        .flat_map(|table| lengths.iter().map(move |length| (table, length)))
+    {
+        let (mut number, mut reading, mut reads) = (length, Vec::new(), 0);
+        while !reading.contains(&number) {
+            reading.push(number);
+            number = match table.get(&number) {
+                Some(Some(XrefEntry::Compressed { container, .. })) => {
+                    reading.clear();
+                    *container
+                }
+                Some(&Some(XrefEntry::Normal { offset, generation })) => {
+                    match *streams.entry(offset).or_insert_with(|| stream_at(offset)) {
+                        Some((id, next)) if id == (number, generation) => next,
+                        // `lopdf` reads no object whose header states another.
+                        _ => break,
+                    }
+                }
+                _ => break,
+            };
+            reads += 1;
+            if reads > MAX_LENGTH_READS {
+                return Err(EngineError::Malformed {
+                    what: "pdf object".into(),
+                    detail: format!(
+                        "object {length}, which a /Length names, is read through more than \
+                         {MAX_LENGTH_READS} others"
+                    ),
+                });
+            }
+        }
+    }
+    Ok(())
 }
 
 /// Every string of `object` set to be written in hexadecimal: `lopdf` writes a literal one in time
@@ -246,11 +335,11 @@ fn object(bytes: &[u8]) -> Option<Object> {
 }
 
 /// What one section says and its dictionary, its `/XRefStm` not followed.
-fn section(bytes: &[u8], at: usize) -> Option<(Mentions, Dictionary)> {
-    let section = bytes.get(at..)?;
+fn section(bytes: &[u8], at: usize) -> Result<Option<(Mentions, Dictionary)>, EngineError> {
+    let section = bytes.get(at..).unwrap_or_default();
     match section.strip_prefix(b"xref") {
-        Some(rows) => table(rows),
-        None => stream(section),
+        Some(rows) => Ok(table(rows)),
+        None => stream(section).transpose(),
     }
 }
 
@@ -305,7 +394,7 @@ fn row(bytes: &[u8], i: usize) -> Option<(Option<XrefEntry>, usize)> {
 
 /// The rows and dictionary of the cross-reference stream `bytes` start with, by the decoder
 /// `lopdf` reads it with at load, which names the rows in use: every other number it covers is free.
-fn stream(bytes: &[u8]) -> Option<(Mentions, Dictionary)> {
+fn stream(bytes: &[u8]) -> Option<Result<(Mentions, Dictionary), EngineError>> {
     let Object::Stream(stream) = object(bytes)? else {
         return None;
     };
@@ -320,7 +409,15 @@ fn stream(bytes: &[u8]) -> Option<(Mentions, Dictionary)> {
     let size = stream.dict.get(b"Size").and_then(Object::as_i64).ok()?;
     let index = ints(b"Index").unwrap_or_else(|| vec![0, size]);
     let limit = Some(crate::budget::MAX_DECODED_BYTES);
-    let (in_use, dict) = decode_xref_stream_with_limit(stream, limit).ok()?;
+    let (in_use, dict) = match decode_xref_stream_with_limit(stream, limit).map_err(map_lopdf_error)
+    {
+        Ok(read) => read,
+        Err(e @ (EngineError::ResourceLimit { .. } | EngineError::Unsupported { .. })) => {
+            return Some(Err(e))
+        }
+        // Not read, and the caller names the section.
+        Err(_) => return None,
+    };
     let mut mentions: Mentions = index
         .chunks_exact(2)
         .flat_map(|pair| pair[0]..pair[0].saturating_add(pair[1]))
@@ -332,7 +429,7 @@ fn stream(bytes: &[u8]) -> Option<(Mentions, Dictionary)> {
             .into_iter()
             .map(|(n, entry)| (n, Some(entry))),
     );
-    Some((mentions, dict))
+    Some(Ok((mentions, dict)))
 }
 
 /// The `N G` of the indirect object at `at`, by `lopdf`'s rule: `space`, then `N`, `space`, `G`,

@@ -2870,6 +2870,44 @@ fn an_object_stream_decoding_past_the_ceiling_is_refused_at_open() {
     );
 }
 
+/// **A cross-reference stream that decodes past the ceiling is refused for its size** (decision
+/// #208), and not as one that is malformed, wherever in the chain it stands.
+#[test]
+fn a_cross_reference_stream_that_decodes_past_the_ceiling_is_refused_for_its_size() {
+    use std::io::Write;
+    let mut bytes = pdf_from_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>".to_vec(),
+    ]);
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::fast());
+    z.write_all(&vec![0; 64 * 1024 * 1024 + 1])
+        .expect("deflates");
+    let data = z.finish().expect("deflates");
+    let stream = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "4 0 obj\n<< /Type /XRef /Size 5 /W [1 4 2] /Index [4 1] /Filter /FlateDecode /Length {} \
+             >>\nstream\n",
+            data.len()
+        )
+        .as_bytes(),
+    );
+    bytes.extend_from_slice(&data);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    let newest = with_revision(bytes, "", &format!("/XRefStm {stream} "));
+    for bytes in [&newest, &with_revision(newest.clone(), "", "")] {
+        let e = Document::open_bytes(bytes, &Profile::default()).expect_err("past the ceiling");
+        assert_eq!(
+            resource_limit(e),
+            (
+                "decoded bytes of a cross-reference or object stream".to_string(),
+                "67108864".to_string()
+            )
+        );
+    }
+}
+
 /// A well-formed PDF from its objects, numbered from 1 in order, with computed xref offsets.
 fn pdf_from_objects(objects: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -9337,8 +9375,128 @@ fn what_an_earlier_hybrid_revision_stores_is_read() {
         let bytes = with_revision(bytes.clone(), "", key);
         refused(&with_revision(bytes, "", ""), "was not read");
     }
+    // A stream of fewer rows than it says.
+    let at = bytes.windows(7).position(|w| w == b"8 1 4 1");
+    let mut short = bytes.clone();
+    short[at.expect("its /Index") + 6] = b'9';
+    refused(&with_revision(short, "", ""), "the section at byte");
     // The newest trailer names the catalog.
     refused(&with_revision(bytes, "", "/Root 9 0 R "), "/Pages");
+}
+
+/// **A `/Length` that leads nowhere is refused, not followed until the stack overflows** (decision
+/// #208). `lopdf` resolves an indirect `/Length` while it reads the stream, through as many
+/// objects as it meets, and follows an object stream that holds its own length, or an object stored
+/// in itself, for ever: 428 bytes aborted the process, which no `Result` survives. Without the guard
+/// this test does not fail, it kills its process.
+#[test]
+fn a_length_read_through_streams_without_end_is_refused() {
+    let content = "BT /F1 24 Tf 72 72 Td (Body) Tj ET";
+    let mut objects = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 4 0 R /Resources << /Font \
+          << /F1 6 0 R >> >> >>"
+            .to_vec(),
+        format!("<< /Length 5 0 R >>\nstream\n{content}\nendstream").into_bytes(),
+        content.len().to_string().into_bytes(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ];
+    let refused = |shape: &str, bytes: &[u8]| {
+        let e = Document::open_bytes(bytes, &Profile::default()).expect_err(shape);
+        assert_eq!(e.code(), "malformed", "{shape}: {e}");
+        assert!(
+            e.to_string()
+                .contains("which a /Length names, is read through more than 16 others"),
+            "{shape}: {e}"
+        );
+    };
+    let length = content.len().to_string();
+    let (bytes, key) = with_hybrid_revision(pdf_from_objects(&objects), 5, &length, true);
+    // Object stream 8 written again, its own `/Length` indirect.
+    let holder = |length: &str| {
+        let held = format!("5 0 {}", content.len());
+        format!("<< /Type /ObjStm /N 1 /First 4 {length} >>\nstream\n{held}\nendstream")
+    };
+    // An integer at an offset is how long it may be: the content's length is read through it.
+    let legal = with_object(bytes.clone(), 7, "6", "");
+    let legal = with_object(legal, 8, &holder("/Length 7 0 R"), "");
+    assert_eq!(runs(&extracted(&legal).expect("reads"))[0].text, "Body");
+    // Nor is a ring of plain objects followed for ever. Here `lopdf` meets one where two revisions
+    // use a pair of numbers each its own way round, and the newest keeps the length in a stream.
+    let stream = |length: u32| format!("<< /Length {length} 0 R >>\nstream\n{content}\nendstream");
+    let page = String::from_utf8_lossy(&objects[2]).replace("4 0 R", "5 0 R");
+    let (ring, key_of_4) = with_hybrid_revision(pdf_from_objects(&objects), 4, &length, true);
+    let ring = with_object(ring, 3, &page, "");
+    let ring = with_object(ring, 4, &stream(5), "");
+    let ring = with_object(ring, 5, &stream(4), &key_of_4);
+    assert_eq!(runs(&extracted(&ring).expect("reads"))[0].text, "Body");
+    // Nor what a row leads to that is another object: here 8 is said to be where 4 is.
+    let four = bytes.windows(8).position(|w| w == b"\n4 0 obj").expect("4") + 1;
+    let wrong = with_revision(bytes.clone(), &format!("8 1\n{four:010} 00000 n \n"), "");
+    let wrong = with_revision(wrong, "", &key);
+    assert_eq!(runs(&extracted(&wrong).expect("reads"))[0].text, "Body");
+    // Object 5, which 8 holds, is not. `lopdf` meets it where the newest trailer names the stream
+    // that says so, and where an older one does once it loads the file again.
+    for (shape, length, keys) in [
+        ("the newest section", "/Length 5 0 R", key.as_str()),
+        ("an older one", "/Length 5 0 R", ""),
+    ] {
+        refused(shape, &with_object(bytes.clone(), 8, &holder(length), keys));
+    }
+    // The newest trailer's stream gives a whole copy of 8, and `lopdf` reads the table next older
+    // before it.
+    let table = with_object(bytes.clone(), 8, &holder("/Length 5 0 R"), "");
+    let table = with_revision(table, "", &key);
+    refused("a table before the stream", &table);
+    // Trimmed of what follows its end, it is no shorter a way.
+    refused("trimmed", &[table.as_slice(), &[b' '; 600]].concat());
+    let replaced = |bytes: &[u8], old: &[u8], new: &[u8]| {
+        let at = bytes.windows(old.len()).rposition(|w| w == old);
+        let at = at.expect("it is there");
+        [&bytes[..at], new, &bytes[at + old.len()..]].concat()
+    };
+    // Written so wherever it stands, the key is `/Length` all the same.
+    let escaped = holder("/#4c#65ngth 5 % 0 R\n0 R");
+    refused(
+        "the key escaped",
+        &replaced(
+            &with_object(bytes.clone(), 8, &escaped, &key),
+            b"<< /Length 5 0 R >>",
+            b"<</#4cength 5%\r0R>>",
+        ),
+    );
+    // Listed as stored in itself, it needs no object stream at all.
+    refused(
+        "stored in itself",
+        &replaced(&bytes, &[2, 0, 0, 0, 8], &[2, 0, 0, 0, 5]),
+    );
+    // Free in the newest table, which names itself as the section next older: `lopdf` reads the
+    // `/XRefStm` for that, and lists object 5 in use.
+    let own = replaced(
+        &bytes,
+        b"/N 1 /First 4 /Length 6 >>",
+        b"/First 4 /Length 5 0 R  >>",
+    );
+    let at = own.len();
+    let own = with_revision(own, "5 1\n0000000000 65535 f \n", &key);
+    let text = String::from_utf8_lossy(&own[at..]).into_owned();
+    let older = text.split("/Prev ").nth(1).expect("a /Prev");
+    let older = older.split(' ').next().expect("its offset");
+    refused(
+        "a section older than itself",
+        &replaced(
+            &own,
+            format!("/Prev {older} ").as_bytes(),
+            format!("/Prev {at} ").as_bytes(),
+        ),
+    );
+    // No object stream, and no end a stack can hold.
+    objects[4] = b"<< /Length 7 0 R >>\nstream\n\nendstream".to_vec();
+    objects.extend(
+        (8..20_000).map(|n| format!("<< /Length {n} 0 R >>\nstream\n\nendstream").into_bytes()),
+    );
+    refused("a chain", &pdf_from_objects(&objects));
 }
 
 /// **An encrypted hybrid file is loaded again as what it is** (decision #207): the section that
@@ -9387,6 +9545,36 @@ fn what_an_encrypted_hybrid_file_hides_is_decrypted() {
     let hybrid = with_revision(bytes, "", &format!("{keys} /XRefStm {stream} "));
     assert_eq!(text(&hybrid), expected);
     assert_eq!(text(&with_revision(hybrid, "", keys)), expected);
+
+    // What is decrypted is read from the bytes the document was loaded from (decision #208). Here
+    // they end inside the dictionary of object stream 40, so it did not load; in the file as
+    // written that dictionary ends, and says that 41, which the stream holds, is its length.
+    let mut bytes = encrypted_fixture("");
+    let stream = bytes.len();
+    bytes.extend_from_slice(
+        b"99 0 obj\n<< /Type /XRef /Size 99 /W [1 4 2] /Index [40 2] /Length 14 >>\nstream\n",
+    );
+    let rows = bytes.len();
+    bytes.extend_from_slice(&[0; 14]);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    let section = bytes.len();
+    let mut bytes = with_revision(bytes, "", &format!("{keys} /XRefStm {stream} "));
+    let at = u32::try_from(bytes.len()).expect("fits").to_be_bytes();
+    bytes[rows..rows + 14]
+        .copy_from_slice(&[&[1], at.as_slice(), &[0, 0, 2, 0, 0, 0, 40, 0, 0]].concat());
+    bytes.extend_from_slice(
+        format!(
+            "40 0 obj\n<< /Type /ObjStm /N 1 /First 5 /A (\nstartxref\n{section}\n%%EOF\n) \
+             /Length 41 0 R >>\nstream\n41 0 99\nendstream\nendobj\n"
+        )
+        .as_bytes(),
+    );
+    let e = Document::open_bytes(&bytes, &Profile::default()).expect_err("it did not load");
+    assert!(
+        e.to_string()
+            .contains("object 40 0 R is an object stream the cross-reference table stores"),
+        "{e}"
+    );
 }
 
 /// **A row at byte 0 does not bring back the first object a later revision replaced** (decision
@@ -9432,15 +9620,32 @@ fn the_overlay_of_a_hybrid_file_of_one_section_opens() {
     let text = String::from_utf8_lossy(&objects).into_owned();
     let (_, table) = text.split_once("xref\n").expect("a table");
     let (table, _) = table.split_once("trailer").expect("its trailer");
-    let at = two.windows(5).rposition(|w| w == b"xref\n").expect("xref");
-    let at = two[..at]
-        .windows(5)
-        .rposition(|w| w == b"xref\n")
-        .expect("the table");
-    let end = String::from_utf8_lossy(&two[at..]).replace("0 1\n0000000000 65535 f \n", table);
-    let (before, after) = end.split_once("/Prev ").expect("its /Prev");
-    let after = after.trim_start_matches(|c: char| c.is_ascii_digit());
-    let one = [&two[..at], before.as_bytes(), after.as_bytes()].concat();
+    let in_one = |two: &[u8], table: &str| {
+        let at = two.windows(5).rposition(|w| w == b"xref\n").expect("xref");
+        let at = two[..at]
+            .windows(5)
+            .rposition(|w| w == b"xref\n")
+            .expect("the table");
+        let end = String::from_utf8_lossy(&two[at..]).replace("0 1\n0000000000 65535 f \n", table);
+        let (before, after) = end.split_once("/Prev ").expect("its /Prev");
+        let after = after.trim_start_matches(|c: char| c.is_ascii_digit());
+        [&two[..at], before.as_bytes(), after.as_bytes()].concat()
+    };
+    let one = in_one(&two, table);
+    // `lopdf` reads no stream such a trailer names, so one whose every object the table frees leads
+    // nowhere, a length of its own included (decision #208).
+    let free = "0000000000 65535 f ";
+    let freed = format!("{table}4 1\n{free}\n8 1\n{free}\n");
+    let direct = format!("/N 1 /First 4 /Length {} >>", "4 0 ".len() + note.len());
+    let indirect = format!("{:1$}>>", "/First 4 /Length 4 0 R", direct.len() - 2);
+    let at = two
+        .windows(direct.len())
+        .position(|w| w == direct.as_bytes());
+    let mut own = two.clone();
+    own.splice(at.expect("8").., []);
+    own.extend_from_slice(indirect.as_bytes());
+    own.extend_from_slice(&two[own.len()..]);
+    extracted(&in_one(&own, &freed)).expect("reads");
 
     let profile = Profile::default();
     let holds = |bytes: &[u8]| {
