@@ -12,147 +12,222 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-//! Objects a later revision deleted, which `lopdf` loads anyway (review 2026-09-26).
+//! What a file's cross-reference sections say, where `lopdf` reads them otherwise (review
+//! 2026-09-26, decision #207).
 //!
-//! An incremental update deletes an object by writing a free entry for its number in the newer
-//! cross-reference section. `lopdf` 0.44 records no free entry — its table parser skips `f` rows
-//! and its stream decoder skips type 0 — and merges sections newest first with `or_insert`, so an
-//! older section's in-use entry fills the gap and the deleted object loads as live: a comment
+//! **An object a later revision deleted.** An update deletes an object by writing a free entry for
+//! its number in the newer section. `lopdf` 0.44 records no free entry — its table parser skips `f`
+//! rows and its stream decoder skips type 0 — and merges sections newest first with `or_insert`, so
+//! an older section's in-use entry fills the gap and the deleted object loads as live: a comment
 //! removed before sharing, a superseded content stream, text a redaction by incremental update
-//! replaced. [`resurrected`] walks the chain `lopdf` walked and names every number an older
-//! section lists in use and a newer one frees; `open_bytes` refuses a document that loaded one. A
-//! document of one section cannot have one.
+//! replaced.
+//!
+//! **An object an earlier hybrid revision stored.** A hybrid-reference file's trailer names, in
+//! `/XRefStm`, a stream that lists objects older readers are not to see, read after its table and
+//! before `/Prev` (PDF 32000-1 §7.5.8.4). `lopdf` reads the newest section's stream alone, behind
+//! the next older section, and not at all where there is no `/Prev`. Word saves such files, and
+//! signing or editing one adds the section that hides its objects from `lopdf`.
+//!
+//! **An object a row at byte 0 stands in front of.** Quartz writes such rows, in use, for objects it
+//! numbered and never wrote. `lopdf` reads past the header there and loads the file's first object
+//! under its own number, over the copy a later revision put in its place: the page text a redaction
+//! replaced, on 21 of 21 such files of a web crawl.
+//!
+//! [`Sections::read`] walks the chain by the standard's order. `open_bytes` refuses a document that
+//! loaded a deleted object, and where `lopdf`'s table still says otherwise than the sections do,
+//! [`Sections::reload`] has `lopdf` load the file again under one section that says what they say. A
+//! section that cannot be read is refused, not passed over: past it nothing says what was deleted.
 //!
 //! Sections are read by `lopdf`'s own grammar wherever its API reaches: a cross-reference stream
-//! through [`lopdf::Reader::get_object`] and the decoding `lopdf` applied at load, a table's
-//! trailer through the content parser, whose operands are its object grammar. Only a table's rows
-//! and an object's `N G obj` header are read here, by the rules `lopdf` reads them with.
+//! and a table's trailer through [`lopdf::Reader::get_object`], a stream's rows through the decoder
+//! `lopdf` applied at load. Only a table's rows, an object's `N G obj` header and where a dictionary
+//! ends are read here, by the rules `lopdf` reads them with.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
-use lopdf::{Dictionary, Object};
+use ethos_parser_core::EngineError;
+use lopdf::content::{Content, Operation};
+use lopdf::xref::{decode_xref_stream_with_limit, Xref, XrefEntry};
+use lopdf::{Dictionary, Object, ObjectId, Stream};
 
-/// Every object number an older cross-reference section lists in use and a newer one frees.
-pub(crate) fn resurrected(bytes: &[u8], doc: &lopdf::Document) -> BTreeSet<u32> {
-    // Number to in use, as the newest section naming it says.
-    let mut newest: HashMap<u32, bool> = HashMap::new();
-    let mut out = BTreeSet::new();
-    let mut seen = HashSet::new();
-    let mut at = doc.xref_start;
-    while seen.insert(at) {
-        let Some((mentions, trailer)) = section(bytes, at, doc) else {
-            break;
-        };
-        for (number, in_use) in mentions {
-            match newest.get(&number) {
-                Some(false) if in_use => {
-                    out.insert(number);
+/// What a section says of each number it names: where the object is, or `None` for a free entry.
+type Mentions = HashMap<u32, Option<XrefEntry>>;
+
+/// A file's cross-reference sections, read newest first.
+pub(crate) struct Sections {
+    /// What the newest section naming each number says of it.
+    newest: Mentions,
+    /// Every number whose newest entry is free and that an older section lists in use.
+    pub(crate) deleted: BTreeSet<u32>,
+    /// The newest section's dictionary.
+    trailer: Dictionary,
+}
+
+impl Sections {
+    /// The chain of sections that starts at byte `at` of `bytes`.
+    ///
+    /// # Errors
+    ///
+    /// [`EngineError::Malformed`], naming the byte of a section that was not read, or that names
+    /// one, or an object `lopdf` can only have read from an older section.
+    pub(crate) fn read(bytes: &[u8], mut at: usize) -> Result<Self, EngineError> {
+        let mut newest = Mentions::new();
+        let (mut deleted, mut moved) = (BTreeSet::new(), BTreeSet::new());
+        let mut first = None;
+        let (mut seen, mut streams) = (HashSet::new(), HashSet::new());
+        while seen.insert(at) {
+            let unread = || EngineError::Malformed {
+                what: "cross-reference section".into(),
+                detail: format!(
+                    "the section at byte {at}, or one it names, was not read, so what it deletes \
+                     or replaces is not known"
+                ),
+            };
+            let (table, trailer) = section(bytes, at).ok_or_else(unread)?;
+            let offset = |key: &[u8]| match trailer.get(key) {
+                Err(_) | Ok(Object::Null) => Ok(None),
+                Ok(o) => {
+                    let offset = o.as_i64().ok().and_then(|o| usize::try_from(o).ok());
+                    offset.map(Some).ok_or_else(unread)
                 }
-                Some(_) => {}
-                None => {
-                    newest.insert(number, in_use);
+            };
+            // Read as the section next older than its table, whose free entries it does not undo.
+            // A stream read before has nothing to add.
+            let hidden = match offset(b"XRefStm")? {
+                Some(s) if streams.insert(s) => section(bytes, s).ok_or_else(unread)?.0,
+                _ => Mentions::new(),
+            };
+            for (number, entry) in table.into_iter().chain(hidden) {
+                // Byte 0 is `%PDF-`: a row in use there places no object, and a reference to it is
+                // null (PDF 32000-1 §7.3.10), as qpdf and pdf.js read it.
+                let entry = entry.filter(|e| !matches!(e, XrefEntry::Normal { offset: 0, .. }));
+                match (newest.get(&number), &entry) {
+                    (None, _) => {
+                        newest.insert(number, entry);
+                    }
+                    (Some(None), Some(_)) => {
+                        deleted.insert(number);
+                    }
+                    (Some(Some(XrefEntry::Normal { .. })), Some(XrefEntry::Compressed { .. })) => {
+                        moved.insert(number);
+                    }
+                    _ => {}
+                }
+            }
+            let prev = offset(b"Prev")?;
+            first.get_or_insert(trailer);
+            match prev {
+                Some(prev) => at = prev,
+                None => break,
+            }
+        }
+        // Where `lopdf` cannot read the newer copy, at an offset, it keeps the older one that an
+        // object stream still holds.
+        for number in moved {
+            if let Some(Some(XrefEntry::Normal { offset, generation })) = newest.get(&number) {
+                let written = bytes.get(*offset as usize..).filter(|written| {
+                    object_id_at(written, 0) == Some((number, *generation))
+                        && object(written).is_some()
+                });
+                if written.is_none() {
+                    return Err(EngineError::Malformed {
+                        what: "pdf object".into(),
+                        detail: format!(
+                            "object {number} {generation} R is in use in the cross-reference table \
+                             and did not load"
+                        ),
+                    });
                 }
             }
         }
-        match trailer
-            .get(b"Prev")
-            .and_then(Object::as_i64)
-            .map(usize::try_from)
-        {
-            Ok(Ok(prev)) => at = prev,
-            _ => break,
+        Ok(Self {
+            newest,
+            deleted,
+            trailer: first.unwrap_or_default(),
+        })
+    }
+
+    /// Whether the sections list the object `id` in use.
+    pub(crate) fn list(&self, id: ObjectId) -> bool {
+        match self.newest.get(&id.0) {
+            Some(Some(XrefEntry::Normal { generation, .. })) => *generation == id.1,
+            Some(Some(_)) => id.1 == 0,
+            _ => false,
         }
     }
-    out
-}
 
-/// One section's mentions, number to in use, and its trailer dictionary.
-///
-/// A table's `/XRefStm` stream belongs to the table's section (PDF 32000-1 §7.5.8.4). A hybrid
-/// file may mark free in the table what it stores in an object stream, so within a section in use
-/// wins.
-fn section(
-    bytes: &[u8],
-    at: usize,
-    doc: &lopdf::Document,
-) -> Option<(HashMap<u32, bool>, Dictionary)> {
-    if !bytes.get(at..)?.starts_with(b"xref") {
-        return stream(bytes, at, doc);
+    /// Whether `table`, by which `lopdf` loaded `bytes`, places every object where the sections
+    /// place it, and no other. A row at byte 0 places the file's first object, whatever its number.
+    pub(crate) fn agree_with(&self, table: &Xref, bytes: &[u8]) -> bool {
+        use XrefEntry::{Compressed, Normal};
+        let same = |a: &XrefEntry, b: &XrefEntry| match (a, b) {
+            (Normal { offset: a, .. }, Normal { offset: b, .. }) => a == b,
+            (Compressed { container: a, .. }, Compressed { container: b, .. }) => a == b,
+            _ => false,
+        };
+        let placed = |number, entry| table.get(number).is_some_and(|e| same(e, entry));
+        let at_zero = |e: &&XrefEntry| matches!(e, Normal { offset: 0, .. });
+        let at_zero = table.entries.values().filter(at_zero).count();
+        let first_is_newest = || {
+            let offset = u32::try_from(space(bytes, 0)).ok()?;
+            let (number, generation) = object_id_at(bytes, 0)?;
+            let entry = self.newest.get(&number)?.as_ref()?;
+            same(entry, &Normal { offset, generation }).then_some(())
+        };
+        self.in_use().count() + at_zero == table.entries.len()
+            && (at_zero == 0 || first_is_newest().is_some())
+            && self.in_use().all(|(number, entry)| placed(number, entry))
     }
-    let (mut mentions, trailer) = table(bytes, at)?;
-    let hidden = trailer
-        .get(b"XRefStm")
-        .and_then(Object::as_i64)
-        .ok()
-        .and_then(|s| usize::try_from(s).ok())
-        .and_then(|s| stream(bytes, s, doc));
-    for (number, in_use) in hidden.map(|(m, _)| m).unwrap_or_default() {
-        mention(&mut mentions, number, in_use);
+
+    fn in_use(&self) -> impl Iterator<Item = (u32, &XrefEntry)> {
+        let entries = self.newest.iter();
+        entries.filter_map(|(&number, entry)| Some((number, entry.as_ref()?)))
     }
-    Some((mentions, trailer))
-}
 
-/// A number named within one section. In use wins a number the section names twice.
-fn mention(mentions: &mut HashMap<u32, bool>, number: u32, in_use: bool) {
-    *mentions.entry(number).or_insert(in_use) |= in_use;
-}
-
-/// A table's rows and trailer, by `lopdf`'s rule (`parser/mod.rs` `xref`): after `xref`,
-/// subsections of `first count`, rows of `offset generation n|f` ending ` \r`, ` \n` or `\r\n`,
-/// then `trailer` and its dictionary.
-fn table(bytes: &[u8], at: usize) -> Option<(HashMap<u32, bool>, Dictionary)> {
-    let mut i = at + b"xref".len();
-    i = eol(bytes, i + usize::from(bytes.get(i) == Some(&b' ')))?;
-    let mut mentions = HashMap::new();
-    while let Some((first, j)) = uint(bytes, i) {
-        let (_, j) = uint(bytes, after(bytes, j, b" ")?)?;
-        i = eol(bytes, j + usize::from(bytes.get(j) == Some(&b' ')))?;
-        let mut number = first;
-        while let Some((in_use, next)) = row(bytes, i) {
-            mention(&mut mentions, u32::try_from(number).ok()?, in_use);
-            number += 1;
-            i = next;
+    /// `bytes` loaded by `lopdf` under what the sections say: `bytes`, then one cross-reference
+    /// stream that states it, with the newest section's trailer and no `/Prev`. No byte of the file
+    /// moves, so every offset holds.
+    ///
+    /// # Errors
+    ///
+    /// As `lopdf`'s load.
+    pub(crate) fn reload(&self, bytes: &[u8]) -> Result<lopdf::Document, lopdf::Error> {
+        let (mut index, mut rows) = (Vec::new(), Vec::new());
+        for (number, entry) in self.in_use() {
+            index.extend([i64::from(number).into(), 1.into()]);
+            rows.extend(entry.encode_for_xref_stream(&[1, 4, 2]));
         }
-    }
-    let rest = bytes.get(i..)?.strip_prefix(b"trailer")?;
-    let end = rest
-        .windows(9)
-        .position(|w| w == b"startxref")
-        .map_or(rest.len(), |p| p + 9);
-    let operations = lopdf::content::Content::decode(&rest[..end])
-        .ok()?
-        .operations;
-    match operations.first()?.operands.first()? {
-        Object::Dictionary(trailer) => Some((mentions, trailer.clone())),
-        _ => None,
-    }
-}
-
-/// One table row: `offset generation n|f`, then ` \r`, ` \n` or `\r\n`.
-fn row(bytes: &[u8], i: usize) -> Option<(bool, usize)> {
-    let (_, j) = uint(bytes, i)?;
-    let (_, j) = uint(bytes, after(bytes, j, b" ")?)?;
-    let j = after(bytes, j, b" ")?;
-    let in_use = match bytes.get(j)? {
-        b'n' => true,
-        b'f' => false,
-        _ => return None,
-    };
-    match bytes.get(j + 1..j + 3)? {
-        b" \r" | b" \n" | b"\r\n" => Some((in_use, j + 3)),
-        _ => None,
+        let mut trailer = self.trailer.clone();
+        for key in [b"Prev".as_slice(), b"Filter", b"DecodeParms"] {
+            trailer.remove(key);
+        }
+        trailer.iter_mut().for_each(|(_, value)| in_hex(value));
+        trailer.set("W", vec![1.into(), 4.into(), 2.into()]);
+        trailer.set("Index", Object::Array(index));
+        let section = Object::Stream(Stream::new(trailer, rows));
+        // `lopdf` exports no writer of one object, so it is written as an operator's operand.
+        let operations = vec![Operation::new("endobj", vec![section])];
+        let section = Content { operations }.encode()?;
+        let end = format!("\nstartxref\n{}\n%%EOF\n", bytes.len() + 1);
+        crate::document::load(&[bytes, b"\n0 0 obj ", &section, end.as_bytes()].concat())
     }
 }
 
-/// A cross-reference stream's entries and dictionary, read and decoded as `lopdf` read it at load
-/// (`parser_aux.rs` `decode_xref_stream_with_limit`): type 0 is free, types 1 and 2 are in use,
-/// and any other type goes unrecorded, as `lopdf` leaves it.
-fn stream(
-    bytes: &[u8],
-    at: usize,
-    doc: &lopdf::Document,
-) -> Option<(HashMap<u32, bool>, Dictionary)> {
-    let id = object_id_at(bytes, at)?;
+/// Every string of `object` set to be written in hexadecimal: `lopdf` writes a literal one in time
+/// quadratic in what it escapes, and its balanced parentheses nested deeper than it reads them.
+fn in_hex(object: &mut Object) {
+    match object {
+        Object::String(_, format) => *format = lopdf::StringFormat::Hexadecimal,
+        Object::Array(items) => items.iter_mut().for_each(in_hex),
+        Object::Dictionary(dict) => dict.iter_mut().for_each(|(_, value)| in_hex(value)),
+        _ => {}
+    }
+}
+
+/// The indirect object `bytes` start with, as `lopdf` reads one before it has a table: an
+/// indirect `/Length` does not resolve, at load either.
+fn object(bytes: &[u8]) -> Option<Object> {
+    let id = object_id_at(bytes, 0)?;
     let mut reader = lopdf::Reader {
         buffer: bytes,
         document: lopdf::Document::new(),
@@ -162,60 +237,102 @@ fn stream(
         strict: false,
         max_decompressed_size: None,
     };
-    // `lopdf`'s own table, so an indirect `/Length` resolves as it did at load, and this object.
-    reader.document.reference_table = doc.reference_table.clone();
-    reader.document.reference_table.entries.insert(
-        id.0,
-        lopdf::xref::XrefEntry::Normal {
-            offset: u32::try_from(at).ok()?,
-            generation: id.1,
-        },
-    );
-    let object = reader.get_object(id, &mut HashSet::new()).ok()?;
-    let stream = object.as_stream().ok()?;
-    let data = if stream.is_compressed() {
-        crate::budget::decoded(stream, crate::budget::MAX_DECODED_BYTES).ok()?
-    } else {
-        stream.content.clone()
+    let entry = XrefEntry::Normal {
+        offset: 0,
+        generation: id.1,
+    };
+    reader.document.reference_table.insert(id.0, entry);
+    reader.get_object(id, &mut HashSet::new()).ok()
+}
+
+/// What one section says and its dictionary, its `/XRefStm` not followed.
+fn section(bytes: &[u8], at: usize) -> Option<(Mentions, Dictionary)> {
+    let section = bytes.get(at..)?;
+    match section.strip_prefix(b"xref") {
+        Some(rows) => table(rows),
+        None => stream(section),
+    }
+}
+
+/// A table's rows and trailer, by `lopdf`'s rule (`parser/mod.rs` `xref`): after `xref`,
+/// subsections of `first count`, rows of `offset generation n|f` ending ` \r`, ` \n` or `\r\n`,
+/// white space and comments, then `trailer` and its dictionary. Of two rows for one number the
+/// last in use stands, as `lopdf` keeps it.
+fn table(bytes: &[u8]) -> Option<(Mentions, Dictionary)> {
+    let mut i = eol(bytes, usize::from(bytes.first() == Some(&b' ')))?;
+    let mut mentions = Mentions::new();
+    while let Some((first, j)) = uint(bytes, i) {
+        let (_, j) = uint(bytes, after(bytes, j, b" ")?)?;
+        i = eol(bytes, j + usize::from(bytes.get(j) == Some(&b' ')))?;
+        let mut number = first;
+        while let Some((entry, next)) = row(bytes, i) {
+            let said = mentions.entry(u32::try_from(number).ok()?).or_default();
+            if entry.is_some() {
+                *said = entry;
+            }
+            number += 1;
+            i = next;
+        }
+    }
+    let start = space(bytes, after(bytes, space(bytes, i), b"trailer")?);
+    let trailer = &bytes[start..crate::document::dictionary_end(bytes, start)?];
+    match object(&[b"1 0 obj ", trailer].concat())? {
+        Object::Dictionary(trailer) => Some((mentions, trailer)),
+        _ => None,
+    }
+}
+
+/// One table row: `offset generation n|f`, then ` \r`, ` \n` or `\r\n`. A row in use under a
+/// generation no reference can name, past 65535, holds nothing a reader can reach: read as free,
+/// so an older section's row for its number is not live either. `lopdf` leaves it out.
+fn row(bytes: &[u8], i: usize) -> Option<(Option<XrefEntry>, usize)> {
+    let (offset, j) = uint(bytes, i)?;
+    let (generation, j) = uint(bytes, after(bytes, j, b" ")?)?;
+    let j = after(bytes, j, b" ")?;
+    let offset = u32::try_from(offset).ok()?;
+    let entry = match bytes.get(j)? {
+        b'n' => u16::try_from(generation)
+            .ok()
+            .map(|generation| XrefEntry::Normal { offset, generation }),
+        b'f' => None,
+        _ => return None,
+    };
+    match bytes.get(j + 1..j + 3)? {
+        b" \r" | b" \n" | b"\r\n" => Some((entry, j + 3)),
+        _ => None,
+    }
+}
+
+/// The rows and dictionary of the cross-reference stream `bytes` start with, by the decoder
+/// `lopdf` reads it with at load, which names the rows in use: every other number it covers is free.
+fn stream(bytes: &[u8]) -> Option<(Mentions, Dictionary)> {
+    let Object::Stream(stream) = object(bytes)? else {
+        return None;
     };
     let ints = |key: &[u8]| -> Option<Vec<i64>> {
         let array = stream.dict.get(key).ok()?.as_array().ok()?;
         array.iter().map(|o| o.as_i64().ok()).collect()
     };
+    // A row of no width takes no byte, so nothing would bound how many the stream states.
+    if ints(b"W")?.iter().take(3).all(|&w| w == 0) {
+        return None;
+    }
     let size = stream.dict.get(b"Size").and_then(Object::as_i64).ok()?;
-    let widths = ints(b"W")?
-        .into_iter()
-        .take(3)
-        .map(|w| usize::try_from(w).ok())
-        .collect::<Option<Vec<usize>>>()?;
-    let [kind_width, second, third] = widths[..] else {
-        return None;
-    };
-    let width = kind_width + second + third;
-    if width == 0 {
-        return None;
-    }
-    let mut rows = data.chunks_exact(width);
-    let mut mentions = HashMap::new();
-    for pair in ints(b"Index")
-        .unwrap_or_else(|| vec![0, size])
+    let index = ints(b"Index").unwrap_or_else(|| vec![0, size]);
+    let limit = Some(crate::budget::MAX_DECODED_BYTES);
+    let (in_use, dict) = decode_xref_stream_with_limit(stream, limit).ok()?;
+    let mut mentions: Mentions = index
         .chunks_exact(2)
-    {
-        for number in pair[0]..pair[0].saturating_add(pair[1]) {
-            let Some(row) = rows.next() else {
-                return Some((mentions, stream.dict.clone()));
-            };
-            // Big-endian, accumulated as `lopdf` accumulates it; a zero width means type 1.
-            let kind = match kind_width {
-                0 => 1,
-                w => row[..w].iter().fold(0u32, |v, &b| (v << 8) + u32::from(b)),
-            };
-            if let (0..=2, Ok(number)) = (kind, u32::try_from(number)) {
-                mention(&mut mentions, number, kind != 0);
-            }
-        }
-    }
-    Some((mentions, stream.dict.clone()))
+        .flat_map(|pair| pair[0]..pair[0].saturating_add(pair[1]))
+        .map(|number| (number as u32, None))
+        .collect();
+    mentions.extend(
+        in_use
+            .entries
+            .into_iter()
+            .map(|(n, entry)| (n, Some(entry))),
+    );
+    Some((mentions, dict))
 }
 
 /// The `N G` of the indirect object at `at`, by `lopdf`'s rule: `space`, then `N`, `space`, `G`,
@@ -264,13 +381,7 @@ pub(crate) fn after(bytes: &[u8], i: usize, token: &[u8]) -> Option<usize> {
 }
 
 /// `lopdf`'s `eol`: `\r\n`, `\n` or `\r`.
-fn eol(bytes: &[u8], i: usize) -> Option<usize> {
-    let rest = bytes.get(i..)?;
-    if rest.starts_with(b"\r\n") {
-        Some(i + 2)
-    } else if matches!(rest.first(), Some(b'\n' | b'\r')) {
-        Some(i + 1)
-    } else {
-        None
-    }
+pub(crate) fn eol(bytes: &[u8], i: usize) -> Option<usize> {
+    let ends = [b"\r\n".as_slice(), b"\n", b"\r"];
+    ends.iter().find_map(|end| after(bytes, i, end))
 }

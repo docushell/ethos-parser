@@ -152,12 +152,16 @@ impl Document {
         // path and cannot have changed behaviour. **This `match` is the whole blast radius of
         // both repairs** — neither is reachable except through the `Err` arm, so no document that
         // loads as written can be altered by either, whatever its bytes look like.
+        let mut loaded = std::borrow::Cow::Borrowed(bytes);
         let (mut inner, repaired) = match load(bytes) {
             Ok(doc) => (doc, Repaired::default()),
             Err(original) => {
                 let original = map_lopdf_error(original);
                 match Self::repair_and_reload(bytes, profile, &original) {
-                    Some((doc, repaired)) => (doc, repaired),
+                    Some((doc, repaired, fixed)) => {
+                        loaded = fixed.into();
+                        (doc, repaired)
+                    }
                     // The ORIGINAL error, not one about the repair. A caller asked why this
                     // document failed; "the repair did not apply" answers a question nobody
                     // asked and hides the one they did.
@@ -174,6 +178,39 @@ impl Document {
                 detail: "document is encrypted; a password is required to read it".into(),
             });
         }
+
+        // What the file's cross-reference sections say, which `lopdf` does not always read. An
+        // object a later revision deleted loaded from an older section because `lopdf` records no
+        // free entry (review 2026-09-26). Read as live, a deleted comment or redacted text is
+        // evidence, and a writer puts it back on the page.
+        let sections = crate::freed::Sections::read(&loaded, inner.xref_start)?;
+        if let Some((number, generation)) = sections
+            .deleted
+            .iter()
+            .find_map(|&n| inner.objects.range((n, 0)..=(n, u16::MAX)).next())
+            .map(|(id, _)| *id)
+        {
+            return Err(EngineError::Malformed {
+                what: "pdf object".into(),
+                detail: format!(
+                    "object {number} {generation} R was deleted by a later revision and read from \
+                     an earlier one"
+                ),
+            });
+        }
+        if !sections.agree_with(&inner.reference_table, &loaded) {
+            // The kind of section a writer gives a copy stays the file's own.
+            let kind = inner.reference_table.cross_reference_type;
+            drop(inner);
+            inner = sections.reload(&loaded).map_err(map_lopdf_error)?;
+            inner.reference_table.cross_reference_type = kind;
+        }
+        // `lopdf` unpacks all an object stream holds, listed or not, in a file that is not
+        // encrypted. An object no section lists is undefined, and a reference to it is null
+        // (PDF 32000-1 §7.3.10).
+        inner.objects.retain(|&id, _| sections.list(id));
+        // `lopdf` leaves the key where it does not follow it, and a writer copies it.
+        inner.trailer.remove(b"XRefStm");
 
         // An object stream that the cross-reference table itself lists as a compressed object is
         // malformed (PDF 32000-1 §7.5.7 stores no stream inside an object stream), and lopdf
@@ -196,32 +233,15 @@ impl Document {
             decrypt_again(bytes, &mut inner)?;
         }
 
-        // `lopdf` drops an object it cannot parse, and leaves a stream whose `/Length` does not
-        // resolve without its data. Every later lookup reads the loss as an absence: an
-        // annotation, a field or a `/ToUnicode` gone without a word, and a writer copying the
-        // document writes the loss out. Refused here, once, before anything reads the document.
-        if let Some((id, why)) = unloaded_in_use(&inner) {
+        // `lopdf` drops an object it cannot parse, and leaves a stream whose `/Length` it could not
+        // resolve at once without its data, or with what a length it never checked takes. Every
+        // later lookup reads the loss as an absence: an annotation, a field or a `/ToUnicode` gone
+        // without a word, and a writer copying the document writes the loss out. Refused here,
+        // once, before anything reads the document.
+        if let Some((id, why)) = unloaded_in_use(&loaded, &inner) {
             return Err(EngineError::Malformed {
                 what: "pdf object".into(),
                 detail: format!("object {} {} R {why}", id.0, id.1),
-            });
-        }
-
-        // The other half: an object a later revision deleted, which `lopdf` loaded from an older
-        // section because it records no free entry (review 2026-09-26). Read as live, a
-        // deleted comment or redacted text is evidence, and a writer puts it back on the page.
-        let resurrected = crate::freed::resurrected(bytes, &inner);
-        if let Some(id) = resurrected
-            .iter()
-            .find_map(|&n| inner.objects.range((n, 0)..=(n, u16::MAX)).next())
-            .map(|(id, _)| *id)
-        {
-            return Err(EngineError::Malformed {
-                what: "pdf object".into(),
-                detail: format!(
-                    "object {} {} R was deleted by a later revision and read from an earlier one",
-                    id.0, id.1
-                ),
             });
         }
 
@@ -303,6 +323,8 @@ impl Document {
 
     /// The two bounded repairs, attempted only after a normal parse failed.
     ///
+    /// Returns the document, what was repaired, and the repaired bytes it loaded from.
+    ///
     /// Returns `None` — leaving the caller to report the original error — when the profile
     /// disables the repairs, when the failure is not a structural one, or when every
     /// precondition of [`crate::xref::repair_xref`] and [`crate::xref::trim_after_eof`] that
@@ -326,7 +348,7 @@ impl Document {
         bytes: &[u8],
         profile: &Profile,
         original: &EngineError,
-    ) -> Option<(lopdf::Document, Repaired)> {
+    ) -> Option<(lopdf::Document, Repaired, Vec<u8>)> {
         if !profile.xref_repair.is_enabled() {
             return None;
         }
@@ -356,6 +378,7 @@ impl Document {
                         xref_entries_padded: None,
                         bytes_trimmed_after_eof,
                     },
+                    candidate.to_vec(),
                 ));
             }
         }
@@ -370,6 +393,7 @@ impl Document {
                 xref_entries_padded: Some(repair.entries_padded),
                 bytes_trimmed_after_eof,
             },
+            repair.bytes,
         ))
     }
 
@@ -453,7 +477,7 @@ struct Repaired {
 /// `lopdf`'s load, each object and cross-reference stream it decodes held to
 /// [`crate::budget::MAX_DECODED_BYTES`] (review 2026-09-25). An object stream past it is
 /// dropped rather than refused, and [`unloaded_in_use`] refuses every object it held.
-fn load(bytes: &[u8]) -> Result<lopdf::Document, lopdf::Error> {
+pub(crate) fn load(bytes: &[u8]) -> Result<lopdf::Document, lopdf::Error> {
     let options = lopdf::LoadOptions::with_max_decompressed_size(crate::budget::MAX_DECODED_BYTES);
     lopdf::Document::load_mem_with_options(bytes, options)
 }
@@ -669,9 +693,11 @@ fn decrypt(
 /// why. `/Encrypt` is the exception: `lopdf` removes it on purpose after decrypting. A row at
 /// offset 0 is the other: nothing was there to load.
 ///
-/// A stream whose `/Length` resolves read its data at load, an empty one included, so only one
-/// whose `/Length` does not resolve can have lost it that way.
-fn unloaded_in_use(doc: &lopdf::Document) -> Option<(lopdf::ObjectId, String)> {
+/// A stream whose `/Length` `lopdf` could not resolve while it read the stream keeps the position
+/// its data starts at. `lopdf` then takes what the length says once every object is there, and
+/// checks for no `endstream` behind it, as it does for every other stream: that check is made here.
+fn unloaded_in_use(bytes: &[u8], doc: &lopdf::Document) -> Option<(lopdf::ObjectId, String)> {
+    use crate::freed::{after, eol};
     use lopdf::xref::XrefEntry;
     let encrypt = doc
         .encryption_state
@@ -710,15 +736,14 @@ fn unloaded_in_use(doc: &lopdf::Document) -> Option<(lopdf::ObjectId, String)> {
                 _ => "is in use in the cross-reference table and did not load".into(),
             },
             Some(lopdf::Object::Stream(s))
-                if s.content.is_empty()
-                    && s.start_position.is_some()
-                    && s.dict
-                        .get(b"Length")
-                        .and_then(|l| doc.dereference(l))
-                        .and_then(|(_, l)| l.as_i64())
-                        .is_err() =>
+                if s.start_position.is_some_and(|at| {
+                    let end = at + s.content.len();
+                    after(bytes, eol(bytes, end).unwrap_or(end), b"endstream").is_none()
+                }) =>
             {
-                "is a stream whose /Length does not resolve, so its data did not load".into()
+                "is a stream whose /Length does not resolve to where its data ends, so its data is \
+                 not known"
+                    .into()
             }
             _ => continue,
         };
@@ -756,19 +781,24 @@ fn lost_stream(bytes: &[u8], doc: &lopdf::Document) -> Option<lopdf::ObjectId> {
 }
 
 /// Whether the object at `at` is written `N G obj`, a dictionary, then `stream`, separated as
-/// `lopdf` separates them. A string, a hex string or a comment inside the dictionary is skipped
-/// whole, so a `>>` or a `stream` written inside one decides nothing.
+/// `lopdf` separates them.
 fn written_as_stream(bytes: &[u8], at: usize) -> bool {
     use crate::freed::{after, space, uint};
-    let open = || {
+    let keyword = || {
         let (_, i) = uint(bytes, space(bytes, at))?;
         let (_, i) = uint(bytes, space(bytes, i))?;
         let i = after(bytes, space(bytes, i), b"obj")?;
-        after(bytes, space(bytes, i), b"<<")
+        let i = dictionary_end(bytes, space(bytes, i))?;
+        after(bytes, space(bytes, i), b"stream")
     };
-    let Some(mut i) = open() else {
-        return false;
-    };
+    keyword().is_some()
+}
+
+/// Where the dictionary opening at `i` ends. A string, a hex string or a comment inside it is
+/// skipped whole, so a `>>` written inside one decides nothing.
+pub(crate) fn dictionary_end(bytes: &[u8], i: usize) -> Option<usize> {
+    use crate::freed::{after, space};
+    let mut i = after(bytes, i, b"<<")?;
     let mut depth = 1usize;
     while depth > 0 {
         let skip = match bytes.get(i..) {
@@ -787,12 +817,9 @@ fn written_as_stream(bytes: &[u8], at: usize) -> bool {
             Some([_, ..]) => Some(i + 1),
             _ => None,
         };
-        let Some(next) = skip else {
-            return false;
-        };
-        i = next;
+        i = skip?;
     }
-    after(bytes, space(bytes, i), b"stream").is_some()
+    Some(i)
 }
 
 /// Where the literal string opening at `i` ends: its parentheses balance, except one a backslash

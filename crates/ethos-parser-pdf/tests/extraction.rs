@@ -9044,8 +9044,10 @@ fn a_documents_tounicode_ceiling_refuses_it_ahead_of_any_page_error() {
 /// An update deletes an object with a free entry in its newer cross-reference section, and `lopdf`
 /// records no free entry, so the older section's entry loaded the deleted annotation: its text
 /// reached the artifact, and `tag` and `overlay` drew it again. The update deletes it here as a
-/// table and as a cross-reference stream. A hybrid file whose table frees the object while its
-/// `/XRefStm` lists it in use, and a third revision that reuses the freed number, still open.
+/// table and as a cross-reference stream. A third revision that reuses the freed number still
+/// opens. White space or a comment about the trailer, which `lopdf` reads past, hides no deletion,
+/// and neither does an `/XRefStm` that lists the object the same table frees, which MuPDF repeats
+/// from an older trailer, or a row of a generation no reference can name (decision #207).
 #[test]
 fn an_object_a_later_revision_deleted_is_refused_not_read_as_live() {
     let first = pdf_from_objects(&[
@@ -9072,13 +9074,13 @@ fn an_object_a_later_revision_deleted_is_refused_not_read_as_live() {
         r.extend_from_slice(&[0, generation]);
         r
     };
-    let xref_stream = |bytes: &mut Vec<u8>, four: Vec<u8>, keys: &str| {
+    let xref_stream = |bytes: &mut Vec<u8>, up_to_four: Vec<u8>, keys: &str| {
         let at = bytes.len();
-        let mut data = four;
+        let mut data = up_to_four;
         data.extend(row(1, at, 0));
         bytes.extend_from_slice(
             format!(
-                "5 0 obj\n<< /Type /XRef /Size 6 /W [1 4 2] /Index [4 2] /Length {}{keys} >>\n\
+                "5 0 obj\n<< /Type /XRef /Size 6 /W [1 4 2] /Length {}{keys} >>\n\
                  stream\n",
                 data.len()
             )
@@ -9089,23 +9091,55 @@ fn an_object_a_later_revision_deleted_is_refused_not_read_as_live() {
         at
     };
 
-    let mut table = first.clone();
-    let freed_at = table.len();
-    table.extend_from_slice(
+    let freed_at = first.len();
+    let deleted = |before: &str, inside: &str, behind: &str| {
+        let update = format!(
+            "{free_four}{before}trailer{before}\n<< /Size 5 /Root 1 0 R {inside}/Prev {prev} >>\n\
+             {behind}startxref\n{freed_at}\n%%EOF\n"
+        );
+        [first.as_slice(), update.as_bytes()].concat()
+    };
+    let table = deleted("", "", "");
+    // A stream that frees it, by an `/Index` and by a row for every number from 0.
+    let stream = |up_to_four: Vec<u8>, index: &str| {
+        let mut stream = first.clone();
+        let keys = format!(" {index}/Root 1 0 R /Prev {prev}");
+        let at = xref_stream(&mut stream, up_to_four, &keys);
+        stream.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
+        stream
+    };
+    let every = (0..5).flat_map(|n| match text.find(&format!("\n{n} 0 obj")) {
+        Some(at) if n < 4 => row(1, at + 1, 0),
+        _ => row(0, 0, 1),
+    });
+    let unnameable = String::from_utf8(table.clone())
+        .expect("text")
+        .replace("0000000000 00001 f", "0000000009 65536 n")
+        .into_bytes();
+    let mut hybrid = first.clone();
+    let hidden = xref_stream(&mut hybrid, row(1, annotation, 0), " /Index [4 2]");
+    let at = hybrid.len();
+    hybrid.extend_from_slice(
         format!(
-            "{free_four}trailer\n<< /Size 5 /Root 1 0 R /Prev {prev} >>\nstartxref\n{freed_at}\n\
-             %%EOF\n"
+            "{free_four}trailer\n<< /Size 6 /Root 1 0 R /Prev {prev} /XRefStm {hidden} >>\n\
+             startxref\n{at}\n%%EOF\n"
         )
         .as_bytes(),
     );
-    let mut stream = first.clone();
-    let at = xref_stream(
-        &mut stream,
-        row(0, 0, 1),
-        &format!(" /Root 1 0 R /Prev {prev}"),
-    );
-    stream.extend_from_slice(format!("startxref\n{at}\n%%EOF\n").as_bytes());
-    for (shape, bytes) in [("table", &table), ("stream", &stream)] {
+    for (shape, bytes) in [
+        ("table", &table),
+        ("a table, its /XRefStm naming the object", &hybrid),
+        ("stream", &stream(row(0, 0, 1), "/Index [4 2] ")),
+        ("a stream of no /Index", &stream(every.collect(), "")),
+        ("a generation no reference can name", &unnameable),
+        ("a blank line before the trailer", &deleted("\n", "", "")),
+        (
+            "a comment before it",
+            &deleted("% made by a tool\n", "", ""),
+        ),
+        ("a comment in it", &deleted("", "% >> trailer\n", "")),
+        ("a comment behind it", &deleted("", "", "%a-tool 5.5 >>\n")),
+    ] {
         lopdf::Document::load_mem(bytes).expect("the control: lopdf loads it without a word");
         let e = open(bytes).expect_err(shape);
         assert_eq!(e.code(), "malformed", "{shape}: {e}");
@@ -9116,16 +9150,6 @@ fn an_object_a_later_revision_deleted_is_refused_not_read_as_live() {
         );
     }
 
-    let mut hybrid = first.clone();
-    let hidden = xref_stream(&mut hybrid, row(1, annotation, 0), "");
-    let at = hybrid.len();
-    hybrid.extend_from_slice(
-        format!(
-            "{free_four}trailer\n<< /Size 6 /Root 1 0 R /Prev {prev} /XRefStm {hidden} >>\n\
-             startxref\n{at}\n%%EOF\n"
-        )
-        .as_bytes(),
-    );
     // A third revision reuses the number the second freed: the newest word on object 4 wins.
     let mut reused = table.clone();
     let four = reused.len();
@@ -9140,9 +9164,383 @@ fn an_object_a_later_revision_deleted_is_refused_not_read_as_live() {
         )
         .as_bytes(),
     );
-    for (shape, bytes) in [("hybrid", &hybrid), ("reused", &reused)] {
-        open(bytes).unwrap_or_else(|e| panic!("{shape}: {e}"));
+    open(&reused).expect("the number is in use again");
+    // And where `lopdf` has to load the file again: the generation is kept.
+    let (hybrid, _) = with_hybrid_revision(reused, 6, "null", true);
+    open(&with_revision(hybrid, "", "")).expect("object 4 1 R is in use");
+}
+
+/// `bytes` and one more revision, whose table holds `rows` and whose trailer holds `keys`.
+fn with_revision(mut bytes: Vec<u8>, rows: &str, keys: &str) -> Vec<u8> {
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    let prev = text.rsplit("startxref\n").next().expect("a startxref");
+    let prev = prev.lines().next().expect("its offset");
+    let at = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "xref\n0 1\n0000000000 65535 f \n{rows}trailer\n<< /Size 10 /Root 1 0 R /Prev {prev} \
+             {keys}>>\nstartxref\n{at}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    bytes
+}
+
+/// `bytes` and one more revision, which writes object `number` again.
+fn with_object(mut bytes: Vec<u8>, number: u32, object: &str, keys: &str) -> Vec<u8> {
+    let row = format!("{number} 1\n{:010} 00000 n \n", bytes.len());
+    bytes.extend_from_slice(format!("{number} 0 obj\n{object}\nendobj\n").as_bytes());
+    with_revision(bytes, &row, keys)
+}
+
+/// `bytes` and a hybrid revision: object stream 8 holding object `number`, cross-reference stream
+/// 9 listing both, or the stream alone where not `listed`, and a table that names neither. With it
+/// the trailer key that names stream 9.
+fn with_hybrid_revision(
+    mut bytes: Vec<u8>,
+    number: u32,
+    object: &str,
+    listed: bool,
+) -> (Vec<u8>, String) {
+    let held = format!("{number} 0 {object}");
+    let first = held.len() - object.len();
+    let container = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "8 0 obj\n<< /Type /ObjStm /N 1 /First {first} /Length {} >>\nstream\n{held}\nendstream\n\
+             endobj\n",
+            held.len()
+        )
+        .as_bytes(),
+    );
+    let stream = bytes.len();
+    let at = u32::try_from(container).expect("fits").to_be_bytes();
+    let mut rows = [&[1], at.as_slice(), &[0, 0]].concat();
+    let mut index = "8 1".to_string();
+    if listed {
+        rows.extend_from_slice(&[2, 0, 0, 0, 8, 0, 0]);
+        index = format!("8 1 {number} 1");
     }
+    bytes.extend_from_slice(
+        format!(
+            "9 0 obj\n<< /Type /XRef /Size 10 /W [1 4 2] /Index [{index}] /Length {} >>\nstream\n",
+            rows.len()
+        )
+        .as_bytes(),
+    );
+    bytes.extend_from_slice(&rows);
+    bytes.extend_from_slice(b"\nendstream\nendobj\n");
+    let key = format!("/XRefStm {stream} ");
+    (with_revision(bytes, "", &key), key)
+}
+
+/// **What an earlier hybrid revision stores is read, and the newest word on it wins** (decision
+/// #207). A hybrid file's trailer names, in `/XRefStm`, a stream that lists the objects older
+/// readers are not to see (PDF 32000-1 §7.5.8.4). `lopdf` reads the newest section's stream alone,
+/// so signing or editing a file Word saved hid them: a note vanished without a word, an older
+/// revision's text stood for it, or a lost `/StructTreeRoot` refused the file. What object streams
+/// hold and no section lists is read no more, and a section that cannot be followed is refused.
+#[test]
+fn what_an_earlier_hybrid_revision_stores_is_read() {
+    let note = |text: &str| {
+        format!("<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Contents ({text}) >>")
+    };
+    // Object 4 in the first revision: free, as Word writes a hidden object, or an older note. The
+    // page's content, object 5, states its length in object 6, which is there or free.
+    let first = |four: Option<&str>, length: bool| {
+        let bytes = pdf_from_objects(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Annots [4 0 R] /Contents 5 0 R \
+              /Resources << /Font << /F1 7 0 R >> >> >>"
+                .to_vec(),
+            note(four.unwrap_or_default()).into_bytes(),
+            b"<< /Length 6 0 R >>\nstream\nBT /F1 24 Tf 72 72 Td (Body) Tj ET\nendstream".to_vec(),
+            b"34".to_vec(),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ]);
+        let mut text = String::from_utf8(bytes).expect("text");
+        for (number, there) in [(4, four.is_some()), (6, length)] {
+            let at = text.find(&format!("{number} 0 obj")).expect("the object");
+            if !there {
+                let row = format!("{at:010} 00000 n ");
+                text = text.replace(&row, "0000000000 65535 f ");
+            }
+        }
+        text.into_bytes()
+    };
+    let hybrid = |bytes, text: &str, listed| with_hybrid_revision(bytes, 4, &note(text), listed);
+    let later = |bytes: &[u8]| with_revision(bytes.to_vec(), "", "");
+    let notes = |bytes: &[u8]| {
+        let a = extracted(bytes).expect("reads");
+        assert_eq!(runs(&a)[0].text, "Body");
+        let json = serde_json::to_string(&a).expect("serialises");
+        ["stored", "older"].map(|text| json.contains(&format!("the {text} note")))
+    };
+
+    // What the newest trailer may hold: a key that says how a stream is written, and a string of
+    // escaped parentheses, nested deeper than `lopdf` reads were they written bare.
+    let nested = format!("/X ({}{}) ", "\\(".repeat(120), "\\)".repeat(120));
+    for (shape, four) in [("free", None), ("an older note", Some("the older note"))] {
+        let (bytes, _) = hybrid(first(four, true), "the stored note", true);
+        assert_eq!(notes(&bytes), [true, false], "{shape}, hybrid newest");
+        for keys in ["", "/Filter /FlateDecode ", &nested] {
+            let later = with_revision(bytes.clone(), "", keys);
+            assert_eq!(notes(&later), [true, false], "{shape}, one after: {keys}");
+        }
+    }
+    // Object stream 8 written again under its own number, and read again with what it holds.
+    let (bytes, _) = hybrid(first(None, true), "the older note", true);
+    let (bytes, _) = hybrid(bytes, "the stored note", true);
+    assert_eq!(notes(&later(&bytes)), [true, false], "rewritten");
+    // A later update writes the note again, and one after it repeats the key: what that stream
+    // lists is the newest word, as qpdf, MuPDF, pdfium and pdf.js read it.
+    let (bytes, key) = hybrid(first(None, true), "the older note", true);
+    let written = with_object(bytes.clone(), 4, &note("the stored note"), "");
+    assert_eq!(notes(&written), [true, false], "written again");
+    let repeated = with_revision(written, "", &key);
+    assert_eq!(notes(&repeated), [false, true], "and the key repeated");
+    // Held and listed by no section: undefined.
+    let (bytes, _) = hybrid(first(None, true), "the older note", false);
+    assert_eq!(notes(&bytes), [false, false], "unlisted");
+    // The length of a stream the first table lists, stored where `lopdf` did not look.
+    let (bytes, _) = with_hybrid_revision(first(None, false), 6, "34", true);
+    assert_eq!(notes(&later(&bytes)), [false, false], "its length");
+
+    let refused = |bytes: &[u8], why: &str| {
+        let e = Document::open_bytes(bytes, &Profile::default()).expect_err(why);
+        assert!(e.to_string().contains(why), "{e}");
+    };
+    let (unlisted, _) = with_hybrid_revision(first(None, false), 6, "9999999", false);
+    refused(
+        &unlisted,
+        "object 5 0 R is a stream whose /Length does not resolve",
+    );
+    // The newer copy does not parse, and an object stream still holds the older one.
+    let (bytes, _) = hybrid(first(None, true), "the older note", true);
+    refused(
+        &with_object(bytes, 4, "<< /Contents <4G> >>", ""),
+        "object 4 0 R is in use in the cross-reference table and did not load",
+    );
+    // A later table frees the note and repeats the key that names the stream listing it.
+    let (bytes, key) = hybrid(first(None, true), "the stored note", true);
+    refused(
+        &with_revision(bytes.clone(), "4 1\n0000000000 00001 f \n", &key),
+        "object 4 0 R was deleted by a later revision",
+    );
+    for key in [
+        "/XRefStm 7 ",
+        "/XRefStm 9.5 ",
+        "/XRefStm (9) ",
+        "/Prev 9.5 ",
+    ] {
+        let bytes = with_revision(bytes.clone(), "", key);
+        refused(&with_revision(bytes, "", ""), "was not read");
+    }
+    // The newest trailer names the catalog.
+    refused(&with_revision(bytes, "", "/Root 9 0 R "), "/Pages");
+}
+
+/// **An encrypted hybrid file is loaded again as what it is** (decision #207): the section that
+/// says what the file's sections say names its `/Encrypt`, and the content only an `/XRefStm` lists
+/// is decrypted.
+#[test]
+fn what_an_encrypted_hybrid_file_hides_is_decrypted() {
+    let mut bytes = encrypted_fixture("");
+    let text = |bytes: &[u8]| {
+        let a = extracted(bytes).expect("reads");
+        let runs = runs(&a);
+        runs.iter().map(|r| r.text.clone()).collect::<Vec<_>>()
+    };
+    let expected = text(&bytes);
+    let doc = lopdf::Document::load_mem(&bytes).expect("lopdf loads");
+    let (number, _) = doc.get_page_contents(doc.get_pages()[&1])[0];
+    let Some(&lopdf::xref::XrefEntry::Normal { offset, .. }) = doc.reference_table.get(number)
+    else {
+        panic!("the page's content is at an offset");
+    };
+    let find = |bytes: &[u8], what: &str| {
+        let at = bytes
+            .windows(what.len())
+            .rposition(|w| w == what.as_bytes());
+        at.expect("it is there")
+    };
+    let trailer = find(&bytes, "trailer") + "trailer".len()..find(&bytes, "startxref");
+    let trailer = String::from_utf8(bytes[trailer].to_vec()).expect("hexadecimal strings");
+    let keys = trailer
+        .trim()
+        .trim_start_matches("<<")
+        .trim_end_matches(">>");
+    // Object `number` free in the table, and in use in the stream alone.
+    let row = find(&bytes, &format!("{offset:010} 00000 n"));
+    bytes[row..row + 18].copy_from_slice(b"0000000000 65535 f");
+    let stream = bytes.len();
+    bytes.extend_from_slice(
+        format!(
+            "99 0 obj\n<< /Type /XRef /Size 99 /W [1 4 2] /Index [{number} 1] /Length 7 >>\nstream\n"
+        )
+        .as_bytes(),
+    );
+    bytes.push(1);
+    bytes.extend_from_slice(&offset.to_be_bytes());
+    bytes.extend_from_slice(b"\0\0\nendstream\nendobj\n");
+    let hybrid = with_revision(bytes, "", &format!("{keys} /XRefStm {stream} "));
+    assert_eq!(text(&hybrid), expected);
+    assert_eq!(text(&with_revision(hybrid, "", keys)), expected);
+}
+
+/// **A row at byte 0 does not bring back the first object a later revision replaced** (decision
+/// #207). `lopdf` reads past the header there and loads the file's first object, after the newer
+/// copy: the words a redaction of a Quartz file removed were extracted, exit 0.
+#[test]
+fn a_row_at_offset_zero_does_not_bring_back_what_a_revision_replaced() {
+    let content = |text: &str| {
+        let data = format!("BT /F1 24 Tf 72 72 Td ({text}) Tj ET");
+        format!("<< /Length {} >>\nstream\n{data}\nendstream", data.len())
+    };
+    let bytes = pdf_from_objects(&[
+        content("Old words").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Contents 1 0 R /Resources << /Font \
+          << /F1 4 0 R >> >> >>"
+            .to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+    ]);
+    let root = "/Root 5 0 R ";
+    let bytes = with_revision(bytes, "9 1\n0000000000 00000 n \n", root);
+    let text = |bytes: &[u8]| runs(&extracted(bytes).expect("reads"))[0].text.clone();
+    assert_eq!(text(&bytes), "Old words");
+    let replaced = with_object(bytes, 1, &content("New words"), root);
+    assert_eq!(text(&replaced), "New words");
+}
+
+/// **A copy of a hybrid file names no cross-reference stream it does not hold** (decision #207).
+/// `lopdf` removes the `/XRefStm` it follows, and follows none without a `/Prev`: the overlay of
+/// such a file kept the key, which pointed into other bytes. The copy keeps the table the file has,
+/// where `lopdf` loaded it again under a cross-reference stream.
+#[test]
+fn the_overlay_of_a_hybrid_file_of_one_section_opens() {
+    let objects = pdf_from_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Annots [4 0 R] >>".to_vec(),
+    ]);
+    let note = "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Contents (the stored note) >>";
+    let (two, _) = with_hybrid_revision(objects.clone(), 4, note, true);
+    // The first section's rows moved into the second, which then needs no `/Prev`.
+    let text = String::from_utf8_lossy(&objects).into_owned();
+    let (_, table) = text.split_once("xref\n").expect("a table");
+    let (table, _) = table.split_once("trailer").expect("its trailer");
+    let at = two.windows(5).rposition(|w| w == b"xref\n").expect("xref");
+    let at = two[..at]
+        .windows(5)
+        .rposition(|w| w == b"xref\n")
+        .expect("the table");
+    let end = String::from_utf8_lossy(&two[at..]).replace("0 1\n0000000000 65535 f \n", table);
+    let (before, after) = end.split_once("/Prev ").expect("its /Prev");
+    let after = after.trim_start_matches(|c: char| c.is_ascii_digit());
+    let one = [&two[..at], before.as_bytes(), after.as_bytes()].concat();
+
+    let profile = Profile::default();
+    let holds = |bytes: &[u8]| {
+        let a = extracted(bytes).expect("reads");
+        let json = serde_json::to_string(&a).expect("json");
+        assert!(json.contains("the stored note"));
+    };
+    let overlay = |bytes: &[u8]| {
+        let a = extracted(bytes).expect("reads");
+        let doc = Document::open_bytes(bytes, &profile).expect("opens");
+        ethos_parser_pdf::build_overlay(&doc, &a, &profile).expect("overlays")
+    };
+    holds(&one);
+    let copy = overlay(&one);
+    holds(&copy);
+    assert!(copy.windows(6).any(|w| w == b"\nxref\n"), "a table");
+    // A key that adds nothing, here the table itself, has `lopdf` load the file once.
+    let (_, at) = text.rsplit_once("startxref\n").expect("a startxref");
+    let at = at.lines().next().expect("its offset");
+    let once = text.replace("trailer\n<<", &format!("trailer\n<< /XRefStm {at}"));
+    extracted(&overlay(once.as_bytes())).expect("the copy reads");
+}
+
+/// **A `/Contents` or `/ToUnicode` whose `/Length` is wrong is refused, not read as absent**
+/// (decision #207). `lopdf` loads a stream whose data does not end at `endstream` where `/Length`
+/// says as its bare dictionary: the page read as blank, `complete`, and the font's codes as the
+/// letters its encoding gives, which its map denies. A font no string is shown with decides
+/// nothing.
+#[test]
+fn a_content_stream_or_tounicode_of_the_wrong_length_is_refused() {
+    let stream = |data: &str, length: usize| {
+        format!("<< /Length {length} >>\nstream\n{data}\nendstream").into_bytes()
+    };
+    let map = "begincmap\n1 beginbfchar\n<41> <005A>\nendbfchar\nendcmap";
+    let document = |draw: &str, content_off: usize, map_off: usize| {
+        pdf_from_objects(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F1 5 0 R \
+              /F2 7 0 R >> >> /Contents 4 0 R >>"
+                .to_vec(),
+            stream(draw, draw.len() - content_off),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 6 0 R >>".to_vec(),
+            stream(map, map.len() - map_off),
+            b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+        ])
+    };
+    let shown = "BT /F1 24 Tf 72 72 Td (A) Tj ET";
+    let other = "BT /F2 24 Tf 72 72 Td (A) Tj ET";
+    for (draw, content_off, map_off, expected) in [
+        (shown, 0, 0, Ok("Z")),
+        (
+            shown,
+            5,
+            0,
+            Err("/Contents names 4 0 R, which the cross-reference table lists"),
+        ),
+        (
+            shown,
+            0,
+            5,
+            Err("font /F1's /ToUnicode did not load as a stream"),
+        ),
+        (other, 0, 5, Ok("A")),
+    ] {
+        let read = extracted(&document(draw, content_off, map_off));
+        match (read, expected) {
+            (Ok(a), Ok(text)) => assert_eq!(runs(&a)[0].text, text),
+            (Err(e), Err(detail)) => assert!(e.to_string().contains(detail), "{e}"),
+            (read, expected) => panic!("{expected:?}, and read {:?}", read.map(|_| ())),
+        }
+    }
+    // A `/Length` two references away, which `lopdf` takes unchecked: right, then short.
+    let page = |contents: &str| {
+        format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] /Resources << /Font << /F1 7 0 R >> \
+             >> /Contents {contents} >>"
+        )
+    };
+    let far = |length: usize| {
+        let content = format!("<< /Length 8 0 R >>\nstream\n{shown}\nendstream");
+        let bytes = with_object(document(shown, 0, 0), 4, &content, "");
+        let bytes = with_object(bytes, 8, "9 0 R", "");
+        with_object(bytes, 9, &length.to_string(), "")
+    };
+    assert_eq!(
+        runs(&extracted(&far(shown.len())).expect("reads"))[0].text,
+        "Z"
+    );
+    let e = Document::open_bytes(&far(shown.len() - 5), &Profile::default())
+        .expect_err("a length that ends in the content");
+    assert!(
+        e.to_string()
+            .contains("object 4 0 R is a stream whose /Length does not resolve"),
+        "{e}"
+    );
+    // And a `/Contents` two references away from a stream of the wrong length.
+    let bytes = with_object(document(shown, 5, 0), 8, "4 0 R", "");
+    let e = extracted(&with_object(bytes, 3, &page("8 0 R"), "")).expect_err("no stream");
+    assert!(e.to_string().contains("/Contents names 4 0 R"), "{e}");
 }
 
 /// **A page this reader would read otherwise than a renderer is refused** (review 2026-09-26).

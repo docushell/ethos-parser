@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205 and #206, on top of the `v0.67.0` line.
+#203, #204, #205, #206 and #207, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -95,6 +95,36 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   without it the text is as before, and the summary names `flagged-runs-written-v1` where there
   is a run to count. A value that is no boolean is refused, not read as `false`. The SDKs wrap
   no `markdown` and gain nothing.
+- **Deleted text no longer comes back past a comment or a blank line by the trailer** (#207).
+  Since 0.62.0 a file whose later revision deleted an object `lopdf` still loads is refused, and
+  the check stopped, without a word, at a cross-reference section it could not read:
+  `%iText-5.5.5` behind the trailer, or a blank line before it, was enough, and the deleted note
+  was extracted, exit 0. Such a section is now read as `lopdf` reads it, and one that still is
+  not read refuses the file. Three more ways back are closed: a table that frees an object and
+  repeats the `/XRefStm` that lists it, as MuPDF writes; an object left in an object stream that no
+  section lists; and a newer copy `lopdf` cannot read, for which the older one in an object stream
+  stood.
+- **Text a redaction replaced no longer comes back in a file Quartz wrote** (#207). Such a file
+  often has cross-reference rows in use at byte 0, and `lopdf` loads the file's first object from
+  them, over the copy a later revision put in its place. Of 23 files of a web crawl with such rows,
+  21 have a word on page 1 to redact: removed with MuPDF and saved as an update, it was still
+  extracted from all 21, and is from none now.
+- **What an earlier hybrid revision stores is read** (#207). A hybrid file lists its compressed
+  objects in a stream its trailer's `/XRefStm` names, and `lopdf` reads the newest section's stream
+  alone, so signing or editing a file Word saved hid them: most such files were refused over a
+  missing `/StructTreeRoot`, and a hidden annotation was lost without a word. Encrypted ones read
+  too. Where a later trailer repeats the key, what its stream lists outranks an update in between,
+  as qpdf, MuPDF, pdfium and pdf.js read it, so text that update added is no longer extracted.
+  `overlay` and `tag` no longer copy an `/XRefStm`; a copy an earlier build wrote with one that
+  points nowhere is now refused, and is written again from its source.
+- **A `/Contents` or `/ToUnicode` whose `/Length` is wrong is refused** (#207). `lopdf` loads such
+  a stream as its bare dictionary, or, where the length is stored where it cannot follow it at once,
+  with as many bytes as it says: the page read as blank or cut short, `complete`, and the font's
+  codes as letters its own map denies. A lost page is declared as `page-not-read`, as any other. A
+  `/CIDToGIDMap` not read is no longer taken for the identity.
+- Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
+  `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. No rule
+  id, shape or profile field moves.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

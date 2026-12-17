@@ -767,6 +767,15 @@ fn load_font(
             Ok(lopdf::Object::Reference(oid)) => tounicode.get_or_parse(*oid, bytes)?,
             _ => Arc::new(ToUnicode::parse(&bytes()?)?),
         })
+    } else if let Some(lopdf::Object::Dictionary(_)) =
+        resolve_object(doc, fd.get(b"ToUnicode").ok())
+    {
+        // `lopdf` loads a stream whose `/Length` misses its `endstream` as its bare dictionary.
+        // Taken for no `/ToUnicode`, the font's codes read as letters the document denies.
+        Decoder::Refused(format!(
+            "font /{id}'s /ToUnicode did not load as a stream, so what its codes read as is not \
+             known"
+        ))
     } else if FontKind::from_subtype(&subtype) == FontKind::Composite
         && !matches!(fd.get(b"Encoding"), Ok(lopdf::Object::Name(_)))
     {
@@ -929,8 +938,17 @@ fn fallback_map(
     let Some(bytes) = descendant.as_deref().or(program) else {
         return map;
     };
-    let cid_to_gid = resolve_stream(doc, holder.get(b"CIDToGIDMap").ok())
-        .and_then(|s| crate::budget::decoded(&s, crate::budget::MAX_DECODED_BYTES).ok());
+    let cid_to_gid = match resolve_object(doc, holder.get(b"CIDToGIDMap").ok()) {
+        Some(lopdf::Object::Stream(s)) => {
+            match crate::budget::decoded(&s, crate::budget::MAX_DECODED_BYTES) {
+                Ok(map) => Some(map),
+                // A map stated and not read is not the identity: the program says nothing then.
+                Err(_) => return map,
+            }
+        }
+        Some(lopdf::Object::Dictionary(_)) => return map,
+        _ => None,
+    };
     let glyphs = if composite {
         let identity = matches!(
             fd.get(b"Encoding"),
@@ -2818,6 +2836,45 @@ mod tests {
                 "{e}"
             );
         }
+    }
+
+    /// **A `/CIDToGIDMap` stated and not read is not the identity** (decision #207). `lopdf` loads a
+    /// stream whose `/Length` misses its `endstream` as its bare dictionary. Taken for the
+    /// identity, or its filter's failure taken so, the program named another glyph's character for
+    /// the code, where the document's own map is simply not known.
+    #[test]
+    fn a_cidtogidmap_that_was_not_read_is_not_the_identity() {
+        use lopdf::{Dictionary, Object, Stream};
+        let map = |filter: Option<&str>| {
+            let mut dict = Dictionary::new();
+            if let Some(filter) = filter {
+                dict.set("Filter", Object::Name(filter.as_bytes().to_vec()));
+            }
+            Object::Stream(Stream::new(dict, vec![0, 0, 0, 2, 0, 1]))
+        };
+        let read = |cid_to_gid: Object| {
+            let program = named_program(&[(3, 1, 0x41)], &["A", "B"]);
+            let mut descriptor = Dictionary::new();
+            let program = Object::Stream(Stream::new(Dictionary::new(), program));
+            descriptor.set("FontFile2", program);
+            let mut descendant = Dictionary::new();
+            descendant.set("FontDescriptor", Object::Dictionary(descriptor));
+            descendant.set("CIDToGIDMap", cid_to_gid);
+            let mut fd = Dictionary::new();
+            fd.set("Encoding", Object::Name(b"Identity-H".to_vec()));
+            let descendants = vec![Object::Dictionary(descendant)];
+            fd.set("DescendantFonts", Object::Array(descendants));
+            fallback_map(&lopdf::Document::new(), &fd, "Type0", None)
+                .get(&1)
+                .cloned()
+        };
+        assert_eq!(
+            read(Object::Name(b"Identity".to_vec())).as_deref(),
+            Some("A")
+        );
+        assert_eq!(read(map(None)).as_deref(), Some("B"));
+        assert_eq!(read(Object::Dictionary(Dictionary::new())), None);
+        assert_eq!(read(map(Some("NoSuchDecode"))), None);
     }
 
     /// A TrueType program whose `post` table, format 2, names glyph `i + 1` `names[i]`, and whose
