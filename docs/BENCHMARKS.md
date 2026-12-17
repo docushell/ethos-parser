@@ -1,9 +1,10 @@
 # Benchmarks
 
 ethos-parser is scored on three public benchmarks, each with its own evaluator. Every ethos-parser
-number here was measured by this project on `caf1b7c` — the assist lane's on `0f6c8a3`, not run
-again — and scored as the benchmark's current leaderboard is scored. Every other row is copied from
-that leaderboard. Higher is better.
+number here was measured by this project and scored as the benchmark's current leaderboard is
+scored. The opendataloader-bench rows are on `74260d6`; the ParseBench rows are on `caf1b7c` and the
+assist lane's on `0f6c8a3`, neither re-run since. Every other row is copied from that leaderboard.
+Higher is better.
 
 Three lanes are reported:
 
@@ -113,9 +114,9 @@ in its README table.
 | nutrient | 0.885 | 0.925 | 0.708 | 0.819 | 0.008 |
 | docling | 0.882 | 0.898 | 0.887 | 0.824 | 0.762 |
 | marker | 0.861 | 0.890 | 0.808 | 0.796 | 53.932 |
+| **ethos-parser + `--ocr`** | **0.849** | 0.909 | 0.667 | 0.738 | — |
+| **ethos-parser** | **0.847** | 0.907 | 0.667 | 0.736 | — |
 | unstructured [hi_res] | 0.841 | 0.904 | 0.588 | 0.749 | 3.008 |
-| **ethos-parser + `--ocr`** | **0.839** | 0.901 | 0.667 | 0.717 | — |
-| **ethos-parser** | **0.837** | 0.899 | 0.667 | 0.715 | — |
 | edgeparse | 0.837 | 0.894 | 0.717 | 0.706 | 0.036 |
 | opendataloader | 0.831 | 0.902 | 0.489 | 0.739 | 0.015 |
 | mineru | 0.831 | 0.857 | 0.873 | 0.743 | 5.962 |
@@ -124,17 +125,31 @@ in its README table.
 | markitdown | 0.589 | 0.844 | 0.273 | 0.000 | 0.114 |
 | liteparse | 0.576 | 0.866 | 0.000 | 0.000 | 1.061 |
 
-- ethos-parser places 7th of 14 with the `--ocr` row beside it, and 6th of 13 without — above
-  edgeparse (its 0.8373 to edgeparse's 0.8370, both printed 0.837), opendataloader and mineru
-  (0.831). Two hybrid variants, whose results the benchmark's repository carries but whose README
-  does not list, also score above it: 0.877 and 0.845.
-- **The `--ocr` row, measured 2026-12-03 on decision #186.** Its whole margin over the default is
-  **one document of 200**: the corpus's single page carrying no drawn text, which goes overall
-  0.2191 → 0.6019 (NID 0.4381 → 0.9681, MHS 0.0 → 0.2357). On the other 199 the lane changes
-  nothing, because a recognizer has nothing to add to a page whose text is already drawn. **TEDS is
-  identical in both lanes** — a recognizer reads glyphs, not table structure — so the lane does not
-  narrow the table gap to the rows above. Measured per document as well as in the mean: 0 documents
-  score lower under `--ocr` than under the default.
+- ethos-parser places **5th of 13**; counting both its lanes as rows, 5th with `--ocr` and 6th
+  without of 14. It is above unstructured [hi_res] (0.8414), edgeparse (0.8370), opendataloader and
+  mineru (0.831). Of the two hybrid variants whose results the benchmark's repository carries but
+  whose README does not list, one still scores above it at 0.877; the other, 0.845, now scores
+  below. The gaps either side of the default row are 0.013 to marker (0.8608) above and 0.006 to
+  unstructured [hi_res] below, so neither is a tie: the previous printed tie with edgeparse
+  (0.8373 to 0.8370) is gone. The four-decimal figures for the other engines are their own
+  `evaluation.json` in the harness, which is where their printed rows come from too — subtracting
+  the rounded cells instead gives 0.014, and the unrounded 0.8608364 is the one to work from.
+- **What moved, and when.** The rows above were 0.837 / 0.899 / 0.667 / 0.715 on `caf1b7c`.
+  Decisions #203 and #204 — text drawn with no part of it on its page is left out of the
+  projections — carry **+0.0081** of the rise, on 10 documents of 200 with none falling, and five of
+  those ten are pages extracted from a wider original whose neighbouring column the projection used
+  to repeat. The rest, 0.8373 → 0.839276, accumulated over the decisions between `caf1b7c` and this
+  branch's base, of which #200 was the last, at +0.000063. Tables do not move at all: the rule
+  removes text, and it removes none from a table.
+- **The `--ocr` row, first measured 2026-12-03 on decision #186 and re-measured on `74260d6`.** Its
+  whole margin over the default is **one document of 200**: the corpus's single page carrying no
+  drawn text, which goes overall 0.2191 → 0.6019 (NID 0.4381 → 0.9682, MHS 0.0 → 0.2357) — the same
+  document, and the same run to the precision each was printed at: 2026-12-03's record reads NID
+  0.9681 for it, the truncation of the 0.96816 both runs produce, where this one rounds. On the
+  other 199 the lane changes nothing, because a recognizer has nothing to add to a page whose text
+  is already drawn. **TEDS is identical in both lanes** — a recognizer reads glyphs, not table
+  structure — so the lane does not narrow the table gap to the rows above. Measured per document as
+  well as in the mean: 0 documents score lower under `--ocr` than under the default.
 - Its adapter asks for `markdown --unstyled` (decision #158): the reading-order metric compares the
   Markdown's raw characters, and the benchmark's ground truth writes no bold or underline, so the
   marks for a run's style would count as wrong characters. The text is as without the flag.

@@ -69,6 +69,13 @@ def _binary() -> str:
 _BIN = _binary()
 
 
+# The `--ocr` lane, off unless asked for (decision #186's row in `docs/BENCHMARKS.md`). That row was
+# first measured on 2026-12-03 by a script outside this repository, so the lane it publishes was not
+# reproducible from here; this switch is that gap closed, and it changes nothing when unset. The
+# recognizer must sit beside the engine, where `--ocr` looks for it.
+_OCR = ["--ocr"] if os.environ.get("ETHOS_PARSER_BENCH_OCR") else []
+
+
 def _run(args: list[str]) -> bytes:
     p = subprocess.run([_BIN, *args], capture_output=True)
     if p.returncode != 0:
@@ -82,7 +89,7 @@ def to_markdown(document_paths: Iterable[Path], input_path: Path, output_dir: Pa
     for pdf in document_paths:
         pdf = Path(pdf)
         try:
-            representation = _run(["extract", str(pdf)])
+            representation = _run(["extract", *_OCR, str(pdf)])
             # `markdown` takes a path, not stdin, so the representation goes through a temp file.
             with tempfile.NamedTemporaryFile(suffix=".json", delete=False) as fh:
                 fh.write(representation)
