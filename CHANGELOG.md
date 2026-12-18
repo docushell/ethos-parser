@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207, #208 and #209, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208, #209 and #210, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -150,9 +150,21 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   `endstream` could stand there, and the stream was read empty, exit 0. One that is empty reads, as
   in a file that is not encrypted. One whose data, found once an object stream gives its
   `/Length`, does not decrypt is refused, where it was read as what it says; 0.67.0 does that too.
+- **A page's operands can no longer take gigabytes** (#210). The page ceiling counted operations,
+  and one operation may carry millions of operands: 54 KB of empty arrays took 5.8 GB, and 52 KB
+  of `TJ` strings 1.7 GB, exit 0. Each number, name, bracket, dictionary delimiter and key is now
+  counted as the content is read, before `lopdf` builds any of it, and a string counts four. A page
+  costs the more of its operations and an eighth of those tokens, a form its own each time it
+  runs, and past 1,048,576 the page is refused as `resource_limit`, exit 2, as one of too many
+  operations was. Those files now take under 140 MB. The densest page of 7,209 PDFs of the corpora
+  and fixtures here holds 1,916,015 tokens, under a quarter of what a page may. The refusal reads
+  `content operations on page N, or operand tokens / 8`, where it ended at `page N`. An inline
+  image keeps only the six entries read to size it, so a dictionary of millions no longer holds
+  1.5 GB before it is refused. A dense page left for the pass that reads such pages alone is
+  charged to the document's budget once, where it was charged twice and could refuse the file.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
-  changes no output of 15,090 local PDFs. No rule id, shape or profile field moves.
+  and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

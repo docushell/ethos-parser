@@ -41,6 +41,8 @@ pub(crate) const MAX_FORM_DEPTH: usize = 8;
 pub(crate) struct Form {
     /// Its content stream's operations.
     pub(crate) operations: Vec<lopdf::content::Operation>,
+    /// What holding them costs, and running them once: [`crate::budget::content_cost`].
+    pub(crate) cost: usize,
     /// Its `/Matrix`, the identity where it states none.
     pub(crate) matrix: Matrix,
     /// The fonts its own `/Resources` name, or the page's where it has none (§4).
@@ -161,7 +163,7 @@ impl<'d> PageForms<'d> {
             return Ok(Lookup::NotRun);
         };
         let label = format!("page {}, form {} {} R", self.page_number, id.0, id.1);
-        let Some((operations, bytes)) = crate::extract::content_operations(
+        let Some((operations, bytes, cost)) = crate::extract::content_operations(
             doc,
             &label,
             vec![id],
@@ -171,7 +173,7 @@ impl<'d> PageForms<'d> {
         else {
             return Ok(Lookup::PastLimit);
         };
-        self.ops_left.set(self.ops_left.get() - operations.len());
+        self.ops_left.set(self.ops_left.get() - cost);
         self.budget.charge(bytes, 0)?;
         let resources = form_resources(doc, &stream.dict, self.page_dict);
         let (fonts, xobjects) = match &resources {
@@ -184,6 +186,7 @@ impl<'d> PageForms<'d> {
         let switches = self.doc.layers();
         let form = Arc::new(Form {
             operations,
+            cost,
             matrix,
             fonts,
             xobjects,

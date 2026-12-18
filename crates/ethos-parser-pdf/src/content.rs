@@ -2450,6 +2450,12 @@ impl<'a> Interpreter<'a> {
         }
         self.form_stack.push((id, Arc::clone(&form), path));
         let mut outcome = Ok(());
+        // Each run costs what holding the form does (decision #210): its operands beyond what its
+        // operations cover are charged before it runs, and each operation as it runs. A run that
+        // cannot pay for its operands has nothing left for its first operation, and stops there.
+        let operands = form.cost - form.operations.len();
+        self.form_ops_left = self.form_ops_left.saturating_sub(operands);
+        self.form_ops_run = self.form_ops_run.saturating_add(operands);
         for op in &form.operations {
             if self.form_ops_left == 0 {
                 outcome = Err(self.past_form_allowance());
@@ -2957,6 +2963,42 @@ mod tests {
 
     fn no_fonts() -> BTreeMap<String, std::sync::Arc<Font>> {
         BTreeMap::new()
+    }
+
+    /// **Each run of a form is charged its operands** (decision #210). A form is decoded once and
+    /// may be drawn many times, and each run reads its operands again: one `TJ` of a million
+    /// numbers drawn half a million times is half a trillion reads. Here a form of two operations
+    /// is drawn three times within 250: at a cost of 50 the three runs are charged 150, and at 100
+    /// the third run passes the allowance.
+    #[test]
+    fn each_run_of_a_form_is_charged_its_operands() {
+        use crate::form_xobjects::{Form, Lookup};
+        for (cost, reads) in [(50, true), (100, false)] {
+            let form = std::sync::Arc::new(Form {
+                operations: ops("q Q"),
+                cost,
+                matrix: Matrix::IDENTITY,
+                fonts: BTreeMap::new(),
+                xobjects: BTreeMap::new(),
+                layer: None,
+                layers: BTreeMap::new(),
+                bbox: None,
+                plain_states: Default::default(),
+                colour_spaces: Default::default(),
+            });
+            let resolve = move |_| Ok(Lookup::Form(std::sync::Arc::clone(&form)));
+            let fonts = no_fonts();
+            let names = BTreeMap::from([("Fm".to_string(), (9, 0))]);
+            let mut i = Interpreter::new(&fonts)
+                .with_xobjects(names)
+                .with_forms(&resolve, 250);
+            let outcome = i.run(&ops("/Fm Do /Fm Do /Fm Do"));
+            assert_eq!(outcome.is_ok(), reads, "{cost}: {outcome:?}");
+            assert_eq!(i.form_ops_exhausted, !reads, "{cost}");
+            if reads {
+                assert_eq!(i.form_ops_run, 3 * cost, "what the document is charged");
+            }
+        }
     }
 
     #[test]

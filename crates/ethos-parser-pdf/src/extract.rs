@@ -984,7 +984,8 @@ fn extract_page(
         let fonts = load_page_fonts(doc, page_dict)?;
         describe_fonts(fonts.values(), &mut composite_fonts, &mut font_limitations);
 
-        let Some(operations) = page_operations(doc.inner(), page_number, page_id, content, limit)?
+        let Some((operations, bytes, cost)) =
+            page_operations(doc.inner(), page_number, page_id, content, limit)?
         else {
             return Ok(None);
         };
@@ -996,7 +997,7 @@ fn extract_page(
         // `docs/30-FORM-XOBJECTS-SCOPE.md` §5. The forms the page draws, resolved as it draws
         // them, within what is left of its operation allowance; a page they push past it is read
         // again alone, and refused there under the page ceiling.
-        let allowance = limit.saturating_sub(operations.len());
+        let allowance = limit.saturating_sub(cost);
         let forms =
             crate::form_xobjects::PageForms::new(doc, page_dict, page_number, content, allowance);
         let resolve = |id| forms.resolve(id);
@@ -1015,7 +1016,8 @@ fn extract_page(
             Err(_) if interp.form_ops_exhausted => return Ok(None),
             outcome => outcome?,
         }
-        content.charge(0, interp.form_ops_run)?;
+        // Charged once read whole, so a page left for the pass alone is charged there only.
+        content.charge(bytes, cost.saturating_add(interp.form_ops_run))?;
         for form in forms.drawn() {
             describe_fonts(
                 form.fonts.values(),
@@ -4382,10 +4384,11 @@ pub(crate) fn per_page_table_diagnostics(
                 })?;
         let geom = PageGeometry::resolve(doc, page_dict)?;
         let fonts = load_page_fonts(doc, page_dict)?;
-        let operations = page_operations_whole(doc.inner(), page_number, page_id, &content)?;
+        let (operations, cost) =
+            page_operations_whole(doc.inner(), page_number, page_id, &content)?;
         let xobjects = crate::images::page_xobjects(doc.inner(), page_dict);
         // The forms the page draws, as `extract_page` runs them.
-        let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(operations.len());
+        let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(cost);
         let forms =
             crate::form_xobjects::PageForms::new(doc, page_dict, page_number, &content, allowance);
         let resolve = |id| forms.resolve(id);
@@ -4812,36 +4815,23 @@ fn run_findings(
 ///
 /// # What a page may cost (review 2026-09-25)
 ///
-/// `Ok(None)` when the page holds more than `limit` operations, counted as they are tokenised, so
-/// no more than `limit` ever exist. A caller reading pages in parallel passes
+/// `Ok(None)` when the page costs more than `limit` ([`crate::budget::content_cost`]), counted as
+/// it is tokenised, so no more than `limit` ever exist. A caller reading pages in parallel passes
 /// [`crate::budget::HEAVY_PAGE_OPERATIONS`] and reads such a page again alone; every other caller
-/// goes through [`page_operations_whole`]. A page read whole is charged to `budget`.
+/// goes through [`page_operations_whole`]. Given back with the bytes they decoded to and what they
+/// cost, and not charged: the caller charges `budget` once it has read the page whole.
 pub(crate) fn page_operations(
     doc: &lopdf::Document,
     page_number: u32,
     page_id: lopdf::ObjectId,
     budget: &crate::budget::ContentBudget,
     limit: usize,
-) -> Result<Option<Vec<lopdf::content::Operation>>, EngineError> {
+) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
     budget.refusal()?;
     let label = format!("page {page_number}");
-    let Some((operations, bytes)) =
-        content_operations(doc, &label, page_contents(doc, page_id), limit, budget)?
-    else {
-        return Ok(None);
-    };
-    budget.charge(bytes, operations.len())?;
-    Ok(Some(operations))
+    content_operations(doc, &label, page_contents(doc, page_id), limit, budget)
 }
 
-/// The operations of `streams` joined, as [`page_operations`] reads a page's `/Contents`, beside
-/// the bytes they decoded to, or `Ok(None)` past `limit` operations. `label` names them in a
-/// refusal — `page 3`, or `page 3, form 12 0 R` (`docs/30-FORM-XOBJECTS-SCOPE.md` §5) — and
-/// nothing is charged: the caller charges.
-///
-/// # Errors
-///
-/// As [`page_operations`].
 /// The filters whose partial decode [`content_operations`] checks for: **all three `lopdf`
 /// implements** (decision #180).
 ///
@@ -4867,13 +4857,21 @@ fn early_change(stream: &lopdf::Stream) -> bool {
         != Some(0)
 }
 
+/// The operations of `streams` joined, as [`page_operations`] reads a page's `/Contents`, beside
+/// the bytes they decoded to and what they cost, or `Ok(None)` when they cost more than `limit`
+/// ([`crate::budget::content_cost`]). `label` names them in a refusal — `page 3`, or `page 3, form
+/// 12 0 R` (`docs/30-FORM-XOBJECTS-SCOPE.md` §5) — and nothing is charged: the caller charges.
+///
+/// # Errors
+///
+/// As [`page_operations`].
 pub(crate) fn content_operations(
     doc: &lopdf::Document,
     label: &str,
     streams: Vec<lopdf::ObjectId>,
     limit: usize,
     budget: &crate::budget::ContentBudget,
-) -> Result<Option<(Vec<lopdf::content::Operation>, usize)>, EngineError> {
+) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
     use crate::budget::{NotDecoded, MAX_DECODED_BYTES};
     use crate::tagging::Inflation;
     let past_ceiling = || crate::budget::stream_past_ceiling(format!("{label}'s content streams"));
@@ -5043,20 +5041,23 @@ pub(crate) fn content_operations(
             detail: format!("{label}: {e}"),
         })?;
     crate::tagging::agrees_with_lopdf(&tokens, &decoded.operations).map_err(on_page)?;
-    Ok(Some((decoded.operations, decoded_bytes)))
+    Ok(Some((decoded.operations, decoded_bytes, tokens.cost())))
 }
 
 /// [`page_operations`] for a caller reading one page at a time: every page is read, up to
-/// [`crate::budget::MAX_PAGE_OPERATIONS`], and past it refused naming the page.
+/// [`crate::budget::MAX_PAGE_OPERATIONS`], and past it refused naming the page; charged to
+/// `budget`, and given back with what it cost.
 pub(crate) fn page_operations_whole(
     doc: &lopdf::Document,
     page_number: u32,
     page_id: lopdf::ObjectId,
     budget: &crate::budget::ContentBudget,
-) -> Result<Vec<lopdf::content::Operation>, EngineError> {
+) -> Result<(Vec<lopdf::content::Operation>, usize), EngineError> {
     let limit = crate::budget::MAX_PAGE_OPERATIONS;
-    page_operations(doc, page_number, page_id, budget, limit)?
-        .ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number))
+    let (operations, bytes, cost) = page_operations(doc, page_number, page_id, budget, limit)?
+        .ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number))?;
+    budget.charge(bytes, cost)?;
+    Ok((operations, cost))
 }
 
 /// `lopdf`'s `get_page_contents`, and a `/Contents` that names a dictionary, which it skips without

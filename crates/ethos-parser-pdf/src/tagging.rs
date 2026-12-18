@@ -89,6 +89,7 @@
 //! planner's tests and by that self-check, which runs it on the output's own tokens and runs —
 //! so §3.4 is proved on every document rather than on the fixtures alone.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 
 use ethos_parser_core::{EngineError, Profile};
@@ -702,6 +703,15 @@ pub(crate) struct Tokenised {
     /// In stream order. Between one operation's `end` and the next one's `start` lie only
     /// whitespace and comments.
     pub(crate) ops: Vec<Op>,
+    /// The operand tokens those operations hold (decision #210).
+    pub(crate) tokens: usize,
+}
+
+impl Tokenised {
+    /// What holding these operations costs, in operations: [`crate::budget::content_cost`].
+    pub(crate) fn cost(&self) -> usize {
+        crate::budget::content_cost(self.ops.len(), self.tokens)
+    }
 }
 
 /// Tokenise a page's content buffer, placing every byte or refusing.
@@ -717,18 +727,17 @@ pub(crate) struct Tokenised {
 /// [`MAX_NESTING_DEPTH`]; an inline image dictionary without a colour space, on which `lopdf`'s
 /// parser panics rather than fails.
 ///
-/// [`EngineError::ResourceLimit`] past [`crate::budget::MAX_PAGE_OPERATIONS`] operations.
+/// [`EngineError::ResourceLimit`] past [`crate::budget::MAX_PAGE_OPERATIONS`] operations, or
+/// eight times as many operand tokens ([`crate::budget::content_cost`]).
 pub(crate) fn tokenise(bytes: &[u8]) -> Result<Tokenised, EngineError> {
-    tokenise_within(bytes, crate::budget::MAX_PAGE_OPERATIONS)?.ok_or_else(|| {
-        EngineError::ResourceLimit {
-            limit: "content operations on one page".into(),
-            configured: crate::budget::MAX_PAGE_OPERATIONS.to_string(),
-        }
-    })
+    tokenise_within(bytes, crate::budget::MAX_PAGE_OPERATIONS)?
+        .ok_or_else(|| crate::budget::content_past_ceiling("one page".into()))
 }
 
-/// [`tokenise`], or `Ok(None)` once the buffer holds more than `limit` operations: counted before
-/// each one is kept, so no more than `limit` ever are (review 2026-09-25).
+/// [`tokenise`], or `Ok(None)` once the buffer costs more than `limit`
+/// ([`crate::budget::content_cost`]): checked before each operation is kept, so no more than
+/// `limit` ever are (review 2026-09-25), and before `lopdf` builds any operand. The tokeniser
+/// keeps nothing for an operand (decision #210).
 ///
 /// # Errors
 ///
@@ -738,7 +747,7 @@ pub(crate) fn tokenise_within(
     bytes: &[u8],
     limit: usize,
 ) -> Result<Option<Tokenised>, EngineError> {
-    let lx = Lexer { bytes };
+    let lx = Lexer::new(bytes);
     let refuse = |detail: String| EngineError::Unsupported {
         what: "content stream tokeniser".into(),
         detail,
@@ -758,7 +767,7 @@ pub(crate) fn tokenise_within(
                 )))
             }
             Ok(Ok((op, next))) => {
-                if ops.len() == limit {
+                if crate::budget::content_cost(ops.len() + 1, lx.tokens.get()) > limit {
                     return Ok(None);
                 }
                 ops.push(op);
@@ -784,7 +793,8 @@ pub(crate) fn tokenise_within(
             bytes.len() - tail
         )));
     }
-    Ok(Some(Tokenised { ops }))
+    let tokens = lx.tokens.get();
+    Ok(Some(Tokenised { ops, tokens }))
 }
 
 /// The comments an operation starts with that `lopdf` 0.44.0's grammar cannot step past: those
@@ -798,7 +808,7 @@ pub(crate) fn tokenise_within(
 /// taken for one. The walk stops at the first operation the grammar cannot read for any other
 /// reason, and finds none past it: the tokeniser refuses the page there either way.
 pub(crate) fn stranded_comments(bytes: &[u8]) -> Vec<std::ops::Range<usize>> {
-    let lx = Lexer { bytes };
+    let lx = Lexer::new(bytes);
     let mut found = Vec::new();
     let mut pos = lx.content_space(0);
     loop {
@@ -868,7 +878,7 @@ pub(crate) fn agrees_with_lopdf(
 ///
 /// The detail of the first shape found.
 pub(crate) fn read_as_rendered(bytes: &[u8], t: &Tokenised, ends: &[usize]) -> Result<(), String> {
-    let lx = Lexer { bytes };
+    let lx = Lexer::new(bytes);
     for (k, &end) in ends.iter().enumerate() {
         let i = t.ops.partition_point(|op| op.end <= end);
         let Some(op) = t.ops.get(i).filter(|op| op.start <= end) else {
@@ -1003,6 +1013,24 @@ fn is_regular(c: u8) -> bool {
     !is_whitespace(c) && !is_delimiter(c)
 }
 
+/// The inline image entries [`Lexer::image_data_end`] and [`read_as_rendered`] read. Only these are
+/// kept, so an image dictionary of millions of entries costs no memory before it is counted
+/// (decision #210).
+const INLINE_IMAGE_KEYS: [&[u8]; 12] = [
+    b"W",
+    b"Width",
+    b"H",
+    b"Height",
+    b"BPC",
+    b"BitsPerComponent",
+    b"IM",
+    b"ImageMask",
+    b"CS",
+    b"ColorSpace",
+    b"F",
+    b"Filter",
+];
+
 /// The grammar of `lopdf` 0.44.0's `parser/mod.rs`, transliterated with positions.
 ///
 /// Every method is named for the nom parser it mirrors and takes the offset that parser would be
@@ -1010,9 +1038,25 @@ fn is_regular(c: u8) -> bool {
 /// returning [`Step`] can also fail with `Failure`.
 struct Lexer<'a> {
     bytes: &'a [u8],
+    /// The operand tokens read so far (decision #210): one for each object, one more for each
+    /// array's or dictionary's closing delimiter, one for each dictionary key, and three more for
+    /// each string, beside which the engine keeps about 1 KB when a `TJ` array shows it.
+    tokens: Cell<usize>,
 }
 
-impl Lexer<'_> {
+impl<'a> Lexer<'a> {
+    fn new(bytes: &'a [u8]) -> Self {
+        Self {
+            bytes,
+            tokens: Cell::new(0),
+        }
+    }
+
+    /// Count `n` operand tokens read, and give back `at`.
+    fn counted<T>(&self, n: usize, at: T) -> T {
+        self.tokens.set(self.tokens.get().saturating_add(n));
+        at
+    }
     fn at(&self, p: usize) -> Option<u8> {
         self.bytes.get(p).copied()
     }
@@ -1238,7 +1282,7 @@ impl Lexer<'_> {
             return None;
         }
         let q = self.inner_literal(p + 1, MAX_BRACKET);
-        (self.at(q) == Some(b')')).then_some(q + 1)
+        (self.at(q) == Some(b')')).then(|| self.counted(3, q + 1))
     }
 
     /// `hexadecimal_string`: `<`, hex digits each preceded by any whitespace, whitespace, `>`.
@@ -1256,7 +1300,7 @@ impl Lexer<'_> {
             }
         }
         let q = self.white_space(q);
-        (self.at(q) == Some(b'>')).then_some(q + 1)
+        (self.at(q) == Some(b'>')).then(|| self.counted(3, q + 1))
     }
 
     /// `boolean`: a prefix match on `true` or `false`, as `tag` matches.
@@ -1352,7 +1396,7 @@ impl Lexer<'_> {
         }
         Ok(self
             .direct_objects(p, depth - 1)?
-            .map(|(n, v)| (self.space(n), v)))
+            .map(|(n, v)| (self.space(self.counted(1, n)), v)))
     }
 
     /// `array(depth)`: `[`, `space`, objects, `]`.
@@ -1364,7 +1408,7 @@ impl Lexer<'_> {
         while let Some((n, _)) = self.direct_object(q, depth)? {
             q = n;
         }
-        Ok((self.at(q) == Some(b']')).then_some(q + 1))
+        Ok((self.at(q) == Some(b']')).then(|| self.counted(1, q + 1)))
     }
 
     /// `_dictionary(depth)`: `<<`, `space`, pairs, `>>`.
@@ -1374,12 +1418,12 @@ impl Lexer<'_> {
         }
         let q = self.space(p + 2);
         let q = self.inner_dictionary(q, depth, None)?;
-        Ok(self.starts(q, b">>").then_some(q + 2))
+        Ok(self.starts(q, b">>").then(|| self.counted(1, q + 2)))
     }
 
     /// `inner_dictionary(depth)`: `name`, `space`, object pairs, as many as match; a key without
     /// a value ends the dictionary before the key. Entries are collected when asked, last value
-    /// per key winning as `Dictionary::set` makes it.
+    /// per key winning as `Dictionary::set` makes it, and only those [`INLINE_IMAGE_KEYS`] names.
     fn inner_dictionary(
         &self,
         mut p: usize,
@@ -1393,10 +1437,14 @@ impl Lexer<'_> {
             let s = self.space(k);
             match self.direct_object(s, depth)? {
                 Some((n, v)) => {
+                    let key = self.name_value(p, k);
                     if let Some(entries) = entries.as_deref_mut() {
-                        entries.push((self.name_value(p, k), v));
+                        if INLINE_IMAGE_KEYS.contains(&key.as_slice()) {
+                            entries.retain(|(have, _)| *have != key);
+                            entries.push((key, v));
+                        }
                     }
-                    p = n;
+                    p = self.counted(1, n);
                 }
                 None => return Ok(p),
             }
@@ -1427,7 +1475,7 @@ impl Lexer<'_> {
         } else {
             return Ok(None);
         };
-        Ok(Some(self.content_space(end)))
+        Ok(Some(self.content_space(self.counted(1, end))))
     }
 
     /// `operator`: one or more of the ASCII letters, `*`, `'` and `"`.
@@ -4192,6 +4240,64 @@ mod tests {
         // No window at all fails the stream.
         let e = refused(b"BI /W 1 /H 1 /CS /G /BPC 8 ID \xff EI");
         assert!(e.to_string().contains("window"), "{e}");
+    }
+
+    /// **Operand tokens are counted as written** (decision #210): each number, name, boolean,
+    /// null and reference, each bracket and dictionary delimiter, and each key, an inline image's
+    /// too; a string counts four. `lopdf` keeps a token in at most about 390 bytes, and the engine
+    /// about 1 KB beside each string a `TJ` array shows.
+    #[test]
+    fn operand_tokens_are_counted_as_written() {
+        let t = ok(b"/a 1 (s) <00> true null [1 [2]] <</k [3] /j <</m 4>>>> 5.0 BDC EMC");
+        assert_eq!(t.tokens, 12 + 6 + 11 + 1);
+        // Inside an array, which `lopdf` reads through another parser.
+        assert_eq!(ok(b"[null true 1 0 R 2.5 (s) <00>] TJ").tokens, 2 + 12);
+        assert_eq!(ok(b"BI /W 1 /H 1 /CS /G /BPC 8 ID \xff EI Q").tokens, 8);
+    }
+
+    /// **An inline image keeps only the entries read, the last of each** (decision #210), so a
+    /// dictionary of millions of entries costs no memory before it is counted.
+    #[test]
+    fn an_inline_image_keeps_only_the_entries_read() {
+        let lx = Lexer::new(b"/W 1 /a 2 /W 3 /b <</c 4>> /H 5 ID");
+        let mut entries = Vec::new();
+        let end = lx.inner_dictionary(0, MAX_NESTING_DEPTH, Some(&mut entries));
+        assert_eq!(end.expect("reads"), 32, "at `ID`");
+        assert_eq!(
+            entries,
+            [
+                (b"W".to_vec(), Val::Integer(3)),
+                (b"H".to_vec(), Val::Integer(5))
+            ]
+        );
+    }
+
+    /// **A buffer past the page ceiling is refused by name** (decision #210).
+    #[test]
+    fn a_buffer_past_the_page_ceiling_is_refused_by_name() {
+        let past = b"n ".repeat(crate::budget::MAX_PAGE_OPERATIONS + 1);
+        match tokenise(&past).expect_err("one operation past") {
+            EngineError::ResourceLimit { limit, configured } => assert_eq!(
+                (limit.as_str(), configured.as_str()),
+                (
+                    "content operations on one page, or operand tokens / 8",
+                    "1048576"
+                )
+            ),
+            other => panic!("{other}"),
+        }
+    }
+
+    /// **Content costs an operation for every eight operand tokens** (decision #210), so a limit on
+    /// operations is one on operands too, and is checked as each operation is read.
+    #[test]
+    fn content_costs_an_operation_for_every_eight_operand_tokens() {
+        let within = |bytes: &[u8], limit| tokenise_within(bytes, limit).expect("tokenises");
+        assert_eq!(within(b"[1 2 3 4 5 6] TJ", 1).map(|t| t.cost()), Some(1));
+        assert!(within(b"[1 2 3 4 5 6 7] TJ", 1).is_none());
+        assert_eq!(within(b"[1 2 3 4 5 6 7] TJ", 2).map(|t| t.cost()), Some(2));
+        assert!(within(b"[(a) (b)] TJ", 1).is_none());
+        assert!(within(b"q Q", 1).is_none());
     }
 
     #[test]
