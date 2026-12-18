@@ -171,6 +171,15 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   each stream ending inside it: 1,000 streams took 54 s, and take 0.5 s. Peak memory does not
   rise, and no output moves: `extract`, Markdown and `overlay` are byte-identical, old build
   against new, on 13,878 PDFs, and instructions on the largest files are level or lower.
+- **Figure regions are found in time `n log n`, where they took time in the square of the page's
+  paths**: clustering compared each path with every other in reach of it, and each path and each
+  cluster read every run of text on the page. One 1-point box painted 150,000 times took 31 s, and
+  takes 0.3 s; with 150,000 runs on the page, 58 s, and 0.6 s; 150,000 outlined boxes 400 points
+  square, each overlapping tens of thousands and none inside another, 16 s, and 0.5 s; and 500,000
+  boxes, which the page ceiling still admits, ran past two minutes, and take 0.8 s in 1 GB.
+  Decision #46's rule is unchanged and no output moves: `extract`, Markdown and `overlay` are
+  byte-identical, old build against new, on 13,878 PDFs, and on the largest files instructions are
+  level and peak memory at most 1.5% higher.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
