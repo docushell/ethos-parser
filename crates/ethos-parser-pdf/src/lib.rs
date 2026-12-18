@@ -85,6 +85,7 @@ mod furniture;
 pub(crate) mod headings;
 pub(crate) mod images;
 // Decision #139. Optional content a document's default configuration hides.
+pub(crate) mod latest;
 pub(crate) mod layers;
 pub(crate) mod lines;
 pub(crate) mod magic;

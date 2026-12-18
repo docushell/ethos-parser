@@ -180,6 +180,19 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   Decision #46's rule is unchanged and no output moves: `extract`, Markdown and `overlay` are
   byte-identical, old build against new, on 13,878 PDFs, and on the largest files instructions are
   level and peak memory at most 1.5% higher.
+- **Three more checks stop reading every earlier paint, line or run for each one**, where each took
+  time in the square of the page's paths: a fill read back through every earlier fill for the last
+  that contains it (`ruled-rects-v12`); a run of text read every paint too wide for the backdrop's
+  grid, and every paint listed in a crowded cell, for the last one touching it (decision #139); and
+  a line that might strike or underline a run (decision #154) read every vertical line for one at
+  its ends, and every run within the page's biggest em of it. The first two now ask an index of the
+  boxes before them, which reads the last few hundred one by one and builds itself only past them;
+  the third sweeps down the page. 150,000 overlapping boxes 400 points square took 7.7 s, and take
+  0.5 s; 100,000 nested frames of three lines with 100,000 runs, filled, ran past two minutes, and
+  take 2.4 s, and stroked, 99 s, and 2.6 s, or 8.4 s, and 1.4 s, with the runs invisible; and 40,000
+  underlined words beside one 500-point letter, 3.3 s, and 1.9 s. No rule changes and no output
+  moves: `extract`, Markdown and `overlay` are byte-identical, old build against new, on 13,878
+  PDFs, and on the largest files instructions are at most 0.3% higher and peak memory within 1.1%.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.

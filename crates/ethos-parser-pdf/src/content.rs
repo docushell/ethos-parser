@@ -320,6 +320,28 @@ impl PathRect {
             && self.y1 >= other.y1 - 0.01
     }
 
+    /// The rectangle as [`crate::latest::Latest`] holds it, `[x0, -x1, y0, -y1]`: it contains a
+    /// rectangle where each of these is at most [`Self::contained_bound`] of it, and touches one
+    /// where each is at most [`Self::touching_bound`] of it.
+    fn as_point(&self) -> [f64; 4] {
+        [self.x0, -self.x1, self.y0, -self.y1]
+    }
+
+    /// What [`Self::contains`] asks of the rectangle containing this one, as `as_point` holds it.
+    fn contained_bound(&self) -> [f64; 4] {
+        [
+            self.x0 + 0.01,
+            -(self.x1 - 0.01),
+            self.y0 + 0.01,
+            -(self.y1 - 0.01),
+        ]
+    }
+
+    /// What [`Self::touches`] asks of a rectangle touching this one, as `as_point` holds it.
+    fn touching_bound(&self) -> [f64; 4] {
+        [self.x1, -self.x0, self.y1, -self.y0]
+    }
+
     /// Whether `other` and this rectangle share any point, edges included (decision #139).
     fn touches(&self, other: &PathRect) -> bool {
         self.x0 <= other.x1 && other.x0 <= self.x1 && self.y0 <= other.y1 && other.y0 <= self.y1
@@ -368,11 +390,19 @@ impl PathRect {
 /// a larger one still in [`Backdrop::wide`]. Lists keep paint order, so the last paint touching a
 /// band is the largest index any list holding the band's cells gives — the same answer, in any
 /// order of lookup, as reading every paint back to front.
+///
+/// **The wide, and a band spanning too many cells or a cell listing more than
+/// [`BACKDROP_CELL_READ`] paints none of whose last touches it, ask [`crate::latest::Latest`]**
+/// (review), where reading them back to front was quadratic in a page's paths: a hundred thousand
+/// nested frames, each wide, under a page of runs, or as many dots in one cell.
 #[derive(Debug, Default)]
 struct Backdrop {
     paints: Vec<(PathRect, Option<Fill>)>,
     cells: [std::collections::BTreeMap<(i64, i64), Vec<usize>>; 2],
-    wide: Vec<usize>,
+    /// The paints too large for either grid, and the number of each.
+    wide: (crate::latest::Latest, Vec<usize>),
+    /// Every paint.
+    all: crate::latest::Latest,
 }
 
 /// The sides of the cells of [`Backdrop`]'s two grids, in points.
@@ -380,6 +410,9 @@ const BACKDROP_CELLS: [f64; 2] = [32.0, 512.0];
 
 /// How many cells an area may span and still be listed in each.
 const BACKDROP_CELLS_MAX: i64 = 64;
+
+/// How many of a cell's paints, the last first, a band reads before it asks every paint.
+const BACKDROP_CELL_READ: usize = 64;
 
 impl Backdrop {
     /// The cells of side `side` that `r` spans, `(x0, y0, x1, y1)` inclusive, or `None` where it
@@ -393,6 +426,7 @@ impl Backdrop {
     fn push(&mut self, area: PathRect, fill: Option<Fill>) {
         let k = self.paints.len();
         self.paints.push((area, fill));
+        self.all.push(area.as_point());
         for (grid, side) in self.cells.iter_mut().zip(BACKDROP_CELLS) {
             if let Some((i0, j0, i1, j1)) = Self::cells_of(&area, side) {
                 for i in i0..=i1 {
@@ -403,27 +437,39 @@ impl Backdrop {
                 return;
             }
         }
-        self.wide.push(k);
+        self.wide.0.push(area.as_point());
+        self.wide.1.push(k);
     }
 
     /// The last paint touching `band`.
-    fn last_touching(&self, band: &PathRect) -> Option<&(PathRect, Option<Fill>)> {
-        let touching = |k: &&usize| self.paints[**k].0.touches(band);
-        let mut last = self.wide.iter().rev().find(touching).copied();
-        for (grid, side) in self.cells.iter().zip(BACKDROP_CELLS) {
+    fn last_touching(&mut self, band: &PathRect) -> Option<&(PathRect, Option<Fill>)> {
+        let Backdrop {
+            paints,
+            cells,
+            wide,
+            all,
+        } = self;
+        let bound = band.touching_bound();
+        let mut last = wide.0.last_at_most(bound).map(|j| wide.1[j]);
+        for (grid, side) in cells.iter().zip(BACKDROP_CELLS) {
             let Some((i0, j0, i1, j1)) = Self::cells_of(band, side) else {
-                return self.paints.iter().rev().find(|(a, _)| a.touches(band));
+                return all.last_at_most(bound).map(|k| &paints[k]);
             };
             for i in i0..=i1 {
                 for j in j0..=j1 {
-                    let found = grid
-                        .get(&(i, j))
-                        .and_then(|l| l.iter().rev().find(touching));
+                    let Some(list) = grid.get(&(i, j)) else {
+                        continue;
+                    };
+                    let mut read = list.iter().rev().take(BACKDROP_CELL_READ);
+                    let found = read.find(|&&k| paints[k].0.touches(band));
+                    if found.is_none() && list.len() > BACKDROP_CELL_READ {
+                        return all.last_at_most(bound).map(|k| &paints[k]);
+                    }
                     last = last.max(found.copied());
                 }
             }
         }
-        last.map(|k| &self.paints[k])
+        last.map(|k| &paints[k])
     }
 }
 
@@ -731,6 +777,9 @@ pub struct Interpreter<'a> {
     /// an image or a shading covered, with its colour where a fill painted it as one rectangle in
     /// a device colour, and `None` where what lies there is not compared. A form's paint is kept.
     backdrop: Backdrop,
+    /// [`Self::filled`] as [`crate::latest::Latest`] holds it, so a fill finds the last fill
+    /// containing it without reading every earlier one.
+    filled_index: crate::latest::Latest,
     /// The names the page's `/Properties` give content a viewer does not show (decision #139).
     layers: std::collections::BTreeMap<Vec<u8>, crate::layers::Layer>,
     /// Runs drawn in rendering mode 7 whose clip still stands (decision #139): each one's index in
@@ -884,6 +933,7 @@ impl<'a> Interpreter<'a> {
             marks: Vec::new(),
             wedges: Vec::new(),
             backdrop: Backdrop::default(),
+            filled_index: crate::latest::Latest::default(),
             layers: std::collections::BTreeMap::new(),
             clip_text: ClipTexts::default(),
             plain_states: std::collections::BTreeSet::new(),
@@ -1034,7 +1084,7 @@ impl<'a> Interpreter<'a> {
     /// all and the run is exactly white, the page's own colour. Any other paint beneath, a fill
     /// not set in a device space, or a `gs` that may blend or mask the run itself matches nothing.
     /// Only a run that is filled and not stroked (`Tr 0` or `4`) is compared.
-    fn fill_matches_background(&self, band: PathRect) -> bool {
+    fn fill_matches_background(&mut self, band: PathRect) -> bool {
         let fill = self.gs.fill;
         if !matches!(self.ts.render_mode, 0 | 4) || !self.gs.fill_device || self.gs.text_blends {
             return false;
@@ -1830,7 +1880,10 @@ impl<'a> Interpreter<'a> {
                         if fill.is_white() {
                             self.white.push(rect);
                         }
-                        let beneath = self.filled.iter().rev().find(|f| f.rect.contains(&rect));
+                        let beneath = self
+                            .filled_index
+                            .last_at_most(rect.contained_bound())
+                            .map(|k| &self.filled[k]);
                         if beneath.is_some_and(|b| {
                             b.fill.same(fill) || (b.fill.is_white() && fill.is_white())
                         }) {
@@ -1874,8 +1927,10 @@ impl<'a> Interpreter<'a> {
                 }
                 if !matches!(op, Stroke | CloseStroke) && !gone {
                     let fill = self.gs.fill;
-                    self.filled
-                        .extend(self.pending.iter().map(|&rect| FilledRect { rect, fill }));
+                    for &rect in &self.pending {
+                        self.filled.push(FilledRect { rect, fill });
+                        self.filled_index.push(rect.as_point());
+                    }
                     self.filled_repeated.extend(
                         self.pending_filled
                             .iter()
@@ -2213,11 +2268,11 @@ impl<'a> Interpreter<'a> {
                 ..
             }
         );
-        let compared = |at: (f64, f64)| !self.outside_clip(at) && advance_known && !type3;
-        let matches: Vec<bool> = bands
-            .iter()
-            .map(|&(x, y, band)| compared((x, y)) && self.fill_matches_background(band))
-            .collect();
+        let mut matches: Vec<bool> = Vec::with_capacity(bands.len());
+        for &(x, y, band) in &bands {
+            let compared = !self.outside_clip((x, y)) && advance_known && !type3;
+            matches.push(compared && self.fill_matches_background(band));
+        }
         let run = ShownText {
             text,
             codes: kept_codes,
@@ -3020,8 +3075,104 @@ mod tests {
                 checked += 1;
             }
         }
-        assert!(checked > 400 && !backdrop.wide.is_empty());
+        // Then a square, 400 dots on it, more than a band reads of its cells' lists, and bands on
+        // it between them: the last paint touching each is the square, behind the dots.
+        let square = PathRect {
+            x0: 1000.0,
+            y0: 1000.0,
+            x1: 1031.0,
+            y1: 1031.0,
+        };
+        backdrop.push(square, Some(Fill::BLACK));
+        let mut beneath = 0;
+        for n in 0..400 {
+            let (x, y) = (
+                1000.0 + f64::from(n % 20) * 1.5,
+                1000.0 + f64::from(n / 20) * 1.5,
+            );
+            backdrop.push(
+                PathRect {
+                    x0: x,
+                    y0: y,
+                    x1: x + 0.5,
+                    y1: y + 0.5,
+                },
+                None,
+            );
+            if n % 3 == 0 {
+                let band = PathRect {
+                    x0: x + 0.75,
+                    y0: y + 0.75,
+                    x1: x + 1.0 + next(2.0),
+                    y1: y + 1.0,
+                };
+                let brute = backdrop.paints.iter().rposition(|(a, _)| a.touches(&band));
+                let indexed = backdrop
+                    .last_touching(&band)
+                    .map(|p| std::ptr::from_ref(p) as usize);
+                let expected = brute.map(|i| std::ptr::from_ref(&backdrop.paints[i]) as usize);
+                assert_eq!(indexed, expected, "dot {n}, band {band:?}");
+                beneath += usize::from(brute.is_some_and(|i| backdrop.paints[i].0 == square));
+                checked += 1;
+            }
+        }
+        assert!(beneath > 120 && checked > 500 && !backdrop.wide.1.is_empty());
         assert!(backdrop.cells.iter().all(|grid| !grid.is_empty()));
+    }
+
+    /// **A rectangle as [`crate::latest::Latest`] holds it contains and touches exactly where
+    /// [`PathRect::contains`] and [`PathRect::touches`] say so**: over edges a hundredth of a point
+    /// apart, so containment's tolerance is met exactly, and edges infinite, signed zero or not a
+    /// number.
+    #[test]
+    fn a_rectangle_as_a_point_contains_and_touches_as_its_edges_do() {
+        let edges = [
+            f64::NAN,
+            f64::NEG_INFINITY,
+            -1.0,
+            -0.0,
+            0.0,
+            0.01,
+            0.02,
+            0.99,
+            1.0,
+            1.01,
+            2.0,
+            f64::INFINITY,
+        ];
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut edge = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            edges[(seed % edges.len() as u64) as usize]
+        };
+        let mut rect = || PathRect {
+            x0: edge(),
+            y0: edge(),
+            x1: edge(),
+            y1: edge(),
+        };
+        let at_most = |p: [f64; 4], b: [f64; 4]| (0..4).all(|k| p[k] <= b[k]);
+        let (mut contained, mut touched) = (0, 0);
+        for _ in 0..200_000 {
+            let (a, b) = (rect(), rect());
+            let contains = a.contains(&b);
+            assert_eq!(
+                contains,
+                at_most(a.as_point(), b.contained_bound()),
+                "{a:?} {b:?}"
+            );
+            let touches = a.touches(&b);
+            assert_eq!(
+                touches,
+                at_most(a.as_point(), b.touching_bound()),
+                "{a:?} {b:?}"
+            );
+            contained += usize::from(contains);
+            touched += usize::from(touches);
+        }
+        assert!(contained > 1000 && touched > 1000, "{contained} {touched}");
     }
     use std::collections::BTreeMap;
 
@@ -3569,6 +3720,47 @@ mod tests {
         // darker square laid on the grey, not over the page.
         let xs: Vec<f64> = i.inset.iter().map(|r| r.x0).collect();
         assert_eq!(xs, vec![10.0, 210.0]);
+    }
+
+    /// **A fill is inset where reading every earlier fill back to front for the last that contains
+    /// it said so**: fills a two-hundredth of a point apart, so containment's tolerance of a
+    /// hundredth is met and missed, in three greys and white.
+    #[test]
+    fn a_fill_is_inset_as_reading_every_earlier_fill_said() {
+        let fonts = no_fonts();
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        let mut insets = 0;
+        for _ in 0..100 {
+            let mut src = String::new();
+            for _ in 0..60 {
+                let grey = [0.2, 0.5, 0.8, 1.0][next(4) as usize];
+                let (x, y) = (next(8) as f64 * 0.005, next(8) as f64 * 0.005);
+                let (w, h) = (1.0 + next(8) as f64 * 0.005, 1.0 + next(8) as f64 * 0.005);
+                src += &format!("{grey} g {x:.3} {y:.3} {w:.3} {h:.3} re f ");
+            }
+            let mut i = Interpreter::new(&fonts);
+            i.run(&ops(&src)).unwrap();
+            let read: Vec<PathRect> = (0..i.filled.len())
+                .filter(|&k| {
+                    let FilledRect { rect, fill } = i.filled[k];
+                    let beneath = i.filled[..k].iter().rev().find(|f| f.rect.contains(&rect));
+                    beneath.is_some_and(|b| {
+                        b.fill.same(fill) || (b.fill.is_white() && fill.is_white())
+                    })
+                })
+                .map(|k| i.filled[k].rect)
+                .collect();
+            assert_eq!(i.filled.len(), 60);
+            assert_eq!(i.inset, read, "{src}");
+            insets += read.len();
+        }
+        assert!(insets > 300 && insets < 5000, "{insets}");
     }
 
     #[test]
