@@ -872,26 +872,36 @@ pub(crate) fn agrees_with_lopdf(
 /// `ASCII85Decode` in `~>`, and `FlateDecode` where its deflate data does; another filter keeps
 /// the window, as before.
 ///
-/// `ends` holds the offset of the `\n` after each stream.
+/// `ends` holds the offset of the `\n` after each stream, in ascending order. An operation holding
+/// several of them is walked once for all of them.
 ///
 /// # Errors
 ///
 /// The detail of the first shape found.
 pub(crate) fn read_as_rendered(bytes: &[u8], t: &Tokenised, ends: &[usize]) -> Result<(), String> {
     let lx = Lexer::new(bytes);
-    for (k, &end) in ends.iter().enumerate() {
+    let mut k = 0;
+    while let Some(&end) = ends.get(k) {
         let i = t.ops.partition_point(|op| op.end <= end);
         let Some(op) = t.ops.get(i).filter(|op| op.start <= end) else {
+            k += 1;
             continue;
         };
+        // The ends inside this operation: `ends[k..last]`.
+        let last = k + ends[k..].partition_point(|&e| e < op.end);
         // Only a string or an inline image can hold the `\n` that joins the streams: every other
         // token ends at white space, here as in a renderer, and an array or a dictionary may be
         // divided between its tokens.
         let mut straddles = op.operator == "BI";
         let mut p = op.start;
-        while p < op.end && !straddles {
+        while p < op.end && k < last && !straddles {
             if let Some(e) = lx.literal_string(p).or_else(|| lx.hex_string(p)) {
-                straddles = p < end && end < e;
+                // The ends at or before this string's start lie in no string: each one before it
+                // was found at or past the end of the string before.
+                while k < last && ends[k] <= p {
+                    k += 1;
+                }
+                straddles = k < last && ends[k] < e;
                 p = e;
             } else if lx.at(p) == Some(b'%') {
                 p = lx.comment(p).unwrap_or(op.end);
@@ -900,6 +910,7 @@ pub(crate) fn read_as_rendered(bytes: &[u8], t: &Tokenised, ends: &[usize]) -> R
             }
         }
         if straddles {
+            let end = ends[k];
             return Err(format!(
                 "stream {} of the page's /Contents ends inside a string or an inline image at byte \
                  {end}; a renderer ends it with the stream, and this reader would carry it into \
@@ -907,6 +918,7 @@ pub(crate) fn read_as_rendered(bytes: &[u8], t: &Tokenised, ends: &[usize]) -> R
                 k + 1
             ));
         }
+        k = last;
     }
     for op in t.ops.iter().filter(|op| op.operator == "BI") {
         let mut entries = Vec::new();

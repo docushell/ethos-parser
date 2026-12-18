@@ -472,15 +472,31 @@ type Slice = ((f64, f64), Vec<(f64, f64)>);
 /// anything else. Keeping the tag as well is what lets `/Artifact` be told from `/P` — and the
 /// alternative to telling them apart is either calling running heads body text or deleting them,
 /// the second being an undeclared edit to the document.
+///
+/// **What a run reads of the whole stack is kept on its top**: whether any open sequence is an
+/// artifact and the most hidden layer any opens, each taken from the sequence below as one is
+/// opened. A run shown under a deep stack then reads one entry, not every one.
 #[derive(Debug, Clone, Copy)]
 struct MarkedContent {
-    /// Whether this sequence's tag is `/Artifact`.
+    /// Whether this sequence's tag is `/Artifact`, or a sequence it is inside is one.
     artifact: bool,
     /// Its `/MCID`, when the property list was inline and carried one.
     mcid: Option<i64>,
-    /// What a `BDC /OC` makes of the content it opens (decision #139), `None` where a viewer shows
-    /// it or the sequence is no optional content.
+    /// The most hidden of what each `BDC /OC` open here or below makes of the content it opens
+    /// (decision #139), `None` where a viewer shows it or no such sequence is optional content.
     layer: Option<crate::layers::Layer>,
+}
+
+/// What a form popped of the saved states and the marked-content sequences open where it was
+/// drawn, so they are put back where it ends (`docs/30-FORM-XOBJECTS-SCOPE.md` §4) without a copy
+/// of either stack at each `Do`: the first `states` and `sequences` entries are still as the form
+/// found them, and the ones above those it popped are kept here, the last popped last.
+#[derive(Debug, Default)]
+struct Floor {
+    states: usize,
+    popped_states: Vec<(GraphicsState, TextState)>,
+    sequences: usize,
+    popped_sequences: Vec<MarkedContent>,
 }
 
 /// A run drawn in rendering mode 7 whose clip still stands (decision #139).
@@ -824,6 +840,8 @@ pub struct Interpreter<'a> {
     /// The forms being drawn, innermost last: each one's object id, the form, and the resource path
     /// its fonts are named by (`Xf1`, then `Xf1/Xf2`).
     form_stack: Vec<(lopdf::ObjectId, Arc<Form>, String)>,
+    /// What each form in [`Self::form_stack`] popped of the stacks it found, beside it.
+    floors: Vec<Floor>,
     /// Operations forms may still run on this page: what is left of the page's allowance.
     form_ops_left: usize,
     /// Whether a form passed that allowance, so the page is read again alone or refused.
@@ -837,6 +855,10 @@ pub struct Interpreter<'a> {
     /// (`docs/30-FORM-XOBJECTS-SCOPE.md`): a form's dropped run would otherwise lend its gaps to the
     /// page's last run, and on the page it is `shown.last()` exactly as before forms were entered.
     last_run: Option<usize>,
+    /// How many characters a run's text holds — its index in [`Self::shown`], its text's length in
+    /// bytes, its characters — where a `TJ` gap last wrote a space onto it: the index the next
+    /// gap's space takes, without counting the run again for each number in the array.
+    last_run_chars: Option<(usize, usize, usize)>,
 }
 
 impl<'a> Interpreter<'a> {
@@ -897,11 +919,13 @@ impl<'a> Interpreter<'a> {
             op_index: 0,
             forms: None,
             form_stack: Vec::new(),
+            floors: Vec::new(),
             form_ops_left: 0,
             form_ops_exhausted: false,
             form_ops_run: 0,
             form_mcids: 0,
             last_run: None,
+            last_run_chars: None,
         }
     }
 
@@ -966,21 +990,38 @@ impl<'a> Interpreter<'a> {
 
     /// Whether any open sequence is an `/Artifact`.
     ///
-    /// The whole stack: artifact content stays artifact content however deeply it is nested.
+    /// The whole stack: artifact content stays artifact content however deeply it is nested. The
+    /// innermost sequence holds the answer ([`MarkedContent`]).
     fn inside_artifact(&self) -> bool {
-        self.mc_stack.iter().any(|m| m.artifact)
+        self.mc_stack.last().is_some_and(|m| m.artifact)
     }
 
     /// What the open optional content makes of a run shown now (decision #139): hidden where any
     /// enclosing `BDC /OC` or form is switched off; else not evaluated where one is a membership
-    /// dictionary.
+    /// dictionary. The innermost sequence holds the sequences' answer ([`MarkedContent`]).
     fn layer(&self) -> Option<crate::layers::Layer> {
         let forms = self.form_stack.iter().filter_map(|(_, form, _)| form.layer);
         self.mc_stack
-            .iter()
-            .filter_map(|m| m.layer)
+            .last()
+            .and_then(|m| m.layer)
+            .into_iter()
             .chain(forms)
             .max()
+    }
+
+    /// Open a marked-content sequence, taking what the stack below holds ([`MarkedContent`]).
+    fn open_sequence(
+        &mut self,
+        artifact: bool,
+        mcid: Option<i64>,
+        layer: Option<crate::layers::Layer>,
+    ) {
+        let below = self.mc_stack.last();
+        self.mc_stack.push(MarkedContent {
+            artifact: artifact || below.is_some_and(|m| m.artifact),
+            mcid,
+            layer: layer.max(below.and_then(|m| m.layer)),
+        });
     }
 
     /// Whether a run on `band` is filled in the colour of what lies beneath it (decision #139).
@@ -1329,7 +1370,8 @@ impl<'a> Interpreter<'a> {
                 self.ts_stack.push(self.ts.clone());
             }
             RestoreState => {
-                let restored = self.gs_stack.pop().unwrap_or_default();
+                let popped = self.gs_stack.pop();
+                let restored = popped.unwrap_or_default();
                 // Decision #139: a clip a mode-7 run set ends with the state that held it.
                 self.prune_clip_text();
                 // A CTM change moves where the next glyph lands (§9.4.4), so it places the pen.
@@ -1345,6 +1387,13 @@ impl<'a> Interpreter<'a> {
                 // maps none of their codes — and the runs were omitted as undecodable. An
                 // unbalanced `Q` leaves the text state as it is.
                 if let Some(saved) = self.ts_stack.pop() {
+                    // A state the form being drawn found saved is kept, to be put back at its end.
+                    if let (Some(gs), Some(floor)) = (popped, self.floors.last_mut()) {
+                        if self.ts_stack.len() < floor.states {
+                            floor.states = self.ts_stack.len();
+                            floor.popped_states.push((gs, saved.clone()));
+                        }
+                    }
                     self.ts = TextState {
                         text_matrix: self.ts.text_matrix,
                         line_matrix: self.ts.line_matrix,
@@ -1484,23 +1533,21 @@ impl<'a> Interpreter<'a> {
                     }
                     _ => None,
                 };
-                self.mc_stack.push(MarkedContent {
-                    artifact,
-                    mcid,
-                    layer,
-                });
+                self.open_sequence(artifact, mcid, layer);
             }
             BeginMarkedContent => {
-                self.mc_stack.push(MarkedContent {
-                    artifact: is_artifact(marked_content_tag(operands)),
-                    // `BMC` carries no property list, so there is no id to capture and none is
-                    // invented.
-                    mcid: None,
-                    layer: None,
-                });
+                // `BMC` carries no property list, so there is no id to capture and none is
+                // invented.
+                self.open_sequence(is_artifact(marked_content_tag(operands)), None, None);
             }
             EndMarkedContent => {
-                self.mc_stack.pop();
+                // A sequence the form being drawn found open is kept, to be put back at its end.
+                if let (Some(m), Some(floor)) = (self.mc_stack.pop(), self.floors.last_mut()) {
+                    if self.mc_stack.len() < floor.sequences {
+                        floor.sequences = self.mc_stack.len();
+                        floor.popped_sequences.push(m);
+                    }
+                }
             }
             MarkedPoint | MarkedPointProps => {}
 
@@ -2418,12 +2465,10 @@ impl<'a> Interpreter<'a> {
         );
         let saved = (
             self.gs,
-            self.gs_stack.clone(),
-            self.ts_stack.clone(),
             self.ts.clone(),
-            self.mc_stack.clone(),
             self.text_drawn_since_placement,
             self.last_run.take(),
+            self.last_run_chars,
             std::mem::take(&mut self.subpath),
             std::mem::take(&mut self.pending),
             std::mem::take(&mut self.pending_segments),
@@ -2449,6 +2494,11 @@ impl<'a> Interpreter<'a> {
             self.gs.clip_unknown = true;
         }
         self.form_stack.push((id, Arc::clone(&form), path));
+        self.floors.push(Floor {
+            states: self.gs_stack.len(),
+            sequences: self.mc_stack.len(),
+            ..Floor::default()
+        });
         let mut outcome = Ok(());
         // Each run costs what holding the form does (decision #210): its operands beyond what its
         // operations cover are charged before it runs, and each operation as it runs. A run that
@@ -2469,6 +2519,17 @@ impl<'a> Interpreter<'a> {
             }
         }
         self.form_stack.pop();
+        if let Some(floor) = self.floors.pop() {
+            self.gs_stack.truncate(floor.states);
+            self.ts_stack.truncate(floor.states);
+            for (gs, ts) in floor.popped_states.into_iter().rev() {
+                self.gs_stack.push(gs);
+                self.ts_stack.push(ts);
+            }
+            self.mc_stack.truncate(floor.sequences);
+            self.mc_stack
+                .extend(floor.popped_sequences.into_iter().rev());
+        }
         self.rects.truncate(painted.0);
         self.white.truncate(painted.2);
         self.inset.truncate(painted.3);
@@ -2476,12 +2537,10 @@ impl<'a> Interpreter<'a> {
         self.segments.truncate(painted.1);
         (
             self.gs,
-            self.gs_stack,
-            self.ts_stack,
             self.ts,
-            self.mc_stack,
             self.text_drawn_since_placement,
             self.last_run,
+            self.last_run_chars,
             self.subpath,
             self.pending,
             self.pending_segments,
@@ -2528,10 +2587,21 @@ impl<'a> Interpreter<'a> {
                         // sits with the character rather than being reconstructed later. Only
                         // when text was drawn since the pen was placed: otherwise this number
                         // opens a gap from the new origin, not after that run.
-                        if let Some(last) = self.last_run.and_then(|i| self.shown.get_mut(i)) {
-                            let idx = last.text.chars().count() as u32;
+                        if let Some((i, last)) = self
+                            .last_run
+                            .and_then(|i| Some((i, self.shown.get_mut(i)?)))
+                        {
+                            let idx = match self.last_run_chars {
+                                Some((run, bytes, chars))
+                                    if run == i && bytes == last.text.len() =>
+                                {
+                                    chars
+                                }
+                                _ => last.text.chars().count(),
+                            };
                             last.text.push(' ');
-                            last.synthesized_indices.push(idx);
+                            last.synthesized_indices.push(idx as u32);
+                            self.last_run_chars = Some((i, last.text.len(), idx + 1));
                         }
                     }
                     self.ts.adjust(amount);
@@ -4287,6 +4357,16 @@ mod tests {
         let mut m = Interpreter::new(&fonts);
         m.run(&ops("/P <</MCID 0>> BDC")).unwrap();
         assert!(!m.inside_artifact());
+
+        // What an inner sequence carries of the artifact around it ends with that artifact.
+        let mut n = Interpreter::new(&fonts);
+        n.run(&ops("/Span BMC /Artifact BMC /P BMC EMC")).unwrap();
+        assert!(n.inside_artifact());
+        n.run(&ops("EMC")).unwrap();
+        assert!(
+            !n.inside_artifact(),
+            "the `/Span` outside it is no artifact"
+        );
     }
 
     #[test]
@@ -4467,6 +4547,25 @@ mod tests {
                 "{what} left the pen where 'ab' ended, so the gap is after 'ab': {src}"
             );
         }
+    }
+
+    /// **Each gap's space takes the run's count of characters, gap after gap**: in one array, in
+    /// the next `TJ`, and on a run a later string began, counted in characters and not in bytes.
+    #[test]
+    fn a_runs_gap_spaces_are_numbered_in_characters_gap_after_gap() {
+        let fonts = one_font();
+        let mut i = Interpreter::new(&fonts);
+        i.run(&ops(
+            "BT /F1 10 Tf [(caf\\351) -400 -400] TJ [-400] TJ [-400 (d) -400 -400] TJ ET",
+        ))
+        .unwrap();
+        assert_eq!(
+            texts_and_flags(&i),
+            [
+                run_of("caf\u{e9}    ", &[4, 5, 6, 7]),
+                run_of("d  ", &[1, 2])
+            ]
+        );
     }
 
     /// Once the pen is placed, the next string it draws is what a following number measures from.

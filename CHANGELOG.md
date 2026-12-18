@@ -162,6 +162,15 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   image keeps only the six entries read to size it, so a dictionary of millions no longer holds
   1.5 GB before it is refused. A dense page left for the pass that reads such pages alone is
   charged to the document's budget once, where it was charged twice and could refuse the file.
+- **Four shapes of page are read in one pass, where each took time in the square of its size**,
+  so a page of a few KB ran for minutes. A form drawn under many saved states copied the page's
+  state stacks at each `Do`: 100,000 of each, in 2 KB, ran past two minutes, and takes 0.2 s. Each
+  run read every open marked-content sequence: 150,000 `BMC`s and as many runs took 28 s, and take
+  0.5 s. Each `TJ` gap counted its run's characters again: one string and a million numbers took
+  34 s, and take 0.6 s. And an operation spanning many `/Contents` streams was walked again for
+  each stream ending inside it: 1,000 streams took 54 s, and take 0.5 s. Peak memory does not
+  rise, and no output moves: `extract`, Markdown and `overlay` are byte-identical, old build
+  against new, on 13,878 PDFs, and instructions on the largest files are level or lower.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.

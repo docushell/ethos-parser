@@ -6607,6 +6607,71 @@ fn the_page_state_survives_a_form() {
     assert_eq!(inside.font_id, "Fm1/G1");
 }
 
+/// **What a form pops of the page's saved states and open sequences is given back where it ends**
+/// (`docs/30-FORM-XOBJECTS-SCOPE.md` §4), however deep it pops and whatever it leaves open. Each
+/// form here closes more than it opened, one of them inside the other, and opens more before it
+/// ends: the page's runs come out exactly as under a form that draws nothing — their places, fonts
+/// and sizes, and the `/Artifact` they are in.
+#[test]
+fn a_form_gives_back_the_states_and_sequences_it_popped() {
+    let page = b"BT /F1 12 Tf ET q 1 0 0 1 20 10 cm /Artifact BMC q BT /F1 7 Tf ET /Span BMC \
+        /Fm1 Do BT 10 80 Td (Inside) Tj ET EMC Q BT 10 60 Td (Spanned) Tj ET EMC Q \
+        BT 10 40 Td (After) Tj ET";
+    let popping = form_document(
+        "/Fm1 6 0 R",
+        page,
+        &[
+            (
+                "/Resources << /Font << /G1 4 0 R >> /XObject << /Fm2 7 0 R >> >>",
+                b"Q EMC 1 0 0 1 30 0 cm BT /G1 9 Tf ET q /P BMC /Fm2 Do Q EMC q /Artifact BMC",
+            ),
+            (
+                "/Resources << /Font << /G1 4 0 R >> >>",
+                b"Q Q Q EMC EMC EMC 1 0 0 1 0 50 cm BT /G1 5 Tf ET q /Span BMC",
+            ),
+        ],
+    );
+    let empty = form_document("/Fm1 6 0 R", page, &[("", b"")]);
+    let read = |bytes: &[u8]| format!("{:?}", runs(&extracted(bytes).expect("reads")));
+    assert_eq!(read(&popping), read(&empty));
+    let a = extracted(&popping).expect("reads");
+    let placed: Vec<_> = runs(&a)
+        .iter()
+        .map(|r| (r.text.as_str(), r.font_size, r.structural.is_some()))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ("Inside", 700, true),
+            ("Spanned", 1200, true),
+            ("After", 1200, false)
+        ],
+        "each run under the state the page itself saved"
+    );
+}
+
+/// **A layer a form switches on again ends with the form** (decision #139): the page's `/OC`
+/// sequence the form closes, and the one it opens in a layer left on, are the page's again after
+/// it, so the run inside the page's sequence is still hidden.
+#[test]
+fn a_form_closing_the_pages_layer_leaves_it_hidden_after() {
+    let stream = "/OC /Off BDC /Fm Do BT /F1 10 Tf 1 0 0 1 20 320 Tm (Still hidden) Tj ET EMC \
+                  BT /F1 10 Tf 1 0 0 1 20 300 Tm (Shown) Tj ET";
+    let read = |form: &str| findings_of(&layered_page("<< /OFF [6 0 R] >>", "", form, stream));
+    let empty = read("");
+    assert_eq!(read("EMC /OC /Off BDC"), empty);
+    assert_eq!(
+        empty,
+        [
+            (
+                "Still hidden".to_owned(),
+                vec![ethos_parser_core::TextFinding::HiddenLayer]
+            ),
+            ("Shown".to_owned(), vec![])
+        ]
+    );
+}
+
 /// **A form's `TJ` gaps stay in the form** (ParseBench `annual-report_fy2024_ja_p10`). A gap after
 /// a run this reader drops is written onto the last run kept, so two words do not fuse across lost
 /// text — but the last run kept in the page's stream is not the form's to write on. That page's
@@ -11029,6 +11094,48 @@ fn a_page_read_otherwise_than_a_renderer_reads_it_is_refused() {
             );
         }
     }
+}
+
+/// **One operation holding the ends of many `/Contents` streams is read for all of them at once,
+/// and the first stream ending inside a string is the one named.** Here a `TJ` array runs across
+/// five streams; the first three end between its strings and the fourth inside one.
+#[test]
+fn every_stream_ending_inside_one_operation_is_read_and_the_first_cut_named() {
+    let streams = |contents: &[&[u8]]| {
+        let original = std::fs::read(engine_fx("measured-ink-box")).expect("fixture readable");
+        let mut doc = lopdf::Document::load_mem(&original).expect("lopdf loads");
+        let page = doc.get_pages()[&1];
+        let ids: Vec<lopdf::Object> = contents
+            .iter()
+            .map(|c| {
+                let stream = lopdf::Stream::new(lopdf::Dictionary::new(), c.to_vec());
+                lopdf::Object::Reference(doc.add_object(stream))
+            })
+            .collect();
+        doc.get_dictionary_mut(page)
+            .expect("the page")
+            .set("Contents", ids);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).expect("saves");
+        out
+    };
+    let head: [&[u8]; 3] = [b"BT /F1 24 Tf 72 72 Td [", b"(Me) -20", b" <61> (s)"];
+    let e = extracted(&streams(&[
+        head[0],
+        head[1],
+        head[2],
+        b"<75",
+        b"72> ] TJ ET\n",
+    ]))
+    .expect_err("a hex string cut by the end of the fourth stream");
+    assert_eq!(e.code(), "malformed", "{e}");
+    assert!(
+        e.to_string()
+            .contains("stream 4 of the page's /Contents ends inside a string"),
+        "{e}"
+    );
+    extracted(&streams(&[head[0], head[1], head[2], b"<7572> ] TJ ET\n"]))
+        .expect("every stream ends between the array's strings");
 }
 
 /// **A `FlateDecode` stream cut short, or corrupt, is refused by name**, where `lopdf` inflates
