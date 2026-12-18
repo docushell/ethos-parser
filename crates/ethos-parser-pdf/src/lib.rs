@@ -90,6 +90,7 @@ pub(crate) mod lines;
 pub(crate) mod magic;
 pub(crate) mod metrics;
 pub(crate) mod nodes;
+pub(crate) mod opening;
 pub(crate) mod ops;
 pub(crate) mod outlines;
 pub(crate) mod overlay;

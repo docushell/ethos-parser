@@ -2837,6 +2837,10 @@ fn an_object_stream_decoding_past_the_ceiling_is_refused_at_open() {
     stream.extend_from_slice(&data);
     stream.extend_from_slice(b"\nendstream");
     object(&mut out, 3, &stream);
+    // As large as a file whose streams may unpack to so much (decision #209).
+    out.push(b'%');
+    out.resize(out.len() + (64 << 20) / 32, b'x');
+    out.push(b'\n');
     // The cross-reference stream: W [1 4 2], object 4 compressed in stream 3 at index 0.
     let xref_at = out.len();
     let mut entries = Vec::new();
@@ -2884,6 +2888,10 @@ fn a_cross_reference_stream_that_decodes_past_the_ceiling_is_refused_for_its_siz
     z.write_all(&vec![0; 64 * 1024 * 1024 + 1])
         .expect("deflates");
     let data = z.finish().expect("deflates");
+    // As large as a file that may decode so much (decision #209).
+    bytes.push(b'%');
+    bytes.resize(bytes.len() + (64 << 20) / 32, b'x');
+    bytes.push(b'\n');
     let stream = bytes.len();
     bytes.extend_from_slice(
         format!(
@@ -9338,6 +9346,12 @@ fn what_an_earlier_hybrid_revision_stores_is_read() {
     assert_eq!(notes(&written), [true, false], "written again");
     let repeated = with_revision(written, "", &key);
     assert_eq!(notes(&repeated), [false, true], "and the key repeated");
+    // An older section lists the note in an object stream of its own, which `lopdf` takes first.
+    let older = object_stream(10, 4, &format!("4 0 {}", note("the older note")), "");
+    let bytes = with_rows("/Annots [4 0 R]", &older, &[(10, 0)], &[(4, 10)]);
+    let (bytes, _) = hybrid(bytes, "the stored note", true);
+    let json = serde_json::to_string(&extracted(&bytes).expect("reads")).expect("serialises");
+    assert!(json.contains("the stored note") && !json.contains("the older note"));
     // Held and listed by no section: undefined.
     let (bytes, _) = hybrid(first(None, true), "the older note", false);
     assert_eq!(notes(&bytes), [false, false], "unlisted");
@@ -9355,11 +9369,13 @@ fn what_an_earlier_hybrid_revision_stores_is_read() {
         "object 5 0 R is a stream whose /Length does not resolve",
     );
     // The newer copy does not parse, and an object stream still holds the older one.
-    let (bytes, _) = hybrid(first(None, true), "the older note", true);
-    refused(
-        &with_object(bytes, 4, "<< /Contents <4G> >>", ""),
-        "object 4 0 R is in use in the cross-reference table and did not load",
-    );
+    for listed in [true, false] {
+        let (bytes, _) = hybrid(first(None, true), "the older note", listed);
+        refused(
+            &with_object(bytes, 4, "<< /Contents <4G> >>", ""),
+            "object 4 0 R is in use in the cross-reference table and did not load",
+        );
+    }
     // A later table frees the note and repeats the key that names the stream listing it.
     let (bytes, key) = hybrid(first(None, true), "the stored note", true);
     refused(
@@ -9456,8 +9472,9 @@ fn a_length_read_through_streams_without_end_is_refused() {
         let at = at.expect("it is there");
         [&bytes[..at], new, &bytes[at + old.len()..]].concat()
     };
-    // Written so wherever it stands, the key is `/Length` all the same.
-    let escaped = holder("/#4c#65ngth 5 % 0 R\n0 R");
+    // Written so wherever it stands, the key is `/Length` all the same, and a reference all the
+    // same with any blanks before its `R`.
+    let escaped = holder("/#4c#65ngth 5 % 0 R\n0 \r\n R");
     refused(
         "the key escaped",
         &replaced(
@@ -9497,6 +9514,1109 @@ fn a_length_read_through_streams_without_end_is_refused() {
         (8..20_000).map(|n| format!("<< /Length {n} 0 R >>\nstream\n\nendstream").into_bytes()),
     );
     refused("a chain", &pdf_from_objects(&objects));
+}
+
+/// A one-page file, `body` behind it, and a deflated cross-reference stream of its rows and `more`:
+/// the offset of each `(number, offset)`, or the object stream of each `(number, container)`.
+fn with_rows(page: &str, body: &[u8], placed: &[(u32, usize)], held: &[(u32, u32)]) -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut rows = Vec::new();
+    let mut index = String::new();
+    let mut row = |number: u32, kind: u8, field: usize| {
+        index += &format!("{number} 1 ");
+        let field = u32::try_from(field).expect("small").to_be_bytes();
+        rows.extend([&[kind], field.as_slice(), &[0, 0]].concat());
+    };
+    for (number, object) in [
+        (1, "<< /Type /Catalog /Pages 2 0 R >>".to_string()),
+        (2, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
+        (
+            3,
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] {page} >>"),
+        ),
+    ] {
+        row(number, 1, out.len());
+        out.extend_from_slice(format!("{number} 0 obj\n{object}\nendobj\n").as_bytes());
+    }
+    let base = out.len();
+    out.extend_from_slice(body);
+    for &(number, at) in placed {
+        row(number, 1, base + at);
+    }
+    for &(number, container) in held {
+        row(number, 2, container as usize);
+    }
+    let at = out.len();
+    let rows = zlib(&rows);
+    out.extend_from_slice(
+        format!(
+            "9999 0 obj\n<< /Type /XRef /Size 10000 /W [1 4 2] /Index [{index}] /Root 1 0 R \
+             /Filter /FlateDecode /Length {} >>\nstream\n",
+            rows.len()
+        )
+        .as_bytes(),
+    );
+    out.extend_from_slice(&rows);
+    out.extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+    out
+}
+
+/// Object stream `number`, holding what follows `first` bytes of index, deflated.
+fn object_stream(number: u32, first: usize, held: &str, parms: &str) -> Vec<u8> {
+    let data = zlib(held.as_bytes());
+    let head = format!(
+        "{number} 0 obj\n<< /Type /ObjStm /N 1 /First {first} /Filter /FlateDecode {parms} \
+         /Length {} >>\nstream\n",
+        data.len()
+    );
+    [head.as_bytes(), &data, b"\nendstream\nendobj\n"].concat()
+}
+
+/// The limit a file read too far to be opened is refused by (decision #209).
+const OPEN_READS: &str = "bytes read to open the file, 1 MiB and 32 times its own";
+
+/// **What `lopdf` reads to open a file is held to 1 MiB and 32 times the file** (decision #209). It
+/// keeps a copy of one object for every row that leads to it, whatever offsets they state, and for
+/// every entry of an object stream's index, and unpacks every object stream: files of 1 to 64 KB
+/// took 1.3 to 5 GB, most of them to exit 0. Each shape is refused by one count, and reads where
+/// it stays within it.
+#[test]
+fn a_file_that_takes_too_much_reading_to_open_is_refused() {
+    let refused = |shape: &str, bytes: &[u8]| {
+        let e = Document::open_bytes(bytes, &Profile::default()).expect_err(shape);
+        assert_eq!(
+            resource_limit(e),
+            (
+                OPEN_READS.to_string(),
+                ((1 << 20) + bytes.len() * 32).to_string()
+            ),
+            "{shape}"
+        );
+    };
+    let reads = |shape: &str, bytes: &[u8]| {
+        let doc = Document::open_bytes(bytes, &Profile::default());
+        assert_eq!(doc.expect(shape).page_count(), 1, "{shape}");
+    };
+    let array = format!("[{}]", "0 ".repeat(20_000));
+
+    // Each object's header is a comment to the object before it, so all read one `value`. `more`
+    // stands behind it: objects, each with its number.
+    let with = |count: u32, value: &str, more: &[(u32, Vec<u8>)], held: &[(u32, u32)]| {
+        let heads: String = (0..count).map(|i| format!("{} 0 obj%", 100 + i)).collect();
+        let mut rows: Vec<_> = (0..count).map(|i| (100 + i, i as usize * 10)).collect();
+        let mut body = format!("{heads}\n{value}\nendobj\n").into_bytes();
+        for (number, object) in more {
+            rows.push((*number, body.len()));
+            body.extend_from_slice(object);
+        }
+        with_rows("", &body, &rows, held)
+    };
+    let shared = |count: u32, value: &str| with(count, value, &[], &[]);
+    reads("ten rows, one array", &shared(10, &array));
+    refused("rows, one array", &shared(100, &array));
+    refused(
+        "rows, one string",
+        &shared(100, &array.replace('[', "(").replace(']', ")")),
+    );
+    refused(
+        "rows, one hex string",
+        &shared(100, &format!("<{}>", "0 ".repeat(20_000))),
+    );
+    refused(
+        "rows, one name",
+        &shared(100, &format!("/{}", "n".repeat(40_000))),
+    );
+    refused(
+        "rows, one that never ends",
+        &shared(100, &array.replace(']', "")),
+    );
+    // One stream, its length there or in an object stream.
+    let data = format!("stream \t\n{array}\nendstream");
+    let length = array.len();
+    for dict in [
+        format!("/Length {length}"),
+        format!("/Length +{length}"),
+        // The one `lopdf` takes is neither the first, the last nor the least.
+        format!("/A << /Length 1 >> /Length {length} /B << /Length 1 >>"),
+    ] {
+        refused(&dict, &shared(100, &format!("<< {dict} >> {data}")));
+    }
+    reads(
+        "a length past the end of the file",
+        &shared(1, &format!("<< /Length {} >> {data}", i64::MAX)),
+    );
+    let past = shared(1, &format!("<< /Length {} >> {data}", u64::MAX));
+    Document::open_bytes(&past, &Profile::default()).expect_err("a length past any integer");
+    // What the length names may name another, and `lopdf` reads no reference behind a sign.
+    let chained = |count: u32| {
+        let objects = ["% a\n21 0 %\nR", "22 0 R", "+30 0 R"].iter().zip(20..);
+        let objects: Vec<_> = objects
+            .map(|(object, number)| {
+                let object = object.replace("30", &length.to_string());
+                (
+                    number,
+                    format!("{number} 0 obj\n{object}\nendobj\n").into_bytes(),
+                )
+            })
+            .collect();
+        with(
+            count,
+            &format!("<< /Length 20 0 R >> {data}"),
+            &objects,
+            &[],
+        )
+    };
+    reads("ten rows, a chained length", &chained(10));
+    refused("rows, a chained length", &chained(100));
+    let packed = |count: u32, held: &str| {
+        let stream = (10, object_stream(10, 5, held, ""));
+        with(
+            count,
+            &format!("<< /Length 20 0 R >> {data}"),
+            &[stream],
+            &[(20, 10)],
+        )
+    };
+    let stated = format!("20 0 {length}");
+    reads("ten rows, a packed length", &packed(10, &stated));
+    refused("rows, a packed length", &packed(100, &stated));
+    // Nor is a stream that unpacks to much read for a length in it.
+    let bomb = format!("20 0 {length}{}", " ".repeat(4_000_000));
+    refused("a length in a bomb", &packed(1, &bomb));
+    // Nor is an object stream whose own length another holds, which `lopdf` unpacks as it finds it.
+    let hidden = object_stream(11, 5, &format!("30 0 [{}]", "0 ".repeat(2_000_000)), "");
+    let hidden = String::from_utf8_lossy(&hidden).find("/Length").map(|at| {
+        let (dict, rest) = hidden.split_at(at);
+        let data = rest.windows(6).position(|w| w == b"stream").expect("data");
+        let stated = rest[8..].split(|&c| c == b' ').next().expect("a length");
+        let stated = String::from_utf8_lossy(stated).into_owned();
+        (
+            [dict, b"/Length 20 0 R >>\n", &rest[data..]].concat(),
+            stated,
+        )
+    });
+    let (hidden, stated) = hidden.expect("a /Length");
+    let stated = object_stream(10, 5, &format!("20 0 {stated}"), "");
+    refused(
+        "a bomb whose length is packed",
+        &with(0, "", &[(10, stated), (11, hidden)], &[(20, 10), (30, 11)]),
+    );
+    // The object a length names is read again for each stream, whatever it is.
+    let named = |count: u32| {
+        let stream = |i| {
+            (
+                200 + i,
+                format!("{} 0 obj\n<< /Length 20 0 R >> stream\n", 200 + i),
+            )
+        };
+        let streams = (0..count).map(stream).map(|(n, s)| (n, s.into_bytes()));
+        let target = (20, format!("20 0 obj\n{array}\nendobj\n").into_bytes());
+        with(0, "", &streams.chain([target]).collect::<Vec<_>>(), &[])
+    };
+    refused("streams, one object for their length", &named(100));
+    // No row states the length's number, and `lopdf` finds it by the header another row leads to.
+    let by_header = |count: u32| {
+        let length = (21, format!("20 0 obj\n{length}\nendobj\n").into_bytes());
+        with(
+            count,
+            &format!("<< /Length 20 0 R >> {data}"),
+            &[length],
+            &[],
+        )
+    };
+    refused("rows, a length found by its header", &by_header(100));
+    // A length at an offset, which `lopdf` reads with the data it gives for each row, and one that
+    // names a stream, whose own data `lopdf` reads to find it is none.
+    let at_offset = |count: u32, object: &str| {
+        let more = [
+            (20, format!("20 0 obj\n{object}\nendobj\n").into_bytes()),
+            (21, format!("21 0 obj {length}\nendobj\n").into_bytes()),
+        ];
+        with(count, &format!("<< /Length 20 0 R >> {data}"), &more, &[])
+    };
+    reads(
+        "ten rows, a length at an offset",
+        &at_offset(10, &length.to_string()),
+    );
+    refused(
+        "rows, a length at an offset",
+        &at_offset(100, &length.to_string()),
+    );
+    refused(
+        "rows, a length that names a stream",
+        &at_offset(100, &format!("<< /Length 21 0 R >> {data}")),
+    );
+    // What the engine reads to follow a length is counted too, before `lopdf` reads it again.
+    reads("forty rows, one array", &shared(40, &array));
+    let names: String = (100..140).map(|n| format!("/Length {n} 0 R ")).collect();
+    refused(
+        "forty rows a length names",
+        &shared(40, &format!("{array} %{names}")),
+    );
+
+    // One object stream of much, or whose index states one object many times, or objects that
+    // start inside each other: brackets, and a comment behind each.
+    let one = |first: usize, held: &str| {
+        let stream = (10, object_stream(10, first, held, ""));
+        with(0, "", &[stream], &[(20, 10)])
+    };
+    let index = |offsets: &[usize]| -> String {
+        let entry = |(i, at): (usize, &usize)| format!("{} {at} ", 20 + i);
+        offsets.iter().enumerate().map(entry).collect()
+    };
+    reads("an object stream", &one(5, "20 0 [1 (a) % b\n]"));
+    let most = format!("20 0 [{}]", "0 ".repeat(500_000));
+    reads("1 MB in a file of 2 KB", &one(5, &most));
+    // A `[` makes `lopdf` room for four objects, and counts for nine bytes.
+    let arrays = format!("20 0 [{}]", "[]".repeat(120_000));
+    refused("as many arrays as that holds", &one(5, &arrays));
+    let blank = format!("20 0 1{}", " ".repeat(400_000));
+    let streams = [10, 11, 12].map(|number| (number, object_stream(number, 5, &blank, "")));
+    refused("three of blanks", &with(0, "", &streams, &[(20, 10)]));
+    let much = (
+        10,
+        object_stream(10, 5, &format!("20 0 [{}]", "0 ".repeat(500_000)), ""),
+    );
+    let both = |rows: u32| with(rows, &array, &[much.clone()], &[(20, 10)]);
+    reads("one row and an object stream", &both(1));
+    refused("forty rows and an object stream", &both(40));
+    // What an index states past the end, or in a stream of no `/Type`, is not read, as by `lopdf`.
+    let mut untyped = one(5, "20 0 1");
+    let at = untyped
+        .windows(6)
+        .position(|w| w == b"ObjStm")
+        .expect("its /Type");
+    untyped[at] = b'X';
+    let e = Document::open_bytes(&untyped, &Profile::default()).expect_err("no /Type");
+    assert!(e.to_string().contains("object 20 0 R is in use"), "{e}");
+    let e = Document::open_bytes(&one(5, "20 9 1"), &Profile::default()).expect_err("past the end");
+    assert!(e.to_string().contains("object 20 0 R is in use"), "{e}");
+    refused("a bomb", &one(5, &format!("20 0 {}", array.repeat(40))));
+    let held = |offsets: &[usize], objects: &str| {
+        let index = index(offsets);
+        one(index.len(), &format!("{index}{objects}"))
+    };
+    refused(
+        "one object many times",
+        &held(&[0; 100], &format!(" {array}")),
+    );
+    // Counted no further than it is refused, and each length read once, however many name it: to
+    // count either in full took minutes.
+    refused(
+        "as often as it is long",
+        &held(&vec![0; 60_000], &array.repeat(25)),
+    );
+    let circle = |number: u32, next: u32| {
+        let object = format!("{number} 0 obj{}{next} 0 R endobj\n", " ".repeat(30_000));
+        (number, object.into_bytes())
+    };
+    let names = format!("({})", "/Length 20 0 R ".repeat(4_000));
+    reads(
+        "lengths in a circle",
+        &with(1, &names, &[circle(20, 21), circle(21, 20)], &[]),
+    );
+    // And each object read once, however many lengths lead to it: here 1,000 lengths an object
+    // stream holds, 30 KB of blanks behind its header.
+    let index: String = (0..1_000)
+        .map(|i| format!("{} {} ", 20 + i, 2 * i))
+        .collect();
+    let stream = object_stream(
+        10,
+        index.len(),
+        &format!("{index}{}", "1 ".repeat(1_000)),
+        "",
+    );
+    let stream = [&stream[..8], " ".repeat(30_000).as_bytes(), &stream[8..]].concat();
+    let names: String = (0..1_000)
+        .map(|i| format!("/Length {} 0 R ", 20 + i))
+        .collect();
+    let packed: Vec<_> = (0..1_000).map(|i| (20 + i, 10)).collect();
+    reads(
+        "lengths in one object stream",
+        &with(0, &format!("({names})"), &[(10, stream)], &packed),
+    );
+    let nested: Vec<usize> = (0..90).collect();
+    let objects = format!("{}{array}{}", "[".repeat(89), "]".repeat(89));
+    refused("nested", &held(&nested, &objects));
+    let commented: Vec<usize> = (0..200).map(|i| i * 2).collect();
+    refused(
+        "comments",
+        &held(
+            &commented,
+            &format!("{}\n{}", "[%".repeat(200), &array[1..]),
+        ),
+    );
+    refused(
+        "a string that hides a bracket",
+        &held(
+            &(0..90).map(|i| i * 5).collect::<Vec<_>>(),
+            &format!("{}{array}{}", "[(]) ".repeat(89), "]".repeat(89)),
+        ),
+    );
+    let name = format!("/{}", "n".repeat(40_000));
+    refused("one name", &held(&(0..200).collect::<Vec<_>>(), &name));
+    // Read again from where an earlier entry started, a value costs all it holds again.
+    let again = format!("[{}] 1", "[]".repeat(20_000));
+    refused(
+        "one array read again",
+        &held(&[0, 40_003].repeat(10), &again),
+    );
+    // Nor is an array cut short where the next entry starts inside it.
+    let inside = format!("[[] {}]", "[]".repeat(60_000));
+    refused("an entry inside an array", &held(&[0, 4], &inside));
+
+    // What `lopdf` reads each time of no object, before or behind one: blanks, digits, a comment no
+    // line ends, and the rest of what may be a reference.
+    let rows: Vec<_> = (0..100).map(|i| (100 + i, i as usize % 2)).collect();
+    let blank = " ".repeat(60_000);
+    for around in [
+        format!("{blank}x\n"),
+        "1".repeat(60_000),
+        format!("7 0{blank}x"),
+        format!(" 7 0 obj 1{blank}endobj\n"),
+        format!(" 7 0 obj 1 endobj{blank}\n"),
+        format!(" 7 0 obj 1 0{blank}x"),
+        format!(" 7 0 obj << /Length 0 >> stream\n\nendstream{blank}"),
+    ] {
+        let bytes = with_rows("", around.as_bytes(), &rows, &[]);
+        refused(&around.trim()[..9.min(around.trim().len())], &bytes);
+    }
+    for behind in [
+        format!("1{blank}"),
+        format!("1 0{blank}x"),
+        format!("<00>{blank}"),
+    ] {
+        refused(&behind[..5], &held(&[0; 100], &behind));
+    }
+    // Rows only an `/XRefStm` states that `lopdf` passes over, which its second load reads.
+    let hidden = |count: u32| {
+        let objects = pdf_from_objects(&[
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 144] >>".to_vec(),
+        ]);
+        let mut bytes = objects;
+        let text = String::from_utf8(bytes.clone()).expect("text");
+        let (_, table) = text.split_once("xref\n").expect("a table");
+        let (table, _) = table.split_once("startxref").expect("its trailer");
+        let at = bytes.len();
+        bytes.extend_from_slice(format!("7 0 obj\n{array}\nendobj\n").as_bytes());
+        let stream = bytes.len();
+        let row = [
+            &[1],
+            &u32::try_from(at).expect("small").to_be_bytes()[..],
+            &[0, 0],
+        ]
+        .concat();
+        let rows = zlib(&row.repeat(count as usize));
+        bytes.extend_from_slice(
+            format!(
+                "9 0 obj\n<< /Type /XRef /Size 999 /W [1 4 2] /Index [7 {count}] /Filter \
+                 /FlateDecode /Length {} >>\nstream\n",
+                rows.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&rows);
+        bytes.extend_from_slice(b"\nendstream\nendobj\n");
+        let at = bytes.len();
+        let table = table.replace("/Root", &format!("/XRefStm {stream} /Root"));
+        bytes.extend_from_slice(format!("xref\n{table}startxref\n{at}\n%%EOF\n").as_bytes());
+        bytes
+    };
+    reads("a hidden row", &hidden(1));
+    refused("hidden rows", &hidden(200));
+
+    // Rows alone, free ones too, whatever their width.
+    let free = |count: usize, w: [usize; 3]| {
+        let mut bytes = with_rows("", b"", &[], &[]);
+        let at = bytes.len();
+        let rows = zlib(&vec![0; count * w.iter().sum::<usize>()]);
+        let prev = String::from_utf8_lossy(&bytes);
+        let prev = prev.rsplit("startxref\n").next().expect("a startxref");
+        let prev = prev.lines().next().expect("its offset").to_string();
+        bytes.extend_from_slice(
+            format!(
+                "9998 0 obj\n<< /Type /XRef /Size {0} /W [{1} {2} {3}] /Index [10000 {count}] \
+                 /Root 1 0 R /Prev {prev} /Filter /FlateDecode /Length {4} >>\nstream\n",
+                10_000 + count,
+                w[0],
+                w[1],
+                w[2],
+                rows.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&rows);
+        bytes
+            .extend_from_slice(format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n").as_bytes());
+        bytes
+    };
+    reads("free rows", &free(5_000, [1, 4, 2]));
+    refused("too many free rows", &free(400_000, [1, 4, 2]));
+    refused("too many rows of a byte", &free(500_000, [1, 0, 0]));
+    // One cross-reference stream of much, which each section names from another blank before it:
+    // much data, or a dictionary of much.
+    let again = |count: usize, zeros: usize, dict: &str| {
+        let mut bytes = with_rows("", &b" ".repeat(count), &[], &[]);
+        let at = bytes.len() - count;
+        let rows = zlib(&vec![0; zeros]);
+        let head = format!(
+            "{}9998 0 obj\n<< /Type /XRef /Size 2 /W [1 4 2] /Index [0 1] {dict}/Filter \
+             /FlateDecode /Length {} >>\nstream\n",
+            " ".repeat(count),
+            rows.len()
+        );
+        bytes.extend([head.as_bytes(), &rows, b"\nendstream\nendobj\n"].concat());
+        for i in 0..count {
+            bytes = with_revision(bytes, "", &format!("/XRefStm {} ", at + count + i));
+        }
+        bytes
+    };
+    reads("a cross-reference stream of much", &again(1, 700_000, ""));
+    refused("as often as sections name it", &again(8, 700_000, ""));
+    let dict = format!("/X [{}] ", "0 ".repeat(50_000));
+    reads("a dictionary of much", &again(1, 7, &dict));
+    refused("as often as sections name it", &again(60, 7, &dict));
+}
+
+/// **An encrypted file's object streams are held to the same count** (decision #209). `lopdf`
+/// unpacks them itself as it loads, deciphered, whatever their `/Type`.
+#[test]
+fn an_encrypted_file_that_takes_too_much_reading_to_open_is_refused() {
+    let encrypted = |held: &str, kind: &str, columns: i64| {
+        let mut container = (0, 0);
+        let data = zlib(held.as_bytes());
+        let bytes = saved(aes_encrypted_annotations(|doc| {
+            let mut stream = lopdf::Stream::new(lopdf::Dictionary::new(), data);
+            for (key, value) in [
+                ("First", 7.into()),
+                ("N", 1.into()),
+                ("Filter", name("FlateDecode")),
+            ] {
+                stream.dict.set(key, value);
+            }
+            if !kind.is_empty() {
+                stream.dict.set("Type", name(kind));
+            }
+            if columns > 0 {
+                let mut parms = lopdf::Dictionary::new();
+                parms.set("Predictor", 12);
+                parms.set("Columns", columns);
+                stream.dict.set("DecodeParms", parms);
+            }
+            container = doc.add_object(stream);
+        }));
+        // `lopdf` writes no object stream, so it is named one here.
+        let named: Vec<_> = bytes.windows(6).map(|w| w == b"Packed").collect();
+        let mut bytes = bytes;
+        for (at, _) in named.iter().enumerate().filter(|(_, &named)| named) {
+            bytes[at..at + 6].copy_from_slice(b"ObjStm");
+        }
+        let loaded = lopdf::Document::load_mem(&bytes[..]).expect("lopdf loads it");
+        let root = loaded
+            .trailer
+            .get(b"Root")
+            .and_then(lopdf::Object::as_reference);
+        let state = loaded.encryption_state.as_ref();
+        let encrypt = state.and_then(lopdf::EncryptionState::encrypt_object_id);
+        let (root, encrypt) = (root.expect("a /Root").0, encrypt.expect("an /Encrypt").0);
+        let row = [&[2][..], &container.0.to_be_bytes(), &[0, 0]].concat();
+        let at = bytes.len();
+        let head = format!(
+            "999 0 obj\n<< /Type /XRef /Size 1000 /Index [900 1] /W [1 4 2] /Root {root} 0 R \
+             /Encrypt {encrypt} 0 R /ID [(0123456789abcdef) (0123456789abcdef)] /Prev {} \
+             /Length {} >>\nstream\n",
+            loaded.xref_start,
+            row.len()
+        );
+        let end = format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n");
+        [&bytes, head.as_bytes(), &row, end.as_bytes()].concat()
+    };
+    for kind in ["Packed", ""] {
+        let small = encrypted("900 0  [1 2 3]", kind, 0);
+        let doc = Document::open_bytes(&small, &Profile::default()).expect("reads");
+        assert!(doc.opened_encrypted(), "the control: it is ciphertext");
+        let refusal =
+            |bytes: &[u8]| Document::open_bytes(bytes, &Profile::default()).expect_err("a bomb");
+        let bomb = format!("900 0  [{}]", "0 ".repeat(1_000_000));
+        assert_eq!(
+            resource_limit(refusal(&encrypted(&bomb, kind, 0))).0,
+            OPEN_READS
+        );
+        // A predictor row is as wide however little there is to read.
+        let e = refusal(&encrypted("900 0  [1 2 3]", kind, 1 << 21));
+        assert!(e.to_string().contains("object 900 0 R is in use"), "{e}");
+    }
+}
+
+/// **So is the copy `lopdf` takes of each object of an encrypted file**, up to the next `endobj`,
+/// before it reads any (decision #209): objects of one integer, and no `endobj` behind them.
+#[test]
+fn an_encrypted_file_that_takes_too_much_copying_to_open_is_refused() {
+    let with = |count: u32| {
+        let mut bytes = saved(aes_encrypted_annotations(|_| {}));
+        let loaded = lopdf::Document::load_mem(&bytes).expect("lopdf loads it");
+        let root = loaded
+            .trailer
+            .get(b"Root")
+            .and_then(lopdf::Object::as_reference);
+        let state = loaded.encryption_state.as_ref();
+        let encrypt = state.and_then(lopdf::EncryptionState::encrypt_object_id);
+        let (root, encrypt) = (root.expect("a /Root").0, encrypt.expect("an /Encrypt").0);
+        let mut rows = Vec::new();
+        for number in 1_000..1_000 + count {
+            let at = u32::try_from(bytes.len()).expect("small").to_be_bytes();
+            rows.extend([&[1], at.as_slice(), &[0, 0]].concat());
+            bytes.extend_from_slice(format!("{number} 0 obj 1\n").as_bytes());
+        }
+        let at = bytes.len();
+        bytes.extend_from_slice(
+            format!(
+                "999 0 obj\n<< /Type /XRef /Size 9999 /Index [1000 {count}] /W [1 4 2] /Root {root} \
+                 0 R /Encrypt {encrypt} 0 R /ID [(0123456789abcdef) (0123456789abcdef)] /Prev {} \
+                 /Length {} >>\nstream\n",
+                loaded.xref_start,
+                rows.len()
+            )
+            .as_bytes(),
+        );
+        bytes.extend_from_slice(&rows);
+        bytes.extend_from_slice(format!("\nendstream\nstartxref\n{at}\n%%EOF\n").as_bytes());
+        Document::open_bytes(&bytes, &Profile::default())
+    };
+    assert!(with(10).expect("reads").opened_encrypted());
+    let (limit, _) = resource_limit(with(5_000).expect_err("copied"));
+    assert_eq!(limit, OPEN_READS);
+    // A file that is not encrypted is read where it stands, and the same objects read.
+    let body: String = (1_000..6_000).map(|n| format!("{n} 0 obj 1\n")).collect();
+    let rows: Vec<_> = (0..5_000).map(|i| (1_000 + i, 13 * i as usize)).collect();
+    let plain = with_rows("", body.as_bytes(), &rows, &[]);
+    Document::open_bytes(&plain, &Profile::default()).expect("not copied");
+}
+
+/// **A length an object stream holds is counted where it is unpacked** (decision #209), once,
+/// however many streams name it: `lopdf` is given no row of an object in one then, and reads none
+/// of it for each stream.
+#[test]
+fn a_packed_length_many_streams_name_is_counted_once() {
+    let data = "0 ".repeat(20);
+    let mut body = String::new();
+    let mut placed = Vec::new();
+    for i in 0..200 {
+        placed.push((100 + i, body.len()));
+        body += &format!(
+            "{} 0 obj\n<< /Length 20 0 R >>\nstream\n{data}\nendstream\nendobj\n",
+            100 + i
+        );
+    }
+    let held = format!("20 0 {}{}", data.len(), " ".repeat(20_000));
+    placed.push((10, body.len()));
+    body += &format!(
+        "10 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length {} >>\nstream\n{held}\nendstream\n\
+         endobj\n",
+        held.len()
+    );
+    let bytes = with_rows("", body.as_bytes(), &placed, &[(20, 10)]);
+    Document::open_bytes(&bytes, &Profile::default()).expect("reads");
+}
+
+/// **A stream whose `/Length` an object stream holds reads as `lopdf` read it** (decision #209).
+/// The engine unpacks object streams itself, after `lopdf` has loaded the rest, so it gives such a
+/// stream its data once the length is there: an object stream whose own length another holds,
+/// three deep, reads. A length that does not end at `endstream` leaves the stream its bare
+/// dictionary, as `lopdf` leaves it, and a file whose highest number has no next is refused, as
+/// `lopdf` refuses it, though it is never shown that number.
+#[test]
+fn a_stream_whose_length_an_object_stream_holds_reads_as_lopdf_reads_it() {
+    let content = "BT /F1 24 Tf 72 72 Td (Body) Tj ET";
+    let page = "/Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >>";
+    // Object stream 10 holds 20, the content's length; 11 holds 21, 10's, and so on.
+    let nested = |depth: u32, length: usize, more: &[(u32, u32)], rows: &[(u32, usize)]| {
+        let mut body =
+            "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n".to_string();
+        let mut placed = [&[(5, 0)], rows].concat();
+        placed.push((4, body.len()));
+        body += &format!("4 0 obj\n<< /Length 20 0 R >>\nstream\n{content}\nendstream\nendobj\n");
+        let (mut value, mut held) = (length, more.to_vec());
+        for i in 0..depth {
+            let index = format!("{} 0 ", 20 + i);
+            let data = format!("{index}{value}");
+            let own = match i + 1 == depth {
+                true => data.len().to_string(),
+                false => format!("{} 0 R", 21 + i),
+            };
+            placed.push((10 + i, body.len()));
+            body += &format!(
+                "{} 0 obj\n<< /Type /ObjStm /N 1 /First {} /Length {own} >>\nstream\n{data}\n\
+                 endstream\nendobj\n",
+                10 + i,
+                index.len()
+            );
+            held.push((20 + i, 10 + i));
+            value = data.len();
+        }
+        with_rows(page, body.as_bytes(), &placed, &held)
+    };
+    for depth in 1..=3 {
+        let a = extracted(&nested(depth, content.len(), &[], &[])).expect("reads");
+        assert_eq!(runs(&a)[0].text, "Body", "{depth} deep");
+    }
+    let e = extracted(&nested(1, content.len() - 3, &[], &[])).expect_err("short");
+    assert!(
+        e.to_string().contains(
+            "/Contents names 4 0 R, which the cross-reference table lists but which did \
+                       not load as a stream"
+        ),
+        "{e}"
+    );
+    let no_next = nested(1, content.len(), &[(u32::MAX, 10)], &[]);
+    let e = Document::open_bytes(&no_next, &Profile::default()).expect_err("no next");
+    assert!(
+        e.to_string().contains("invalid cross reference table"),
+        "{e}"
+    );
+    // `lopdf` is given a copy of such a file that goes on with a section of its own. A row where
+    // the file ends leads nowhere in it, as in the file, and reads nothing: 5,000 took 267 MB.
+    let mut past = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n".to_vec();
+    let row =
+        |kind: u8, field: usize| [&[kind], &(field as u32).to_be_bytes()[..], &[0, 0]].concat();
+    let mut rows = row(1, 9);
+    for object in [
+        "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+        "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>\nendobj\n",
+        "10 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length 6 >>\nstream\n20 0 5\nendstream\n\
+         endobj\n",
+        "11 0 obj\n<< /Length 20 0 R >>\nstream\nabcde\nendstream\nendobj\n",
+    ] {
+        rows.extend(row(1, past.len()));
+        past.extend_from_slice(object.as_bytes());
+    }
+    rows.extend(row(2, 10));
+    let at = past.len();
+    // Each of 2,000 rows where the file ends, once it is written. The trailer is long, as the
+    // section the copy goes on with.
+    let head = format!(
+        "99 0 obj\n<< /Type /XRef /Size 2100 /W [1 4 2] /Index [1 3 10 2 20 1 100 2000] /Root 1 0 R \
+         /X [{}] /Length {} >>\nstream\n",
+        "0 ".repeat(5_000),
+        rows.len() + 2_000 * 7
+    );
+    let tail = format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n");
+    let file = |end: usize| {
+        let rows = [rows.clone(), row(1, end).repeat(2_000)].concat();
+        [&past[..], head.as_bytes(), &rows, tail.as_bytes()].concat()
+    };
+    let end = file(0).len();
+    let e = Document::open_bytes(&file(end), &Profile::default()).expect_err("past");
+    assert!(
+        e.to_string()
+            .contains("object 100 0 R is in use in the cross-reference table and did not load"),
+        "{e}"
+    );
+    // Each link of a chain whose rows lead to the next link's bytes takes a round of its own, as
+    // no length check follows a row to an object of another number: past 16 it is refused.
+    let rounds = |links: u32| {
+        let (mut body, mut at) = (String::new(), Vec::new());
+        for i in 1..=links {
+            let length = match i == links {
+                true => "12".to_string(),
+                false => format!("{} 0 R", 60_000 + i),
+            };
+            at.push(body.len());
+            body += &format!(
+                "{} 0 obj\n<< /Type /ObjStm /N 1 /First 8 /Length {length} >>\nstream\n{:<12}\n\
+                 endstream\nendobj\n",
+                20_000 + i,
+                format!("{} 0 12", 60_000 + i - 1)
+            );
+        }
+        let placed: Vec<_> = (1..=links)
+            .map(|i| (20_000 + i, at[(i % links) as usize]))
+            .collect();
+        let held: Vec<_> = (1..links).map(|i| (60_000 + i, 20_001 + i)).collect();
+        with_rows("", body.as_bytes(), &placed, &held)
+    };
+    Document::open_bytes(&rounds(10), &Profile::default()).expect("ten links");
+    let e = Document::open_bytes(&rounds(20), &Profile::default()).expect_err("twenty");
+    assert!(e.to_string().contains("nested more than 16 deep"), "{e}");
+    // An empty list of filters decodes to nothing, so the object stream holds nothing.
+    let empty =
+        "10 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Filter [] /Length 6 >>\nstream\n20 0 1\n\
+                 endstream\nendobj\n";
+    let empty = with_rows("", empty.as_bytes(), &[(10, 0)], &[(20, 10)]);
+    let e = Document::open_bytes(&empty, &Profile::default()).expect_err("no filter");
+    assert!(e.to_string().contains("object 20 0 R is in use"), "{e}");
+    // `lopdf` unpacks an object stream only where its length resolves at once, so not through a
+    // reference that names another: a chain of them took a round of the engine's for each link.
+    let chain = |plain: bool| {
+        let mut body = String::new();
+        let (mut placed, mut held) = (Vec::new(), vec![(30, 10)]);
+        // Object stream 11 holds the length of 10, as object 20, and 12 that of 11, as 21.
+        let mut value = "30 0 [1]".to_string();
+        for i in 0..3_u32 {
+            let length = match (i, plain) {
+                (2, _) => value.len().to_string(),
+                (_, true) => format!("{} 0 R", 40 + i),
+                (_, false) => format!("{} 0 R", 20 + i),
+            };
+            placed.push((10 + i, body.len()));
+            body += &format!(
+                "{} 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Length {length} >>\nstream\n{value}\n\
+                 endstream\nendobj\n",
+                10 + i
+            );
+            if i < 2 {
+                held.push((20 + i, 11 + i));
+                placed.push((40 + i, body.len()));
+                body += &format!("{} 0 obj\n{} 0 R\nendobj\n", 40 + i, 20 + i);
+            }
+            value = format!("{} 0 {:<3}", 20 + i, value.len());
+        }
+        with_rows("", body.as_bytes(), &placed, &held)
+    };
+    Document::open_bytes(&chain(false), &Profile::default()).expect("at once");
+    let e = Document::open_bytes(&chain(true), &Profile::default()).expect_err("through others");
+    assert!(
+        e.to_string().contains("whose /Length does not resolve"),
+        "{e}"
+    );
+    // An object stream whose own length is never found stays as the file writes it.
+    let never =
+        "7 0 obj\n<< /Length 8 0 R /Type /ObjStm /N 0 /First 0 >>\nstream\n\nendstream\nendobj\n";
+    let never = with_rows("", never.as_bytes(), &[(7, 0)], &[]);
+    let doc = Document::open_bytes(&never, &Profile::default()).expect("reads");
+    let profile = Profile::default();
+    let a = ethos_parser_pdf::extract(&doc, &profile).expect("extracts");
+    let copy = ethos_parser_pdf::build_overlay(&doc, &a, &profile).expect("overlays");
+    assert!(
+        !copy.windows(10).any(|w| w == b"/Type null"),
+        "written as it was"
+    );
+    // What it would find no start of, past the last 512 bytes, is still trimmed and declared.
+    let tail = [nested(1, content.len(), &[], &[]), vec![b' '; 600]].concat();
+    let doc = Document::open_bytes(&tail, &Profile::default()).expect("trimmed");
+    assert_eq!(doc.bytes_trimmed_after_eof(), Some(600));
+    // Nor one whose `startxref` stands further than 25 bytes before `%%EOF`, as `lopdf` looks.
+    let far = nested(1, content.len(), &[], &[]);
+    let far = [&far[..far.len() - 6], &[b' '; 30], b"%%EOF\n"].concat();
+    let e = Document::open_bytes(&far, &Profile::default()).expect_err("no start");
+    assert!(e.to_string().contains("invalid start value"), "{e}");
+    // And the trailer it writes a copy with keeps its strings as the file writes them.
+    let id = with_revision(nested(1, content.len(), &[], &[]), "", "/ID [(abc) (def)] ");
+    let doc = Document::open_bytes(&id, &Profile::default()).expect("reads");
+    let profile = Profile::default();
+    let a = ethos_parser_pdf::extract(&doc, &profile).expect("extracts");
+    let copy = ethos_parser_pdf::build_overlay(&doc, &a, &profile).expect("overlays");
+    assert!(copy.windows(5).any(|w| w == b"(abc)"), "a literal /ID");
+    // And with a cross-reference stream where the file's newest section is one.
+    let doc = Document::open_bytes(&nested(1, content.len(), &[], &[]), &profile).expect("reads");
+    let a = ethos_parser_pdf::extract(&doc, &profile).expect("extracts");
+    let copy = ethos_parser_pdf::build_overlay(&doc, &a, &profile).expect("overlays");
+    assert!(!copy.windows(6).any(|w| w == b"\nxref\n"), "a stream");
+}
+
+/// **A file loaded twice is read on one budget** (decision #209). Where `lopdf`'s own table places
+/// an object otherwise than the sections do, the file is loaded again (decision #207), and each
+/// load unpacks every object stream: two loads of 60% of what the file may read are refused.
+#[test]
+fn a_file_loaded_twice_is_read_on_one_budget() {
+    let array = format!("[{}]", "0 ".repeat(10_000));
+    let index: String = (0..60).map(|i| format!("{} 0 ", 20 + i)).collect();
+    let data = format!("{index}{array}");
+    let held = format!(
+        "10 0 obj\n<< /Type /ObjStm /N 60 /First {} /Length {} >>\nstream\n{data}\nendstream\n\
+         endobj\n",
+        index.len(),
+        data.len()
+    );
+    let once = with_rows("", held.as_bytes(), &[(10, 0)], &[]);
+    Document::open_bytes(&once, &Profile::default()).expect("loaded once");
+    let (twice, _) = with_hybrid_revision(once, 6, "null", true);
+    let e = Document::open_bytes(&with_revision(twice, "", ""), &Profile::default())
+        .expect_err("loaded twice");
+    assert_eq!(resource_limit(e).0, OPEN_READS);
+}
+
+/// **A stream of an encrypted file whose `/Length` an object stream holds reads whole, and one
+/// whose `/Length` leads nowhere is refused** (decision #209). `lopdf` loads such a stream without
+/// its data and, deciphering nothing, states 0 as its length: the engine reads the length the file
+/// states. It reads an encrypted file's objects from copies that start at their offsets, so a
+/// stream left without data is looked for `endstream` behind from there: from byte 0, another
+/// stream's stood where its data began, and the stream was read empty, exit 0.
+#[test]
+fn an_encrypted_stream_whose_length_an_object_stream_holds_reads_whole() {
+    use lopdf::encryption::crypt_filters::{Aes128CryptFilter, CryptFilter};
+    type State = fn(&lopdf::Document) -> lopdf::EncryptionState;
+    let rc4: State = |doc| {
+        lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V1 {
+            document: doc,
+            owner_password: "owner",
+            user_password: "",
+            permissions: lopdf::Permissions::default(),
+        })
+        .expect("RC4-40")
+    };
+    let aes: State = |doc| {
+        let aes: std::sync::Arc<dyn CryptFilter> = std::sync::Arc::new(Aes128CryptFilter);
+        lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V4 {
+            document: doc,
+            encrypt_metadata: true,
+            crypt_filters: std::collections::BTreeMap::from([(b"StdCF".to_vec(), aes)]),
+            stream_filter: b"StdCF".to_vec(),
+            string_filter: b"StdCF".to_vec(),
+            owner_password: "owner",
+            user_password: "",
+            permissions: lopdf::Permissions::default(),
+        })
+        .expect("AES-128")
+    };
+    let original = std::fs::read(engine_fx("measured-ink-box")).expect("fixture readable");
+    let texts = |a: &ExtractArtifact| runs(a).iter().map(|r| r.text.clone()).collect::<Vec<_>>();
+    let expected = texts(&extracted(&original).expect("the control reads"));
+    // The page's content stream, its `/Length` stored in object stream `container` as object 900.
+    let packed = |state: State| {
+        let mut doc = lopdf::Document::load_mem(&original).expect("lopdf loads");
+        let id = lopdf::Object::String(
+            b"0123456789abcdef".to_vec(),
+            lopdf::StringFormat::Hexadecimal,
+        );
+        doc.trailer.set("ID", vec![id.clone(), id]);
+        let content = doc.get_page_contents(doc.get_pages()[&1])[0];
+        let state = state(&doc);
+        let mut sealed = doc.get_object(content).expect("its content").clone();
+        lopdf::encryption::encrypt_object(&state, content, &mut sealed).expect("encrypts");
+        let sealed = sealed.as_stream().expect("a stream").content.len();
+        let index = "900 0 ";
+        let held = format!("{index}{sealed}").into_bytes();
+        let mut held = lopdf::Stream::new(lopdf::Dictionary::new(), held);
+        // `lopdf` writes no object stream, so it is named one once written.
+        held.dict.set("Type", name("Packed"));
+        held.dict.set("N", 1);
+        held.dict.set("First", index.len() as i64);
+        let container = doc.add_object(held);
+        doc.encrypt(&state).expect("encrypts");
+        let stream = doc
+            .get_object_mut(content)
+            .and_then(lopdf::Object::as_stream_mut);
+        let stream = stream.expect("a stream");
+        assert_eq!(
+            stream.content.len(),
+            sealed,
+            "the length the object stream holds"
+        );
+        stream
+            .dict
+            .set("Length", lopdf::Object::Reference((900, 0)));
+        let mut bytes = saved(doc);
+        let named = bytes
+            .windows(6)
+            .position(|w| w == b"Packed")
+            .expect("the object stream");
+        bytes[named..named + 6].copy_from_slice(b"ObjStm");
+        let loaded = lopdf::Document::load_mem(&bytes).expect("lopdf loads it");
+        let key = |key: &[u8]| {
+            loaded
+                .trailer
+                .get(key)
+                .and_then(lopdf::Object::as_reference)
+        };
+        let root = key(b"Root").expect("a /Root").0;
+        let state = loaded.encryption_state.as_ref();
+        let encrypt = state.and_then(lopdf::EncryptionState::encrypt_object_id);
+        let encrypt = encrypt.expect("an /Encrypt").0;
+        let row = [&[2][..], &container.0.to_be_bytes(), &[0, 0]].concat();
+        let at = bytes.len();
+        let head = format!(
+            "999 0 obj\n<< /Type /XRef /Size 1000 /Index [900 1] /W [1 4 2] /Root {root} 0 R \
+             /Encrypt {encrypt} 0 R /ID [<30313233343536373839616263646566> \
+             <30313233343536373839616263646566>] /Prev {} /Length {} >>\nstream\n",
+            loaded.xref_start,
+            row.len()
+        );
+        let end = format!("\nendstream\nendobj\nstartxref\n{at}\n%%EOF\n");
+        (
+            [&bytes, head.as_bytes(), &row, end.as_bytes()].concat(),
+            content,
+            root,
+            encrypt,
+        )
+    };
+    for (cipher, state) in [("RC4", rc4), ("AES", aes)] {
+        let (bytes, content, root, encrypt) = packed(state);
+        let doc = Document::open_bytes(&bytes, &Profile::default()).expect(cipher);
+        assert!(doc.opened_encrypted(), "{cipher}");
+        let a = ethos_parser_pdf::extract(&doc, &Profile::default()).expect(cipher);
+        assert_eq!(texts(&a), expected, "{cipher}");
+        if cipher == "AES" {
+            continue;
+        }
+        // Written again, its `/Length` naming nothing, its data as far behind its header as the
+        // file's first `endstream` is behind byte 0.
+        let loaded = lopdf::Document::load_mem(&bytes).expect("lopdf loads it");
+        let Some(&lopdf::xref::XrefEntry::Normal { offset, .. }) =
+            loaded.reference_table.get(content.0)
+        else {
+            panic!("the content is at an offset");
+        };
+        let written = &bytes[offset as usize..];
+        let data = written
+            .windows(7)
+            .position(|w| w == b"stream\n")
+            .expect("its data")
+            + 7;
+        let end = written
+            .windows(9)
+            .position(|w| w == b"endstream")
+            .expect("its end");
+        let data = &written[data..end];
+        let first = bytes
+            .windows(9)
+            .position(|w| w == b"endstream")
+            .expect("an endstream");
+        let head = format!("{} 0 obj\n<< /Length 999 0 R", content.0);
+        let tail = " >>\nstream\n";
+        let pad = " ".repeat(first - head.len() - tail.len());
+        let at = bytes.len();
+        let object = [
+            format!("{head}{pad}{tail}").as_bytes(),
+            data,
+            b"\nendstream\nendobj\n",
+        ]
+        .concat();
+        let table = bytes.len() + object.len();
+        let revision = format!(
+            "xref\n0 1\n0000000000 65535 f \n{} 1\n{at:010} 00000 n \ntrailer\n<< /Size 1000 \
+             /Root {root} 0 R /Encrypt {encrypt} 0 R /ID [<30313233343536373839616263646566> \
+             <30313233343536373839616263646566>] /Prev {} >>\nstartxref\n{table}\n%%EOF\n",
+            content.0,
+            String::from_utf8_lossy(&bytes)
+                .rsplit("startxref\n")
+                .next()
+                .and_then(|s| s.lines().next())
+                .expect("a startxref"),
+        );
+        let nowhere = [bytes, object, revision.into_bytes()].concat();
+        let e = Document::open_bytes(&nowhere, &Profile::default()).expect_err("leads nowhere");
+        assert!(
+            e.to_string()
+                .contains("is a stream whose /Length does not resolve to where its data ends"),
+            "{e}"
+        );
+    }
+}
+
+/// **A predictor row no file draws is not allocated** (decision #209). `lopdf` fills two rows as
+/// wide as `/Columns`, `/Colors` and `/BitsPerComponent` make them before it reads any data, so one
+/// of 10^9 in 385 bytes took 2 GB, in a cross-reference, an object or a content stream alike. A
+/// stream of no data is the one that shows it: it reads as empty once the rows are there.
+#[test]
+fn a_predictor_row_wider_than_any_file_draws_is_not_allocated() {
+    const WIDEST: u64 = 1 << 20;
+    let read = |bytes: &[u8]| {
+        Document::open_bytes(bytes, &Profile::default())
+            .and_then(|doc| ethos_parser_pdf::extract(&doc, &Profile::default()))
+    };
+    let parms = |row: &str| format!("/DecodeParms << /Predictor 12 {row} >>");
+    let filtered = |filter: &str, data: &[u8], row: &str| {
+        let head = format!(
+            "4 0 obj\n<< /Filter /{filter} {} /Length {} >>\nstream\n",
+            parms(row),
+            data.len()
+        );
+        let body = [head.as_bytes(), data, b"\nendstream\nendobj\n"].concat();
+        with_rows("/Contents 4 0 R", &body, &[(4, 0)], &[])
+    };
+    let content = |row: &str| filtered("FlateDecode", &zlib(b""), row);
+    // Large enough to read the two rows a predictor fills, 1 MiB each at most (decision #209).
+    let pad = format!("%{}\n", "x".repeat(40_000));
+    let held = |row: &str| {
+        let body = [
+            object_stream(10, 0, "", &parms(row)),
+            pad.clone().into_bytes(),
+        ]
+        .concat();
+        with_rows("", &body, &[(10, 0)], &[])
+    };
+    let section = |row: &str| {
+        let bytes = with_rows("", pad.as_bytes(), &[], &[]);
+        let at = bytes.len();
+        let data = zlib(b"");
+        let head = format!(
+            "9998 0 obj\n<< /Type /XRef /Size 10000 /W [1 4 2] /Index [] /Filter /FlateDecode {} \
+             /Length {} >>\nstream\n",
+            parms(row),
+            data.len()
+        );
+        let bytes = [&bytes, head.as_bytes(), &data, b"\nendstream\nendobj\n"].concat();
+        with_revision(bytes, "", &format!("/XRefStm {at} "))
+    };
+    let wide = [
+        format!("/Columns {}", WIDEST + 1),
+        format!("/Columns {} /Colors 2", WIDEST / 2 + 1),
+        format!("/Columns {} /Colors 2 /BitsPerComponent 16", WIDEST / 4 + 1),
+        format!("/Columns 0 /Colors {}", WIDEST + 1),
+        format!("/Columns {} /Colors 0", WIDEST + 1),
+        format!("/Columns {} /Colors -1", WIDEST + 1),
+        format!("/Columns {0} /Colors {0}", i64::MAX),
+    ];
+    for row in &wide {
+        let e = read(&content(row)).expect_err(row);
+        assert!(e.to_string().contains("did not decode"), "{row}: {e}");
+        let e = read(&held(row)).expect_err(row);
+        assert!(
+            e.to_string().contains("object 10 0 R is in use"),
+            "{row}: {e}"
+        );
+        let e = read(&section(row)).expect_err(row);
+        assert!(e.to_string().contains("was not read"), "{row}: {e}");
+    }
+    // `lopdf` undoes a predictor behind `/LZWDecode` too, and behind no other filter.
+    let e = read(&filtered("LZWDecode", b"", &wide[0])).expect_err("LZW");
+    assert!(e.to_string().contains("did not decode"), "{e}");
+    read(&filtered("ASCII85Decode", b"~>", &wide[0])).expect("ASCII85");
+    // Its two rows are read, so a file too small to afford them is refused.
+    let at_most = object_stream(10, 0, "", &parms(&format!("/Columns {WIDEST}")));
+    let e = read(&with_rows("", &at_most, &[(10, 0)], &[])).expect_err("two rows of 1 MiB");
+    assert_eq!(resource_limit(e).0, OPEN_READS);
+    for row in [
+        format!("/Columns {WIDEST}"),
+        format!("/Columns {} /Colors 4 /BitsPerComponent 16", WIDEST / 8),
+        // No row at all: the value is out of PNG's range, or below one.
+        "/Columns -9 /Colors 0 /BitsPerComponent 1".to_string(),
+        // Not PNG's, and `lopdf` undoes none of it.
+        format!("/Predictor 2 /Columns {}", WIDEST + 1),
+    ] {
+        for bytes in [content(&row), held(&row), section(&row)] {
+            read(&bytes).unwrap_or_else(|e| panic!("{row}: {e}"));
+        }
+    }
+}
+
+/// **What the engine does in `lopdf`'s place at open fails where `lopdf` fails** (decision #209):
+/// a stream whose `/Length` names nothing has no data, though `lopdf` is given one byte for it, an
+/// object stream behind a filter `lopdf` does not decode did not load, and a cross-reference stream
+/// whose rows are no byte wide is not read.
+#[test]
+fn what_lopdf_cannot_read_still_fails_to_open() {
+    let open = |bytes: &[u8]| Document::open_bytes(bytes, &Profile::default());
+    let stream = b"4 0 obj\n<< /Length 99 0 R >>\nstream\nx\nendstream\nendobj\n";
+    let e = open(&with_rows("/Contents 4 0 R", stream, &[(4, 0)], &[])).expect_err("no data");
+    assert!(
+        e.to_string()
+            .contains("4 0 R is a stream whose /Length does not"),
+        "{e}"
+    );
+    let held = "10 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Filter /DCTDecode /Length 6 >>\nstream\n\
+                20 0 1\nendstream\nendobj\n";
+    let e = open(&with_rows("", held.as_bytes(), &[(10, 0)], &[(20, 10)])).expect_err("held");
+    assert_eq!(e.code(), "malformed", "{e}");
+    assert!(e.to_string().contains("10 0 R is an object stream"), "{e}");
+    let mut narrow = with_rows("", b"", &[], &[]);
+    let at = narrow.windows(10).position(|w| w == b"/W [1 4 2]");
+    narrow[at.expect("its /W")..][..10].copy_from_slice(b"/W [0 0 0]");
+    let e = open(&narrow).expect_err("no width");
+    assert!(e.to_string().contains("was not read"), "{e}");
 }
 
 /// **An encrypted hybrid file is loaded again as what it is** (decision #207): the section that
@@ -9662,6 +10782,7 @@ fn the_overlay_of_a_hybrid_file_of_one_section_opens() {
     let copy = overlay(&one);
     holds(&copy);
     assert!(copy.windows(6).any(|w| w == b"\nxref\n"), "a table");
+    assert!(!copy.windows(6).any(|w| w == b"/First"), "no object stream");
     // A key that adds nothing, here the table itself, has `lopdf` load the file once.
     let (_, at) = text.rsplit_once("startxref\n").expect("a startxref");
     let at = at.lines().next().expect("its offset");

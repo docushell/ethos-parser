@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207 and #208, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208 and #209, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -132,9 +132,25 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   still exits 2, but its error code can change: a locked one was `encrypted` and is `malformed`. A
   name inside a comment no longer costs the square of the file at open: 300 KB of `/W%` took 6 s
   and takes 0.01 s.
+- **A small PDF no longer takes gigabytes to open** (#209). `lopdf` keeps a copy of an object for
+  every cross-reference row that leads to it, and unpacks every object stream, so a file of 1 KB
+  could take 3 GB and one of 64 KB 5 GB, most of them then read, exit 0. What opening a file reads
+  is now counted before it is read, and held to 1 MiB and 32 times the file; past that it is refused
+  as `resource_limit`, exit 2. Those files now take 3 to 14 MB. The most any of 7,199 files of the
+  corpora and fixtures here needs is 7.9 times its size. A PNG predictor row above 1 MiB, where the
+  widest of those files has 15.5 KB, is not decoded: 385 bytes took 2 GB. Rows in use at byte 0,
+  which Quartz writes, refuse no file however many there are.
+- **An object stream gives only the objects a section lists in it** (#209). A copy it holds of an
+  object whose row leads elsewhere was read for that object; such a damaged file is now refused, as
+  it is where no copy is left. An object stream whose own `/Length` resolves late is read, where the
+  file was refused.
+- **A stream of an encrypted file whose `/Length` leads nowhere is refused** (#209). Its data was
+  looked for from the start of the file instead of where the object is, so another stream's
+  `endstream` could stand there, and the stream was read empty, exit 0. One that is empty reads, as
+  in a file that is not encrypted.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
-  `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. No rule
-  id, shape or profile field moves.
+  `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
+  changes no output of 15,090 local PDFs. No rule id, shape or profile field moves.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 
