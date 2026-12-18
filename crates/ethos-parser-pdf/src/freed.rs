@@ -115,7 +115,8 @@ impl Sections {
                      or replaces is not known"
                 ),
             };
-            let (table, trailer) = section(bytes, at, lengths, &mut reads)?.ok_or_else(unread)?;
+            let read = section(bytes, at, lengths, &mut reads)?;
+            let (table, trailer) = read.ok_or_else(unread)?;
             let offset = |key: &[u8]| match trailer.get(key) {
                 Err(_) | Ok(Object::Null) => Ok(None),
                 Ok(o) => {
@@ -342,15 +343,29 @@ impl Sections {
     }
 }
 
-/// Whether `lopdf` finds a `startxref` where it looks: in the 25 bytes before the last `%%EOF` in
-/// the last 512 of the file (`reader.rs`, `get_xref_start`).
+/// Whether `lopdf` finds a `startxref` where it looks, in the 25 bytes before the last `%%EOF` in
+/// the last 512 of the file (`reader.rs`, `get_xref_start`), written as it reads one
+/// (`parser/mod.rs`, `xref_start`): `startxref`, a space at most, a line end, the offset between
+/// spaces, a line end and `%%EOF`.
 fn ends_in_a_start(bytes: &[u8]) -> bool {
     let last = |bytes: &[u8], what: &[u8]| bytes.windows(what.len()).rposition(|w| w == what);
     let tail = bytes.len().saturating_sub(512);
+    let spaces = |i: usize| i + bytes[i..].iter().take_while(|&&c| c == b' ').count();
     let start = || {
         let eof = tail + last(&bytes[tail..], b"%%EOF")?;
         let from = eof.checked_sub(25).filter(|&from| from > 0)?;
-        last(&bytes[from..eof], b"startxref")
+        let i = after(
+            bytes,
+            from + last(&bytes[from..eof], b"startxref")?,
+            b"startxref",
+        )?;
+        let i = eol(bytes, i + usize::from(bytes.get(i) == Some(&b' ')))?;
+        let i = spaces(i);
+        let (_, i) = uint(
+            bytes,
+            i + usize::from(matches!(bytes.get(i), Some(b'+' | b'-'))),
+        )?;
+        after(bytes, eol(bytes, spaces(i))?, b"%%EOF")
     };
     start().is_some()
 }

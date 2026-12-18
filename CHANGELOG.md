@@ -141,13 +141,15 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   widest of those files has 15.5 KB, is not decoded: 385 bytes took 2 GB. Rows in use at byte 0,
   which Quartz writes, refuse no file however many there are.
 - **An object stream gives only the objects a section lists in it** (#209). A copy it holds of an
-  object whose row leads elsewhere was read for that object; such a damaged file is now refused, as
-  it is where no copy is left. An object stream whose own `/Length` resolves late is read, where the
+  object a section places elsewhere was read for that object where the listed one did not load;
+  such a damaged file is now refused, as it is where no copy is left. Where the listed one loads, it
+  stands, as before. An object stream whose own `/Length` resolves late is read, where the
   file was refused.
 - **A stream of an encrypted file whose `/Length` leads nowhere is refused** (#209). Its data was
   looked for from the start of the file instead of where the object is, so another stream's
   `endstream` could stand there, and the stream was read empty, exit 0. One that is empty reads, as
-  in a file that is not encrypted.
+  in a file that is not encrypted. One whose data, found once an object stream gives its
+  `/Length`, does not decrypt is refused, where it was read as what it says; 0.67.0 does that too.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   changes no output of 15,090 local PDFs. No rule id, shape or profile field moves.

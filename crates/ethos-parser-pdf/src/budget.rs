@@ -117,15 +117,18 @@ pub(crate) fn predictor_row(stream: &lopdf::Stream) -> usize {
         return 0;
     };
     let int = |key: &[u8]| parms.get(key).and_then(Object::as_i64).unwrap_or(1);
-    let row = [int(b"Colors").max(1), int(b"BitsPerComponent").max(8)]
-        .into_iter()
-        .fold(int(b"Columns").max(1), i64::saturating_mul);
+    // As `lopdf` reckons it: bytes to a pixel, rounded down, times the columns.
+    let pixel = int(b"Colors")
+        .max(1)
+        .saturating_mul(int(b"BitsPerComponent").max(8))
+        / 8;
+    let row = pixel.saturating_mul(int(b"Columns").max(1));
     let undone = |filter: &&[u8]| matches!(*filter, b"FlateDecode" | b"LZWDecode");
     let undone = (10..=15).contains(&int(b"Predictor"))
         && stream
             .filters()
             .is_ok_and(|filters| filters.iter().any(undone));
-    usize::try_from(row / 8).unwrap_or(usize::MAX) * usize::from(undone)
+    usize::try_from(row).unwrap_or(usize::MAX) * usize::from(undone)
 }
 
 /// The refusal for a stream that decodes to more than [`MAX_DECODED_BYTES`].

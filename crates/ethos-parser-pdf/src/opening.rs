@@ -234,8 +234,9 @@ impl Reads {
 
     /// Give each stream of `doc` still without its data what its `/Length` now resolves to, and
     /// say whether any changed. `lopdf` takes that whatever stands behind it. Here `endstream` has
-    /// to follow it, or the stream is left empty, which the file is refused for, or, where an
-    /// object stream holds the length, made its bare dictionary, as `lopdf` makes it.
+    /// to follow it, or the stream is left empty, which the file is refused for unless `endstream`
+    /// follows at once, where it has no data; or, where an object stream holds the length, made
+    /// its bare dictionary, as `lopdf` makes it.
     fn find_data(
         &mut self,
         doc: &mut Document,
@@ -293,8 +294,14 @@ impl Reads {
             }
             changed = true;
             if let Some(state) = &state {
-                // One that fails keeps its ciphertext, as `lopdf` leaves it, and is refused later.
-                let _ = lopdf::encryption::decrypt_object(state, id, object);
+                // As [`crate::document`] decrypts what `lopdf` did not: one that does not decrypt
+                // would keep its ciphertext, read as what it says.
+                crate::document::decrypt(state, id, object).map_err(|e| {
+                    EngineError::Malformed {
+                        what: "pdf object".into(),
+                        detail: format!("object {} {} R did not decrypt: {e}", id.0, id.1),
+                    }
+                })?;
             }
         }
         Ok(changed)

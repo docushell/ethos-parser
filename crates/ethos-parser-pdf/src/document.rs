@@ -469,7 +469,9 @@ struct Repaired {
 }
 
 /// `lopdf`'s load, but for what [`Reads::finish`] does: it decodes the cross-reference streams
-/// alone, each held to [`crate::budget::MAX_DECODED_BYTES`] (review 2026-09-25).
+/// alone, each held to [`crate::budget::MAX_DECODED_BYTES`] (review 2026-09-25). They are those
+/// [`Sections::read`] has decoded and counted, decoded again; the newest at most once more, where a
+/// `/Prev` names its own section.
 ///
 /// Call it only on bytes whose sections [`Sections::read`] has read and [`Reads::place`] has
 /// counted, or on a copy that states them. On others `lopdf` may abort the process or read without
@@ -721,7 +723,7 @@ fn decrypt_again(bytes: &[u8], doc: &mut lopdf::Document) -> Result<(), EngineEr
 /// `/Contents`, which is left as written: a signer stores it unencrypted, and qpdf reads it so. A
 /// signature dictionary is one of `/Type /Sig` carrying `/ByteRange`, qpdf's test, measured: qpdf
 /// 12.3.2 encrypts `/Contents` in a dictionary with either alone.
-fn decrypt(
+pub(crate) fn decrypt(
     state: &lopdf::EncryptionState,
     id: lopdf::ObjectId,
     object: &mut lopdf::Object,

@@ -10240,6 +10240,15 @@ fn a_stream_whose_length_an_object_stream_holds_reads_as_lopdf_reads_it() {
     Document::open_bytes(&rounds(10), &Profile::default()).expect("ten links");
     let e = Document::open_bytes(&rounds(20), &Profile::default()).expect_err("twenty");
     assert!(e.to_string().contains("nested more than 16 deep"), "{e}");
+    // A stream whose length names nothing, and that has no data, reads empty.
+    let empty = "4 0 obj\n<< /Length 9 0 R >>\nstream\n\nendstream\nendobj\n";
+    extracted(&with_rows(
+        "/Contents 4 0 R",
+        empty.as_bytes(),
+        &[(4, 0)],
+        &[],
+    ))
+    .expect("empty");
     // An empty list of filters decodes to nothing, so the object stream holds nothing.
     let empty =
         "10 0 obj\n<< /Type /ObjStm /N 1 /First 5 /Filter [] /Length 6 >>\nstream\n20 0 1\n\
@@ -10301,6 +10310,16 @@ fn a_stream_whose_length_an_object_stream_holds_reads_as_lopdf_reads_it() {
     let far = nested(1, content.len(), &[], &[]);
     let far = [&far[..far.len() - 6], &[b' '; 30], b"%%EOF\n"].concat();
     let e = Document::open_bytes(&far, &Profile::default()).expect_err("no start");
+    assert!(e.to_string().contains("invalid start value"), "{e}");
+    // Nor one written otherwise than `lopdf` reads it: the offset on the line of `startxref`.
+    let same = nested(1, content.len(), &[], &[]);
+    let at = same
+        .windows(10)
+        .rposition(|w| w == b"startxref\n")
+        .expect("a startxref")
+        + 9;
+    let same = [&same[..at], b" ", &same[at + 1..]].concat();
+    let e = Document::open_bytes(&same, &Profile::default()).expect_err("one line");
     assert!(e.to_string().contains("invalid start value"), "{e}");
     // And the trailer it writes a copy with keeps its strings as the file writes them.
     let id = with_revision(nested(1, content.len(), &[], &[]), "", "/ID [(abc) (def)] ");
@@ -10375,7 +10394,8 @@ fn an_encrypted_stream_whose_length_an_object_stream_holds_reads_whole() {
     let texts = |a: &ExtractArtifact| runs(a).iter().map(|r| r.text.clone()).collect::<Vec<_>>();
     let expected = texts(&extracted(&original).expect("the control reads"));
     // The page's content stream, its `/Length` stored in object stream `container` as object 900.
-    let packed = |state: State| {
+    // Where `raw`, its data is those bytes instead of its ciphertext.
+    let packed = |state: State, raw: Option<&[u8]>| {
         let mut doc = lopdf::Document::load_mem(&original).expect("lopdf loads");
         let id = lopdf::Object::String(
             b"0123456789abcdef".to_vec(),
@@ -10387,6 +10407,7 @@ fn an_encrypted_stream_whose_length_an_object_stream_holds_reads_whole() {
         let mut sealed = doc.get_object(content).expect("its content").clone();
         lopdf::encryption::encrypt_object(&state, content, &mut sealed).expect("encrypts");
         let sealed = sealed.as_stream().expect("a stream").content.len();
+        let sealed = raw.map_or(sealed, <[u8]>::len);
         let index = "900 0 ";
         let held = format!("{index}{sealed}").into_bytes();
         let mut held = lopdf::Stream::new(lopdf::Dictionary::new(), held);
@@ -10400,6 +10421,9 @@ fn an_encrypted_stream_whose_length_an_object_stream_holds_reads_whole() {
             .get_object_mut(content)
             .and_then(lopdf::Object::as_stream_mut);
         let stream = stream.expect("a stream");
+        if let Some(raw) = raw {
+            stream.content = raw.to_vec();
+        }
         assert_eq!(
             stream.content.len(),
             sealed,
@@ -10443,12 +10467,16 @@ fn an_encrypted_stream_whose_length_an_object_stream_holds_reads_whole() {
         )
     };
     for (cipher, state) in [("RC4", rc4), ("AES", aes)] {
-        let (bytes, content, root, encrypt) = packed(state);
+        let (bytes, content, root, encrypt) = packed(state, None);
         let doc = Document::open_bytes(&bytes, &Profile::default()).expect(cipher);
         assert!(doc.opened_encrypted(), "{cipher}");
         let a = ethos_parser_pdf::extract(&doc, &Profile::default()).expect(cipher);
         assert_eq!(texts(&a), expected, "{cipher}");
         if cipher == "AES" {
+            // Bytes that are no ciphertext do not decrypt, and are not read as what they say.
+            let (bytes, ..) = packed(state, Some(b"BT /F1 9 Tf (plain) Tj ET"));
+            let e = Document::open_bytes(&bytes, &Profile::default()).expect_err("not ciphertext");
+            assert!(e.to_string().contains("did not decrypt"), "{e}");
             continue;
         }
         // Written again, its `/Length` naming nothing, its data as far behind its header as the
@@ -10478,31 +10506,36 @@ fn an_encrypted_stream_whose_length_an_object_stream_holds_reads_whole() {
         let tail = " >>\nstream\n";
         let pad = " ".repeat(first - head.len() - tail.len());
         let at = bytes.len();
-        let object = [
-            format!("{head}{pad}{tail}").as_bytes(),
-            data,
-            b"\nendstream\nendobj\n",
-        ]
-        .concat();
-        let table = bytes.len() + object.len();
-        let revision = format!(
-            "xref\n0 1\n0000000000 65535 f \n{} 1\n{at:010} 00000 n \ntrailer\n<< /Size 1000 \
-             /Root {root} 0 R /Encrypt {encrypt} 0 R /ID [<30313233343536373839616263646566> \
-             <30313233343536373839616263646566>] /Prev {} >>\nstartxref\n{table}\n%%EOF\n",
-            content.0,
-            String::from_utf8_lossy(&bytes)
-                .rsplit("startxref\n")
-                .next()
-                .and_then(|s| s.lines().next())
-                .expect("a startxref"),
-        );
-        let nowhere = [bytes, object, revision.into_bytes()].concat();
-        let e = Document::open_bytes(&nowhere, &Profile::default()).expect_err("leads nowhere");
+        let prev = String::from_utf8_lossy(&bytes);
+        let prev = prev
+            .rsplit("startxref\n")
+            .next()
+            .and_then(|s| s.lines().next());
+        let prev = prev.expect("a startxref").to_string();
+        let again = |data: &[u8]| {
+            let object = [
+                format!("{head}{pad}{tail}").as_bytes(),
+                data,
+                b"\nendstream\nendobj\n",
+            ]
+            .concat();
+            let table = bytes.len() + object.len();
+            let revision = format!(
+                "xref\n0 1\n0000000000 65535 f \n{} 1\n{at:010} 00000 n \ntrailer\n<< /Size 1000 \
+                 /Root {root} 0 R /Encrypt {encrypt} 0 R /ID [<30313233343536373839616263646566> \
+                 <30313233343536373839616263646566>] /Prev {prev} >>\nstartxref\n{table}\n%%EOF\n",
+                content.0,
+            );
+            [bytes.clone(), object, revision.into_bytes()].concat()
+        };
+        let e = Document::open_bytes(&again(data), &Profile::default()).expect_err("leads nowhere");
         assert!(
             e.to_string()
                 .contains("is a stream whose /Length does not resolve to where its data ends"),
             "{e}"
         );
+        // A stream with no data at all reads, empty, as in a file that is not encrypted.
+        Document::open_bytes(&again(b""), &Profile::default()).expect("no data");
     }
 }
 
@@ -10582,6 +10615,8 @@ fn a_predictor_row_wider_than_any_file_draws_is_not_allocated() {
     for row in [
         format!("/Columns {WIDEST}"),
         format!("/Columns {} /Colors 4 /BitsPerComponent 16", WIDEST / 8),
+        // Bytes to a pixel are rounded down before the columns count, as `lopdf` counts them.
+        format!("/Columns {} /BitsPerComponent 12", WIDEST * 4 / 5),
         // No row at all: the value is out of PNG's range, or below one.
         "/Columns -9 /Colors 0 /BitsPerComponent 1".to_string(),
         // Not PNG's, and `lopdf` undoes none of it.
