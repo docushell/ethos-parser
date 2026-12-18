@@ -1108,7 +1108,11 @@ about 32 pages at the page ceiling: about 3.3 GiB for a crafted file, which A re
 
 `lopdf` decodes object and cross-reference streams while it loads, before any check here, and now
 under the same 64 MiB. It drops an object stream past it rather than refusing it, and the open's
-reconciliation refuses every object the stream held, naming the stream and both causes.
+reconciliation refuses every object the stream held, naming the stream and both causes. Since
+decision #209 (2026-12-18) the engine unpacks object streams itself, after `lopdf` has loaded the
+rest, and what `lopdf` reads to load a file, as #209 counts it, is held to 1 MiB and 32 times the
+file, on one budget however often the file is loaded. The engine's own passes over the file before
+that are single and linear, and the two repairs of a malformed file start budgets of their own.
 
 ## 18. The seal walks the payload in parallel and keeps none of it
 

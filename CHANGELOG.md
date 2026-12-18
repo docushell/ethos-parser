@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205 and #206, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208 and #209, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -95,6 +95,64 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   without it the text is as before, and the summary names `flagged-runs-written-v1` where there
   is a run to count. A value that is no boolean is refused, not read as `false`. The SDKs wrap
   no `markdown` and gain nothing.
+- **Deleted text no longer comes back past a comment or a blank line by the trailer** (#207).
+  Since 0.62.0 a file whose later revision deleted an object `lopdf` still loads is refused, and
+  the check stopped, without a word, at a cross-reference section it could not read:
+  `%iText-5.5.5` behind the trailer, or a blank line before it, was enough, and the deleted note
+  was extracted, exit 0. Such a section is now read as `lopdf` reads it, and one that still is
+  not read refuses the file. Three more ways back are closed: a table that frees an object and
+  repeats the `/XRefStm` that lists it, as MuPDF writes; an object left in an object stream that no
+  section lists; and a newer copy `lopdf` cannot read, for which the older one in an object stream
+  stood.
+- **Text a redaction replaced no longer comes back in a file Quartz wrote** (#207). Such a file
+  often has cross-reference rows in use at byte 0, and `lopdf` loads the file's first object from
+  them, over the copy a later revision put in its place. Of 23 files of a web crawl with such rows,
+  21 have a word on page 1 to redact: removed with MuPDF and saved as an update, it was still
+  extracted from all 21, and is from none now.
+- **What an earlier hybrid revision stores is read** (#207). A hybrid file lists its compressed
+  objects in a stream its trailer's `/XRefStm` names, and `lopdf` reads the newest section's stream
+  alone, so signing or editing a file Word saved hid them: most such files were refused over a
+  missing `/StructTreeRoot`, and a hidden annotation was lost without a word. Encrypted ones read
+  too. Where a later trailer repeats the key, what its stream lists outranks an update in between,
+  as qpdf, MuPDF, pdfium and pdf.js read it, so text that update added is no longer extracted.
+  `overlay` and `tag` no longer copy an `/XRefStm`; a copy an earlier build wrote with one that
+  points nowhere is now refused, and is written again from its source.
+- **A `/Contents` or `/ToUnicode` whose `/Length` is wrong is refused** (#207). `lopdf` loads such
+  a stream as its bare dictionary, or, where the length is stored where it cannot follow it at once,
+  with as many bytes as it says: the page read as blank or cut short, `complete`, and the font's
+  codes as letters its own map denies. A lost page is declared as `page-not-read`, as any other. A
+  `/CIDToGIDMap` not read is no longer taken for the identity.
+- **A few hundred bytes of PDF no longer abort the process** (#208). `lopdf` resolves an indirect
+  `/Length` while it reads the stream, and follows one that leads back to itself through an object
+  stream until the stack overflows, which no caller can catch: 428 bytes were enough to end
+  `ethos-parser`, or any process that links the crate. Every such chain is now followed first, and
+  one through more than 16 objects refuses the file, `malformed`, exit 2. A file needs two at
+  most. The cross-reference sections are now read before `lopdf` loads the file, so where one
+  cannot be read the message names it, where it was `lopdf`'s "invalid file trailer". Such a file
+  still exits 2, but its error code can change: a locked one was `encrypted` and is `malformed`. A
+  name inside a comment no longer costs the square of the file at open: 300 KB of `/W%` took 6 s
+  and takes 0.01 s.
+- **A small PDF no longer takes gigabytes to open** (#209). `lopdf` keeps a copy of an object for
+  every cross-reference row that leads to it, and unpacks every object stream, so a file of 1 KB
+  could take 3 GB and one of 64 KB 5 GB, most of them then read, exit 0. What opening a file reads
+  is now counted before it is read, and held to 1 MiB and 32 times the file; past that it is refused
+  as `resource_limit`, exit 2. Those files now take 3 to 14 MB. The most any of 7,199 files of the
+  corpora and fixtures here needs is 7.9 times its size. A PNG predictor row above 1 MiB, where the
+  widest of those files has 15.5 KB, is not decoded: 385 bytes took 2 GB. Rows in use at byte 0,
+  which Quartz writes, refuse no file however many there are.
+- **An object stream gives only the objects a section lists in it** (#209). A copy it holds of an
+  object a section places elsewhere was read for that object where the listed one did not load;
+  such a damaged file is now refused, as it is where no copy is left. Where the listed one loads, it
+  stands, as before. An object stream whose own `/Length` resolves late is read, where the
+  file was refused.
+- **A stream of an encrypted file whose `/Length` leads nowhere is refused** (#209). Its data was
+  looked for from the start of the file instead of where the object is, so another stream's
+  `endstream` could stand there, and the stream was read empty, exit 0. One that is empty reads, as
+  in a file that is not encrypted. One whose data, found once an object stream gives its
+  `/Length`, does not decrypt is refused, where it was read as what it says; 0.67.0 does that too.
+- Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
+  `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
+  changes no output of 15,090 local PDFs. No rule id, shape or profile field moves.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

@@ -30,6 +30,10 @@
 //! | [`MAX_PAGE_OPERATIONS`] | 166,960 | 6x |
 //! | [`MAX_DOCUMENT_OPERATIONS`] | 5,737,203 | 6x |
 //! | [`MAX_DOCUMENT_CONTENT_BYTES`] | 58 MB | 18x |
+//! | [`MAX_OPEN_READS`], times the file's size | 7.9 | 4x |
+//! | [`MAX_PREDICTOR_ROW`], which is not decoded | 15.5 KB | 67x |
+//!
+//! The last two come from a later census, of 7,199 files.
 //!
 //! Constants, not profile fields: a caller cannot move them, so `parser_version` is their identity,
 //! as it is `zip::MAX_INFLATED_BYTES`'s in the office reader.
@@ -37,9 +41,25 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use ethos_parser_core::EngineError;
+use lopdf::Object;
 
 /// A ceiling on the bytes one stream decodes to, and on one page's content streams together.
 pub(crate) const MAX_DECODED_BYTES: usize = 64 * 1024 * 1024;
+
+/// How many times its own size opening a file may read (decision #209): each object a
+/// cross-reference row leads to, the object each `/Length` names, what cross-reference and object
+/// streams decode to, and four for each row of a cross-reference stream. A process takes at most
+/// about 115 bytes of memory for each byte counted. Of 7,199 files, the most any needs is 7.9.
+pub(crate) const MAX_OPEN_READS: usize = 32;
+
+/// What opening any file may read beside that, for small forms: a made one of 7.6 KB, 25 rows of
+/// country lists, reads 37 times its size and takes 15 MB.
+pub(crate) const FREE_OPEN_READS: usize = 1 << 20;
+
+/// A ceiling on the bytes of one row a PNG predictor undoes. `lopdf` 0.44 fills two rows before it
+/// reads any data, so 385 bytes took 2 GB (decision #209). The widest row in the 7,199 files is
+/// 15.5 KB. A stream with a wider one is read as one that did not decode, not refused by name.
+const MAX_PREDICTOR_ROW: usize = 1 << 20;
 
 /// A ceiling on the operations one page's content holds, counted as they are tokenised, before
 /// `lopdf` builds its larger copy. The densest real page read here holds 166,960 and costs 162 MiB
@@ -64,13 +84,17 @@ pub(crate) const MAX_DOCUMENT_CONTENT_BYTES: u64 = 1 << 30;
 pub(crate) enum NotDecoded {
     /// The stream decodes to more than the limit it was given.
     PastLimit,
-    /// Its filters failed, as `lopdf`'s own decoder reports.
+    /// Its filters failed, as `lopdf`'s own decoder reports, or would undo a predictor row wider
+    /// than [`MAX_PREDICTOR_ROW`].
     Failed,
 }
 
 /// `stream`'s bytes as `lopdf`'s `decompressed_content` gives them, refused past `limit`, which
 /// callers take from [`MAX_DECODED_BYTES`].
 pub(crate) fn decoded(stream: &lopdf::Stream, limit: usize) -> Result<Vec<u8>, NotDecoded> {
+    if wide_row(stream) {
+        return Err(NotDecoded::Failed);
+    }
     stream
         .decompressed_content_with_limit(limit)
         .map_err(|e| match e {
@@ -79,6 +103,32 @@ pub(crate) fn decoded(stream: &lopdf::Stream, limit: usize) -> Result<Vec<u8>, N
             }
             _ => NotDecoded::Failed,
         })
+}
+
+/// Whether decoding `stream` undoes a predictor row above [`MAX_PREDICTOR_ROW`], by `lopdf`'s
+/// reading of `/DecodeParms` (`object.rs`, `decompress_predictor`).
+pub(crate) fn wide_row(stream: &lopdf::Stream) -> bool {
+    predictor_row(stream) > MAX_PREDICTOR_ROW
+}
+
+/// The bytes of one row a PNG predictor of `stream` undoes, or 0 where none does.
+pub(crate) fn predictor_row(stream: &lopdf::Stream) -> usize {
+    let Ok(parms) = stream.dict.get(b"DecodeParms").and_then(Object::as_dict) else {
+        return 0;
+    };
+    let int = |key: &[u8]| parms.get(key).and_then(Object::as_i64).unwrap_or(1);
+    // As `lopdf` reckons it: bytes to a pixel, rounded down, times the columns.
+    let pixel = int(b"Colors")
+        .max(1)
+        .saturating_mul(int(b"BitsPerComponent").max(8))
+        / 8;
+    let row = pixel.saturating_mul(int(b"Columns").max(1));
+    let undone = |filter: &&[u8]| matches!(*filter, b"FlateDecode" | b"LZWDecode");
+    let undone = (10..=15).contains(&int(b"Predictor"))
+        && stream
+            .filters()
+            .is_ok_and(|filters| filters.iter().any(undone));
+    usize::try_from(row).unwrap_or(usize::MAX) * usize::from(undone)
 }
 
 /// The refusal for a stream that decodes to more than [`MAX_DECODED_BYTES`].

@@ -4826,7 +4826,7 @@ pub(crate) fn page_operations(
     budget.refusal()?;
     let label = format!("page {page_number}");
     let Some((operations, bytes)) =
-        content_operations(doc, &label, doc.get_page_contents(page_id), limit, budget)?
+        content_operations(doc, &label, page_contents(doc, page_id), limit, budget)?
     else {
         return Ok(None);
     };
@@ -5057,6 +5057,17 @@ pub(crate) fn page_operations_whole(
     let limit = crate::budget::MAX_PAGE_OPERATIONS;
     page_operations(doc, page_number, page_id, budget, limit)?
         .ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number))
+}
+
+/// `lopdf`'s `get_page_contents`, and a `/Contents` that names a dictionary, which it skips without
+/// a word and which is what `lopdf` loads for a stream whose `/Length` misses its `endstream`.
+/// Listed, [`content_operations`] refuses it by name; skipped, the page read as blank.
+fn page_contents(doc: &lopdf::Document, page_id: lopdf::ObjectId) -> Vec<lopdf::ObjectId> {
+    let contents = doc.get_dictionary(page_id).and_then(|d| d.get(b"Contents"));
+    match contents.and_then(|c| doc.dereference(c)) {
+        Ok((Some(id), lopdf::Object::Dictionary(_))) => vec![id],
+        _ => doc.get_page_contents(page_id),
+    }
 }
 
 /// Whether `bytes` hold nothing but comments and whitespace.

@@ -30,6 +30,9 @@ use std::sync::Arc;
 
 use ethos_parser_core::{EngineError, Profile, Sha256Hex};
 
+use crate::freed::Sections;
+use crate::opening::{defer, length_at, Lengths};
+
 /// A PDF that has been read, validated as a PDF, and parsed once.
 ///
 /// Holds the source bytes' digest alongside the parsed object graph, so every artifact derived
@@ -123,7 +126,8 @@ impl Document {
     ///   never folded into "malformed" or "complex": a human can supply a password, and no amount
     ///   of retrying fixes it otherwise. This check is explicit because `lopdf` *succeeds* on an
     ///   encrypted document and reports zero pages, which would otherwise read as an empty
-    ///   document rather than a locked one.
+    ///   document rather than a locked one. A locked document whose cross-reference sections
+    ///   cannot be read is malformed: `lopdf` never loads it.
     /// - [`EngineError::Malformed`] — the document violates the PDF specification. Includes the
     ///   known-hostile `synthetic/table-regular-grid`, whose xref entries are 19 bytes where PDF
     ///   32000-1 §7.5.4 requires 20.
@@ -139,25 +143,25 @@ impl Document {
         // Before `lopdf` reads a byte. It allocates a cross-reference stream's `/W` field widths
         // before reading the stream, and a failed allocation aborts the process: no `Result` and
         // no `catch_unwind` survives it, so one 454-byte file ended an MCP session (review
-        // 2026-09-26).
-        if let Some((at, entry)) = wide_w_entry(bytes) {
-            return Err(EngineError::ResourceLimit {
-                limit: format!("/W entry {entry} at byte {at}"),
-                configured: W_ENTRY_MAX.to_string(),
-            });
-        }
+        // 2026-09-26). It resolves an indirect `/Length` while it reads the stream, and a stack
+        // that overflows aborts the process too: [`Sections::read`] follows each number first
+        // (decision #208).
+        let lengths = scan_names(bytes)?;
 
         // The document as written, first. The repairs are a fallback and nothing else: a
         // well-formed document never goes near them, so the common path is byte-for-byte the v0
         // path and cannot have changed behaviour. **This `match` is the whole blast radius of
         // both repairs** — neither is reachable except through the `Err` arm, so no document that
         // loads as written can be altered by either, whatever its bytes look like.
-        let (mut inner, repaired) = match load(bytes) {
-            Ok(doc) => (doc, Repaired::default()),
+        let mut loaded = std::borrow::Cow::Borrowed(bytes);
+        let (mut inner, sections, repaired) = match read_and_load(bytes, &lengths) {
+            Ok((doc, sections)) => (doc, sections, Repaired::default()),
             Err(original) => {
-                let original = map_lopdf_error(original);
-                match Self::repair_and_reload(bytes, profile, &original) {
-                    Some((doc, repaired)) => (doc, repaired),
+                match Self::repair_and_reload(bytes, &lengths, profile, &original) {
+                    Some((doc, sections, repaired, fixed)) => {
+                        loaded = fixed.into();
+                        (doc, sections, repaired)
+                    }
                     // The ORIGINAL error, not one about the repair. A caller asked why this
                     // document failed; "the repair did not apply" answers a question nobody
                     // asked and hides the one they did.
@@ -174,6 +178,35 @@ impl Document {
                 detail: "document is encrypted; a password is required to read it".into(),
             });
         }
+
+        // What the file's cross-reference sections say, which `lopdf` does not always read. An
+        // object a later revision deleted loaded from an older section because `lopdf` records no
+        // free entry (review 2026-09-26). Read as live, a deleted comment or redacted text is
+        // evidence, and a writer puts it back on the page.
+        if let Some((number, generation)) = sections
+            .deleted
+            .iter()
+            .find_map(|&n| inner.objects.range((n, 0)..=(n, u16::MAX)).next())
+            .map(|(id, _)| *id)
+        {
+            return Err(EngineError::Malformed {
+                what: "pdf object".into(),
+                detail: format!(
+                    "object {number} {generation} R was deleted by a later revision and read from \
+                     an earlier one"
+                ),
+            });
+        }
+        if !sections.agree_with(&inner.reference_table, &loaded) {
+            drop(inner);
+            inner = sections.reload(&loaded, &lengths)?;
+        }
+        // `lopdf` keeps an object under the number its header states, which no section may list. An
+        // object no section lists is undefined, and a reference to it is null (PDF 32000-1
+        // §7.3.10).
+        inner.objects.retain(|&id, _| sections.list(id));
+        // `lopdf` leaves the key where it does not follow it, and a writer copies it.
+        inner.trailer.remove(b"XRefStm");
 
         // An object stream that the cross-reference table itself lists as a compressed object is
         // malformed (PDF 32000-1 §7.5.7 stores no stream inside an object stream), and lopdf
@@ -193,35 +226,18 @@ impl Document {
             // An object `lopdf` did not decrypt keeps its ciphertext, which every later stage reads
             // as text: one annotation's `/Contents` a byte short was read as its text, `extracted`,
             // exit 0 (review 2026-09-26).
-            decrypt_again(bytes, &mut inner)?;
+            decrypt_again(&loaded, &mut inner)?;
         }
 
-        // `lopdf` drops an object it cannot parse, and leaves a stream whose `/Length` does not
-        // resolve without its data. Every later lookup reads the loss as an absence: an
-        // annotation, a field or a `/ToUnicode` gone without a word, and a writer copying the
-        // document writes the loss out. Refused here, once, before anything reads the document.
-        if let Some((id, why)) = unloaded_in_use(&inner) {
+        // `lopdf` drops an object it cannot parse, and leaves a stream whose `/Length` it could not
+        // resolve at once without its data, or with what a length it never checked takes. Every
+        // later lookup reads the loss as an absence: an annotation, a field or a `/ToUnicode` gone
+        // without a word, and a writer copying the document writes the loss out. Refused here,
+        // once, before anything reads the document.
+        if let Some((id, why)) = unloaded_in_use(&loaded, &inner) {
             return Err(EngineError::Malformed {
                 what: "pdf object".into(),
                 detail: format!("object {} {} R {why}", id.0, id.1),
-            });
-        }
-
-        // The other half: an object a later revision deleted, which `lopdf` loaded from an older
-        // section because it records no free entry (review 2026-09-26). Read as live, a
-        // deleted comment or redacted text is evidence, and a writer puts it back on the page.
-        let resurrected = crate::freed::resurrected(bytes, &inner);
-        if let Some(id) = resurrected
-            .iter()
-            .find_map(|&n| inner.objects.range((n, 0)..=(n, u16::MAX)).next())
-            .map(|(id, _)| *id)
-        {
-            return Err(EngineError::Malformed {
-                what: "pdf object".into(),
-                detail: format!(
-                    "object {} {} R was deleted by a later revision and read from an earlier one",
-                    id.0, id.1
-                ),
             });
         }
 
@@ -303,6 +319,9 @@ impl Document {
 
     /// The two bounded repairs, attempted only after a normal parse failed.
     ///
+    /// Returns the document, what its sections say, what was repaired, and the repaired bytes it
+    /// loaded from.
+    ///
     /// Returns `None` — leaving the caller to report the original error — when the profile
     /// disables the repairs, when the failure is not a structural one, or when every
     /// precondition of [`crate::xref::repair_xref`] and [`crate::xref::trim_after_eof`] that
@@ -324,9 +343,10 @@ impl Document {
     /// pins its survivors.
     fn repair_and_reload(
         bytes: &[u8],
+        lengths: &Lengths,
         profile: &Profile,
         original: &EngineError,
-    ) -> Option<(lopdf::Document, Repaired)> {
+    ) -> Option<(lopdf::Document, Sections, Repaired, Vec<u8>)> {
         if !profile.xref_repair.is_enabled() {
             return None;
         }
@@ -349,13 +369,15 @@ impl Document {
 
         // The trim alone may be the whole repair.
         if bytes_trimmed_after_eof.is_some() {
-            if let Ok(doc) = load(candidate) {
+            if let Ok((doc, sections)) = read_and_load(candidate, lengths) {
                 return Some((
                     doc,
+                    sections,
                     Repaired {
                         xref_entries_padded: None,
                         bytes_trimmed_after_eof,
                     },
+                    candidate.to_vec(),
                 ));
             }
         }
@@ -363,13 +385,15 @@ impl Document {
         let repair = crate::xref::repair_xref(candidate).ok()?;
         // The repaired bytes must parse cleanly. If they do not, the document had something else
         // wrong with it and the original error is still the honest answer.
-        let doc = load(&repair.bytes).ok()?;
+        let (doc, sections) = read_and_load(&repair.bytes, lengths).ok()?;
         Some((
             doc,
+            sections,
             Repaired {
                 xref_entries_padded: Some(repair.entries_padded),
                 bytes_trimmed_after_eof,
             },
+            repair.bytes,
         ))
     }
 
@@ -444,21 +468,40 @@ struct Repaired {
     bytes_trimmed_after_eof: Option<u32>,
 }
 
+/// `lopdf`'s load, but for what [`Reads::finish`] does: it decodes the cross-reference streams
+/// alone, each held to [`crate::budget::MAX_DECODED_BYTES`] (review 2026-09-25). They are those
+/// [`Sections::read`] has decoded and counted, decoded again; the newest at most once more, where a
+/// `/Prev` names its own section.
+///
+/// Call it only on bytes whose sections [`Sections::read`] has read and [`Reads::place`] has
+/// counted, or on a copy that states them. On others `lopdf` may abort the process or read without
+/// bound.
+///
+/// [`Reads::finish`]: crate::opening::Reads::finish
+/// [`Reads::place`]: crate::opening::Reads::place
+pub(crate) fn load(bytes: &[u8]) -> Result<lopdf::Document, EngineError> {
+    let limit = crate::budget::MAX_DECODED_BYTES;
+    let mut options = lopdf::LoadOptions::with_max_decompressed_size(limit);
+    options.filter = Some(defer);
+    lopdf::Document::load_mem_with_options(bytes, options).map_err(map_lopdf_error)
+}
+
+/// What the sections of `bytes` say, and the document `lopdf` loads from them.
+fn read_and_load(
+    bytes: &[u8],
+    lengths: &Lengths,
+) -> Result<(lopdf::Document, Sections), EngineError> {
+    let sections = Sections::read(bytes, lengths)?;
+    Ok((sections.load(bytes, lengths)?, sections))
+}
+
 /// Map `lopdf`'s failure modes onto the routable taxonomy.
 ///
 /// The mapping is the point: a caller must be able to tell "encrypted" from "malformed" from
 /// "unsupported" without parsing a message. LiteParse returns exit 1 for password-protected,
 /// invalid-header, corrupt-header **and** a missing file, identically to "this document is
 /// complex" (parity checklist L16) — failing closed with an indistinguishable signal.
-/// `lopdf`'s load, each object and cross-reference stream it decodes held to
-/// [`crate::budget::MAX_DECODED_BYTES`] (review 2026-09-25). An object stream past it is
-/// dropped rather than refused, and [`unloaded_in_use`] refuses every object it held.
-fn load(bytes: &[u8]) -> Result<lopdf::Document, lopdf::Error> {
-    let options = lopdf::LoadOptions::with_max_decompressed_size(crate::budget::MAX_DECODED_BYTES);
-    lopdf::Document::load_mem_with_options(bytes, options)
-}
-
-fn map_lopdf_error(e: lopdf::Error) -> EngineError {
+pub(crate) fn map_lopdf_error(e: lopdf::Error) -> EngineError {
     use lopdf::Error as L;
     match e {
         L::Decompress(lopdf::DecompressError::MemoryLimitExceeded { limit }) => {
@@ -500,74 +543,105 @@ fn map_lopdf_error(e: lopdf::Error) -> EngineError {
 ///
 /// `lopdf` 0.44 reads a cross-reference stream by zero-allocating one buffer per field width
 /// (`parser_aux.rs:568`), so `/W [70368744177664 4 2]` asks for 64 TiB. No cross-reference field
-/// is wider than 8 bytes, but [`wide_w_entry`] reads every `/W` in the file, and a CIDFont's `/W`
+/// is wider than 8 bytes, but [`scan_names`] reads every `/W` in the file, and a CIDFont's `/W`
 /// opens with CIDs and glyph widths. 2^20 sits far above those and far below any allocation a
 /// machine refuses: three buffers of 1 MiB at most.
 const W_ENTRY_MAX: i64 = 1 << 20;
 
-/// The first of a `/W` array's first three integers above [`W_ENTRY_MAX`], as its byte offset
-/// and its text.
+/// Every `/Length` in `bytes`, or the refusal of a `/W` entry above [`W_ENTRY_MAX`].
 ///
-/// **Every `/W` in the file**, not only a cross-reference stream's: `lopdf` decodes whatever
-/// stream `startxref`, `/Prev` or `/XRefStm` names, `/Type /XRef` or not, and those offsets can
-/// point anywhere. The name, the whitespace and the `%` comments are read as `lopdf` reads them,
-/// so `/#57` is `/W` too. An integer too long for `i64` counts as above the ceiling.
-fn wide_w_entry(bytes: &[u8]) -> Option<(usize, String)> {
-    const WHITESPACE: &[u8] = b" \t\n\r\0\x0c";
-    let skip_space = |mut i: usize| {
-        while let Some(&c) = bytes.get(i) {
-            if c == b'%' {
-                while bytes.get(i).is_some_and(|c| !b"\r\n".contains(c)) {
-                    i += 1;
-                }
-            } else if WHITESPACE.contains(&c) {
-                i += 1;
-            } else {
-                break;
-            }
+/// **Every name in the file**, read once and before `lopdf` reads a byte: it decodes whatever
+/// stream `startxref`, `/Prev` or `/XRefStm` names, `/Type /XRef` or not, and reads an object at
+/// any offset a section states, and those can point anywhere.
+fn scan_names(bytes: &[u8]) -> Result<Lengths, EngineError> {
+    use crate::freed::space;
+    // Where each run of comments read so far starts and ends: a name may stand in one, so a run
+    // read again for every name in it costs the square of the file.
+    let mut comments = BTreeMap::new();
+    let line_end = |c: &u8| b"\r\n".contains(c);
+    let last_line = bytes.iter().rposition(line_end).map_or(0, |i| i + 1);
+    let mut skip = |i: usize| {
+        let blank = |c: &&u8| b" \t\n\r\0\x0c".contains(c);
+        let at = i + bytes[i..].iter().take_while(blank).count();
+        // As [`space`], which passes no comment without a line end.
+        if bytes.get(at) != Some(&b'%') || at >= last_line {
+            return at;
         }
-        i
+        let read = comments.range(..=at).next_back().map(|(_, &end)| end);
+        read.filter(|&end| at < end).unwrap_or_else(|| {
+            let end = space(bytes, at);
+            comments.insert(at, end);
+            end
+        })
     };
+    let mut lengths = Lengths::new();
     for at in (0..bytes.len()).filter(|&i| bytes[i] == b'/') {
-        let name = &bytes[at + 1..];
-        let len = match name {
-            [b'W', ..] => 1,
-            [b'#', b'5', b'7', ..] => 3,
-            _ => continue,
+        if let Some((at, entry)) = wide_w_entry(bytes, at, &mut skip) {
+            return Err(EngineError::ResourceLimit {
+                limit: format!("/W entry {entry} at byte {at}"),
+                configured: W_ENTRY_MAX.to_string(),
+            });
+        }
+        let length = name_end(bytes, at, b"Length").and_then(|i| {
+            let i = skip(i);
+            length_at(bytes, i, &mut skip)
+        });
+        lengths.extend(length.map(|length| (at, length)));
+    }
+    Ok(lengths)
+}
+
+/// Where `name` ends in the name whose `/` is at `at`, if it starts with it. A byte may be written
+/// as `#` and two hexadecimal digits, as `lopdf` reads it, so `/#57` is `/W`. What follows is the
+/// caller's to check: a `/W` needs `[`, which `/Width` has not.
+fn name_end(bytes: &[u8], at: usize, name: &[u8]) -> Option<usize> {
+    let mut i = at + 1;
+    for byte in name {
+        i += match bytes.get(i..)? {
+            [b, ..] if b == byte => 1,
+            [b'#', hex @ ..] => {
+                let hex = std::str::from_utf8(hex.get(..2)?).ok()?;
+                (u8::from_str_radix(hex, 16).ok()? == *byte).then_some(3)?
+            }
+            _ => return None,
         };
-        // `/Width` and `/W2` are other names: a name runs to whitespace or a delimiter.
-        if name
-            .get(len)
-            .is_some_and(|c| !WHITESPACE.contains(c) && !b"()<>[]{}/%".contains(c))
-        {
-            continue;
+    }
+    Some(i)
+}
+
+/// The first of the first three integers above [`W_ENTRY_MAX`] in the array of the `/W` whose `/`
+/// is at `at`, as its byte offset and its text. An integer too long for `i64` counts as above the
+/// ceiling. `skip` is where white space and comments end.
+fn wide_w_entry(
+    bytes: &[u8],
+    at: usize,
+    skip: &mut impl FnMut(usize) -> usize,
+) -> Option<(usize, String)> {
+    let mut i = skip(name_end(bytes, at, b"W")?);
+    if bytes.get(i) != Some(&b'[') {
+        return None;
+    }
+    i += 1;
+    for _ in 0..3 {
+        i = skip(i);
+        let sign = usize::from(bytes.get(i).is_some_and(|c| b"+-".contains(c)));
+        let digits = bytes[i + sign..]
+            .iter()
+            .take_while(|c| c.is_ascii_digit())
+            .count();
+        let end = i + sign + digits;
+        // A real, a reference or a nested array: `lopdf` reads no width from this array.
+        if digits == 0 || bytes.get(end) == Some(&b'.') {
+            break;
         }
-        let mut i = skip_space(at + 1 + len);
-        if bytes.get(i) != Some(&b'[') {
-            continue;
+        let text = &bytes[i..end];
+        let value = std::str::from_utf8(text)
+            .ok()
+            .and_then(|t| t.parse::<i64>().ok());
+        if value.is_none_or(|v| v > W_ENTRY_MAX) {
+            return Some((i, String::from_utf8_lossy(text).into_owned()));
         }
-        i += 1;
-        for _ in 0..3 {
-            i = skip_space(i);
-            let sign = usize::from(bytes.get(i).is_some_and(|c| b"+-".contains(c)));
-            let digits = bytes[i + sign..]
-                .iter()
-                .take_while(|c| c.is_ascii_digit())
-                .count();
-            let end = i + sign + digits;
-            // A real, a reference or a nested array: `lopdf` reads no width from this array.
-            if digits == 0 || bytes.get(end) == Some(&b'.') {
-                break;
-            }
-            let text = &bytes[i..end];
-            let value = std::str::from_utf8(text)
-                .ok()
-                .and_then(|t| t.parse::<i64>().ok());
-            if value.is_none_or(|v| v > W_ENTRY_MAX) {
-                return Some((i, String::from_utf8_lossy(text).into_owned()));
-            }
-            i = end;
-        }
+        i = end;
     }
     None
 }
@@ -613,8 +687,11 @@ fn decrypt_again(bytes: &[u8], doc: &mut lopdf::Document) -> Result<(), EngineEr
         strict: false,
         max_decompressed_size: Some(crate::budget::MAX_DECODED_BYTES),
     };
-    // `lopdf`'s own table, so an indirect `/Length` resolves.
+    // `lopdf`'s own table, so an indirect `/Length` resolves, but without the rows of objects in
+    // object streams: this reader deciphers none, and would unpack them uncounted.
     reader.document.reference_table = doc.reference_table.clone();
+    let entries = &mut reader.document.reference_table.entries;
+    entries.retain(|_, entry| entry.is_normal());
     let read = |id| reader.get_object(id, &mut HashSet::new()).ok();
     for (&number, entry) in &reader.document.reference_table.entries {
         let XrefEntry::Normal { generation, .. } = *entry else {
@@ -646,7 +723,7 @@ fn decrypt_again(bytes: &[u8], doc: &mut lopdf::Document) -> Result<(), EngineEr
 /// `/Contents`, which is left as written: a signer stores it unencrypted, and qpdf reads it so. A
 /// signature dictionary is one of `/Type /Sig` carrying `/ByteRange`, qpdf's test, measured: qpdf
 /// 12.3.2 encrypts `/Contents` in a dictionary with either alone.
-fn decrypt(
+pub(crate) fn decrypt(
     state: &lopdf::EncryptionState,
     id: lopdf::ObjectId,
     object: &mut lopdf::Object,
@@ -669,9 +746,11 @@ fn decrypt(
 /// why. `/Encrypt` is the exception: `lopdf` removes it on purpose after decrypting. A row at
 /// offset 0 is the other: nothing was there to load.
 ///
-/// A stream whose `/Length` resolves read its data at load, an empty one included, so only one
-/// whose `/Length` does not resolve can have lost it that way.
-fn unloaded_in_use(doc: &lopdf::Document) -> Option<(lopdf::ObjectId, String)> {
+/// A stream whose `/Length` `lopdf` could not resolve while it read the stream keeps the position
+/// its data starts at. `lopdf` then takes what the length says once every object is there, and
+/// checks for no `endstream` behind it, as it does for every other stream: that check is made here.
+fn unloaded_in_use(bytes: &[u8], doc: &lopdf::Document) -> Option<(lopdf::ObjectId, String)> {
+    use crate::freed::{after, eol};
     use lopdf::xref::XrefEntry;
     let encrypt = doc
         .encryption_state
@@ -710,15 +789,22 @@ fn unloaded_in_use(doc: &lopdf::Document) -> Option<(lopdf::ObjectId, String)> {
                 _ => "is in use in the cross-reference table and did not load".into(),
             },
             Some(lopdf::Object::Stream(s))
-                if s.content.is_empty()
-                    && s.start_position.is_some()
-                    && s.dict
-                        .get(b"Length")
-                        .and_then(|l| doc.dereference(l))
-                        .and_then(|(_, l)| l.as_i64())
-                        .is_err() =>
+                if s.start_position.is_some_and(|at| {
+                    // `lopdf` parsed an encrypted file's object from a copy that starts at its
+                    // offset, so `at` counts from there.
+                    let copied = match *entry {
+                        XrefEntry::Normal { offset, .. } if doc.encryption_state.is_some() => {
+                            offset as usize
+                        }
+                        _ => 0,
+                    };
+                    let end = copied + at + s.content.len();
+                    after(bytes, eol(bytes, end).unwrap_or(end), b"endstream").is_none()
+                }) =>
             {
-                "is a stream whose /Length does not resolve, so its data did not load".into()
+                "is a stream whose /Length does not resolve to where its data ends, so its data is \
+                 not known"
+                    .into()
             }
             _ => continue,
         };
@@ -756,29 +842,47 @@ fn lost_stream(bytes: &[u8], doc: &lopdf::Document) -> Option<lopdf::ObjectId> {
 }
 
 /// Whether the object at `at` is written `N G obj`, a dictionary, then `stream`, separated as
-/// `lopdf` separates them. A string, a hex string or a comment inside the dictionary is skipped
-/// whole, so a `>>` or a `stream` written inside one decides nothing.
+/// `lopdf` separates them.
 fn written_as_stream(bytes: &[u8], at: usize) -> bool {
-    use crate::freed::{after, space, uint};
-    let open = || {
-        let (_, i) = uint(bytes, space(bytes, at))?;
-        let (_, i) = uint(bytes, space(bytes, i))?;
-        let i = after(bytes, space(bytes, i), b"obj")?;
-        after(bytes, space(bytes, i), b"<<")
+    use crate::freed::{after, header, space};
+    let keyword = || {
+        let (_, i) = header(bytes, at)?;
+        let i = dictionary_end(bytes, space(bytes, i))?;
+        after(bytes, space(bytes, i), b"stream")
     };
-    let Some(mut i) = open() else {
-        return false;
-    };
-    let mut depth = 1usize;
-    while depth > 0 {
+    keyword().is_some()
+}
+
+/// Where the dictionary or array opening at `i` ends. A string, a hex string or a comment inside it
+/// is skipped whole, so a `>>` written inside one decides nothing. `]` and `>>` close either
+/// alike. `None` where nothing opens at `i`, or nothing closes it.
+pub(crate) fn dictionary_end(bytes: &[u8], mut i: usize) -> Option<usize> {
+    use crate::freed::space;
+    let opens_or_ends = |c: &u8| matches!(c, b'<' | b'>' | b'[' | b']' | b'(' | b'%');
+    let mut depth = 0usize;
+    loop {
         let skip = match bytes.get(i..) {
             Some([b'<', b'<', ..]) => {
                 depth += 1;
                 Some(i + 2)
             }
+            Some([b'[', ..]) => {
+                depth += 1;
+                Some(i + 1)
+            }
             Some([b'>', b'>', ..]) => {
-                depth -= 1;
+                depth = depth.checked_sub(1)?;
                 Some(i + 2)
+            }
+            Some([b']', ..]) => {
+                depth = depth.checked_sub(1)?;
+                Some(i + 1)
+            }
+            // Nothing opened at `i`.
+            _ if depth == 0 => None,
+            Some(rest @ [c, ..]) if !opens_or_ends(c) => {
+                let plain = rest.iter().position(opens_or_ends);
+                Some(i + plain.unwrap_or(rest.len()))
             }
             Some([b'(', ..]) => literal_string_end(bytes, i),
             Some([b'<', rest @ ..]) => rest.iter().position(|&c| c == b'>').map(|n| i + n + 2),
@@ -787,17 +891,16 @@ fn written_as_stream(bytes: &[u8], at: usize) -> bool {
             Some([_, ..]) => Some(i + 1),
             _ => None,
         };
-        let Some(next) = skip else {
-            return false;
-        };
-        i = next;
+        i = skip?;
+        if depth == 0 {
+            return Some(i);
+        }
     }
-    after(bytes, space(bytes, i), b"stream").is_some()
 }
 
 /// Where the literal string opening at `i` ends: its parentheses balance, except one a backslash
 /// escapes (PDF 32000-1 §7.3.4.2).
-fn literal_string_end(bytes: &[u8], mut i: usize) -> Option<usize> {
+pub(crate) fn literal_string_end(bytes: &[u8], mut i: usize) -> Option<usize> {
     let mut depth = 0usize;
     loop {
         match bytes.get(i)? {
@@ -833,14 +936,15 @@ fn kids_of(doc: &lopdf::Document, id: lopdf::ObjectId) -> Result<&[lopdf::Object
 /// Writes a stream's indirect `/Filter` and `/DecodeParms` into its dictionary (decision #111).
 /// Either may be an indirect object (PDF 32000-1 §7.3.10), and `lopdf` reads neither through a
 /// reference: it decodes a `/Filter` it cannot read as no filter, and a `/DecodeParms` as no
-/// parameters, so a CMap stays compressed and a predictor is not undone, unnoticed. A page's content
-/// under such a filter was refused.
+/// parameters, so a CMap stays compressed and a predictor is not undone, unnoticed. A page's
+/// content under such a filter was refused.
 ///
 /// A referent is copied onto every stream naming it, so only what a filter can be is copied, or a
 /// large one named by many streams would run the process out of memory: a name or key of 32 bytes
 /// at most (`DamagedRowsBeforeError`, the longest standard one, has 22), and an array of them or a
-/// dictionary of integers and booleans of 8 entries at most (`CCITTFaxDecode`'s parameters, the most
-/// a standard filter has, hold 8). Anything else stays as written, and is refused where it is read.
+/// dictionary of integers and booleans of 8 entries at most (`CCITTFaxDecode`'s parameters, the
+/// most a standard filter has, hold 8). Anything else stays as written, and is refused where it is
+/// read.
 fn resolve_stream_filters(doc: &mut lopdf::Document) {
     use lopdf::Object;
     const MAX_NAME: usize = 32;
@@ -979,6 +1083,76 @@ fn walk_page_tree(doc: &lopdf::Document) -> Result<Vec<(u32, lopdf::ObjectId)>, 
 mod tests {
     use super::*;
     use crate::test_support::{bench_fixture, conformance_fixture};
+
+    /// **Rows at byte 0 refuse no file, however many** (decision #209). `lopdf` reads the file's
+    /// first object for each, whatever number the row gives, and one web file writes 252; 2,000 in
+    /// front of an object of 10 KB took 1.3 GB. Where what they read fits, it is counted with the
+    /// rest; past that the file is loaded without them.
+    #[test]
+    fn rows_at_byte_0_past_what_a_file_may_be_read_are_left_out() {
+        // Object 4 is an object stream whose index lists one array `held` times.
+        let with_rows = |count: usize, held: usize| {
+            let mut bytes = b"%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R /X [".to_vec();
+            bytes.extend(b"0 ".repeat(5_000));
+            bytes.extend(b"] >>\nendobj\n");
+            let pages = bytes.len();
+            bytes.extend(b"2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n");
+            let page = bytes.len();
+            let object = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 9 9] >>\nendobj\n";
+            bytes.extend(object.as_bytes());
+            let stream = bytes.len();
+            let index: String = (0..held).map(|i| format!("{} 0 ", 20_000 + i)).collect();
+            let data = format!("{index}[{}]", "0 ".repeat(5_000));
+            bytes.extend(
+                format!(
+                    "4 0 obj\n<< /Type /ObjStm /N {held} /First {} /Length {} >>\nstream\n{data}\n\
+                     endstream\nendobj\n",
+                    index.len(),
+                    data.len()
+                )
+                .into_bytes(),
+            );
+            let at = bytes.len();
+            let rows = format!(
+                "{:010} 00000 n \n{pages:010} 00000 n \n{page:010} 00000 n \n{stream:010} 00000 n \n",
+                9
+            );
+            let zero = "0000000000 00000 n \n".repeat(count);
+            let end = 5 + count;
+            let table = format!("xref\n0 {end}\n0000000000 65535 f \n{rows}{zero}trailer\n");
+            let trailer = format!("<< /Size {end} /Root 1 0 R >>\nstartxref\n{at}\n%%EOF\n");
+            bytes.extend(table.into_bytes());
+            bytes.extend(trailer.into_bytes());
+            bytes
+        };
+        for (count, kept) in [(20, true), (2_000, false)] {
+            let doc = Document::open_bytes(&with_rows(count, 60), &Profile::default());
+            let doc = doc.expect("reads");
+            assert_eq!(doc.page_count(), 1, "{count}");
+            let table = &doc.inner().reference_table;
+            assert_eq!(table.get(5).is_some(), kept, "{count}");
+        }
+        // 120 rows fit and are counted: with the object stream's reads, the file is refused.
+        let e = Document::open_bytes(&with_rows(120, 60), &Profile::default()).expect_err("120");
+        assert!(matches!(e, EngineError::ResourceLimit { .. }), "{e}");
+    }
+
+    /// **A name is read in time that grows with the file**, whatever comments stand behind it.
+    /// Each shape took minutes where each name read on to the end of the comments.
+    #[test]
+    fn names_in_comments_are_read_once() {
+        for shape in ["/Length%", "/W%", "%/Length\n", "%/W\n"] {
+            let lengths = scan_names(format!("{}\n5 0 R", shape.repeat(200_000)).as_bytes());
+            let last = lengths
+                .expect("no /W entry")
+                .into_iter()
+                .collect::<Vec<_>>();
+            assert_eq!(last.is_empty(), shape.contains('W'), "{shape}");
+        }
+        let names = "%/W".repeat(50_000);
+        let staged = format!("/W{names}\n[1 {names}\n2 {names}\n9999999]");
+        assert!(scan_names(staged.as_bytes()).is_err());
+    }
 
     /// **Whether an object is written as a stream is read past its dictionary's strings,
     /// hex strings and comments**, so a `>>` or a `stream` inside one decides
