@@ -162,7 +162,10 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   image keeps only the six entries read to size it, so a dictionary of millions no longer holds
   1.5 GB before it is refused. A dense page left for the pass that reads such pages alone is
   charged to the document's budget once, where it was charged twice and could refuse the file. A
-  page that fails as it runs is charged too, its forms' runs with it.
+  page that fails as it runs is charged too, its forms' runs with it, and content that fails as it
+  is read, a page's or a form's, is charged the bytes it decoded to and, once tokenised, what it
+  cost. Such content was never charged, so 400 pages sharing one 4 MB stream that ends in a byte the
+  tokeniser refuses were read in 45 s, exit 0; they are now refused as `resource_limit`.
 - **Four shapes of page are read in one pass, where each took time in the square of its size**,
   so a page of a few KB ran for minutes. A form drawn under many saved states copied the page's
   state stacks at each `Do`: 100,000 of each, in 2 KB, ran past two minutes, and takes 0.2 s. Each

@@ -4875,6 +4875,28 @@ pub(crate) fn content_operations(
     limit: usize,
     budget: &crate::budget::ContentBudget,
 ) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
+    let mut spent = (0, 0);
+    let read = read_content_operations(doc, label, streams, limit, budget, &mut spent);
+    // Streams that fail are charged here, ahead of their error, what they decoded to and, once
+    // tokenised, what they cost: decision #197 reads on past a page that fails, so pages sharing
+    // one stream that fails would otherwise decode it past every document ceiling. A stream that
+    // fails in the tokeniser is charged its bytes alone, which its tokens cannot outnumber.
+    if read.is_err() {
+        budget.charge(spent.0, spent.1)?;
+    }
+    read
+}
+
+/// [`content_operations`], keeping in `spent` the bytes its streams decoded to and, once
+/// tokenised, what they cost.
+fn read_content_operations(
+    doc: &lopdf::Document,
+    label: &str,
+    streams: Vec<lopdf::ObjectId>,
+    limit: usize,
+    budget: &crate::budget::ContentBudget,
+    spent: &mut (usize, usize),
+) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
     use crate::budget::{NotDecoded, MAX_DECODED_BYTES};
     use crate::tagging::Inflation;
     let past_ceiling = || crate::budget::stream_past_ceiling(format!("{label}'s content streams"));
@@ -4995,6 +5017,7 @@ pub(crate) fn content_operations(
             }
         };
         decoded_bytes += bytes.len();
+        spent.0 = decoded_bytes;
         // A stream of nothing but comments and whitespace draws nothing: PDF 32000-1 §7.2.4 reads
         // a comment as whitespace. `lopdf`'s grammar takes a comment only where the next token
         // follows its line break, so joined to the stream after it, it drops the rest of the page;
@@ -5032,6 +5055,7 @@ pub(crate) fn content_operations(
     let Some(tokens) = tokens else {
         return Ok(None);
     };
+    spent.1 = tokens.cost();
     crate::tagging::read_as_rendered(&content, &tokens, &ends).map_err(|detail| {
         EngineError::Malformed {
             what: "content stream".into(),
@@ -6839,6 +6863,82 @@ mod tests {
         extract_counted(&doc, &profile, &budget, None, None, None).expect("reads alone");
         let ops = u64::try_from(ops).expect("64-bit");
         assert_eq!(budget.spent(), (6 + 4 * ops, 1 + ops));
+    }
+
+    /// One page whose `/Contents` are `streams`, and whose `/Fm` draws `form`.
+    fn page_drawing(streams: &[&[u8]], form: &[u8]) -> Document {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            },
+            form.to_vec(),
+        ));
+        let contents: Vec<Object> = streams
+            .iter()
+            .map(|s| Object::Reference(doc.add_object(Stream::new(dictionary! {}, s.to_vec()))))
+            .collect();
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Fm" => form } },
+            "Contents" => contents,
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        Document::open_bytes(&bytes, &Profile::default()).expect("opens")
+    }
+
+    /// **Content that fails as it is read is charged what it decoded to, and what its tokens
+    /// cost once they are counted.**
+    ///
+    /// Decision #197 fails such a page alone and reads on, so uncharged, a thousand pages sharing
+    /// one stream that fails would decode it past every document ceiling. Three places it fails:
+    /// the tokeniser, charged its bytes alone; a string that runs from one stream into the next,
+    /// refused once its tokens are counted (`0` and the string, five, under its two operations);
+    /// and a form the tokeniser refuses, charged beside the page that draws it. The failure this
+    /// catches: a stream that fails charged nothing.
+    #[test]
+    fn content_that_fails_as_it_is_read_is_charged() {
+        let profile = Profile::default();
+        let read = |doc: &Document| {
+            let budget = crate::budget::ContentBudget::default();
+            let e = extract_counted(doc, &profile, &budget, None, None, None)
+                .expect_err("the page fails");
+            assert!(
+                matches!(
+                    e,
+                    EngineError::Malformed { .. } | EngineError::Unsupported { .. }
+                ),
+                "{e}"
+            );
+            (e.to_string(), budget.spent())
+        };
+
+        let (e, spent) = read(&page_drawing(&[b"0 w ]"], b""));
+        assert!(e.contains("cannot be parsed past byte"), "{e}");
+        assert_eq!(spent, (5, 0));
+
+        let (e, spent) = read(&page_drawing(&[b"0 w (ab", b"c) Tj"], b""));
+        assert!(e.contains("ends inside a string"), "{e}");
+        assert_eq!(spent, (12, 2));
+
+        let (e, spent) = read(&page_drawing(&[b"/Fm Do"], b"0 w ]"));
+        assert!(e.contains(", form 2 0 R: byte 4"), "{e}");
+        assert_eq!(spent, (6 + 5, 1));
     }
 
     /// **A page whose content decodes and then fails as it runs is still charged.**
