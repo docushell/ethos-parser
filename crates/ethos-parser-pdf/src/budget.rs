@@ -187,10 +187,16 @@ pub(crate) fn content_past_ceiling(what: String) -> EngineError {
 /// is spent stops at once. Pages run in parallel, so which page crossed is timing; that the
 /// document crosses is not — a page stops early only once the budget is already spent — so the
 /// refusal, [`ContentBudget::refusal`], names the document and never a page.
+///
+/// **A page left to be read again alone is held apart** ([`ContentBudget::set_aside`]): what it
+/// decoded counts toward the byte ceiling at once, on its own tally, so the parallel read stops
+/// for it too, and is charged once more only when the page is read whole.
 #[derive(Debug, Default)]
 pub(crate) struct ContentBudget {
     operations: AtomicU64,
     bytes: AtomicU64,
+    /// The bytes decoded for content left to be read again alone, page or form.
+    aside: AtomicU64,
     /// Each content stream whose deflate data reached its end and whose Adler-32 check failed
     /// with bytes already returned, so `lopdf` kept a short buffer (decision #183), and the bytes
     /// it lost: what the data inflates to, less what `lopdf` kept.
@@ -227,6 +233,26 @@ impl ContentBudget {
         (wide(failed.len()), lost)
     }
 
+    /// Hold apart `bytes` decoded for content left to be read again alone, and refuse as
+    /// [`Self::refusal`] does.
+    ///
+    /// **Counted, not charged**: the reading that keeps the content charges it, so a document
+    /// that reads is charged what it decoded once. Held apart, they count toward the byte
+    /// ceiling without waiting for that reading. They never exceed what it charges — it decodes
+    /// the same streams, and the forms before them — so a document they stop was going to cross
+    /// the ceiling read whole.
+    pub(crate) fn set_aside(&self, bytes: usize) -> Result<(), EngineError> {
+        self.aside
+            .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.refusal()
+    }
+
+    /// The bytes held apart so far, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn set_aside_so_far(&self) -> u64 {
+        self.aside.load(Ordering::Relaxed)
+    }
+
     /// `(bytes, cost)` charged so far, for a test to read.
     #[cfg(test)]
     pub(crate) fn spent(&self) -> (u64, u64) {
@@ -254,7 +280,9 @@ impl ContentBudget {
                 configured: MAX_DOCUMENT_OPERATIONS.to_string(),
             });
         }
-        if self.bytes.load(Ordering::Relaxed) > MAX_DOCUMENT_CONTENT_BYTES {
+        if self.bytes.load(Ordering::Relaxed) > MAX_DOCUMENT_CONTENT_BYTES
+            || self.aside.load(Ordering::Relaxed) > MAX_DOCUMENT_CONTENT_BYTES
+        {
             return Err(EngineError::ResourceLimit {
                 limit: "decoded content bytes in the document's pages".into(),
                 configured: MAX_DOCUMENT_CONTENT_BYTES.to_string(),
@@ -303,6 +331,23 @@ mod tests {
             .expect("exactly at the ceiling");
         assert_eq!(
             limit_of(bytes.charge(1, 0).expect_err("one past it")),
+            (
+                "decoded content bytes in the document's pages".to_string(),
+                MAX_DOCUMENT_CONTENT_BYTES.to_string()
+            )
+        );
+
+        // Held apart, the same ceiling on their own tally, beside bytes charged that it does not add
+        // to: what is held apart is charged again when it is read.
+        let aside = ContentBudget::default();
+        aside
+            .charge(wide(MAX_DOCUMENT_CONTENT_BYTES), 0)
+            .expect("charged to it");
+        aside
+            .set_aside(wide(MAX_DOCUMENT_CONTENT_BYTES))
+            .expect("and held apart to it");
+        assert_eq!(
+            limit_of(aside.set_aside(1).expect_err("one past it")),
             (
                 "decoded content bytes in the document's pages".to_string(),
                 MAX_DOCUMENT_CONTENT_BYTES.to_string()
