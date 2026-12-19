@@ -161,7 +161,8 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   `content operations on page N, or operand tokens / 8`, where it ended at `page N`. An inline
   image keeps only the six entries read to size it, so a dictionary of millions no longer holds
   1.5 GB before it is refused. A dense page left for the pass that reads such pages alone is
-  charged to the document's budget once, where it was charged twice and could refuse the file.
+  charged to the document's budget once, where it was charged twice and could refuse the file. A
+  page that fails as it runs is charged too, its forms' runs with it.
 - **Four shapes of page are read in one pass, where each took time in the square of its size**,
   so a page of a few KB ran for minutes. A form drawn under many saved states copied the page's
   state stacks at each `Do`: 100,000 of each, in 2 KB, ran past two minutes, and takes 0.2 s. Each

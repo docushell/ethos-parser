@@ -219,6 +219,15 @@ impl ContentBudget {
             self.bytes_lost.load(Ordering::Relaxed),
         )
     }
+    /// `(bytes, cost)` charged so far, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn spent(&self) -> (u64, u64) {
+        (
+            self.bytes.load(Ordering::Relaxed),
+            self.operations.load(Ordering::Relaxed),
+        )
+    }
+
     /// Charge one page read whole: its decoded content bytes and what its content cost.
     pub(crate) fn charge(&self, bytes: usize, operations: usize) -> Result<(), EngineError> {
         let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);

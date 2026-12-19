@@ -1012,12 +1012,15 @@ fn extract_page(
             .with_layers(layers)
             .with_plain_states(plain)
             .with_colour_spaces(spaces);
-        match interp.run(&operations) {
-            Err(_) if interp.form_ops_exhausted => return Ok(None),
-            outcome => outcome?,
+        let outcome = interp.run(&operations);
+        if outcome.is_err() && interp.form_ops_exhausted {
+            return Ok(None);
         }
-        // Charged once read whole, so a page left for the pass alone is charged there only.
+        // Charged once read, so a page left for the pass alone is charged there only, and charged
+        // ahead of its own error: decision #197 fails that page alone, and pages sharing one dense
+        // stream that fails at its end would otherwise be read past every document ceiling.
         content.charge(bytes, cost.saturating_add(interp.form_ops_run))?;
+        outcome?;
         for form in forms.drawn() {
             describe_fonts(
                 form.fonts.values(),
@@ -6789,5 +6792,101 @@ mod tests {
             .flat_map(|p| p.runs.iter().map(|r| r.text.as_str()))
             .collect();
         assert_eq!(texts, ["page0", "page1"]);
+    }
+
+    /// **A page its forms push out of the parallel read is charged once, by the read alone.**
+    ///
+    /// The page draws one form of more operations than a page read in parallel may run, so it is
+    /// left and read again alone, and is charged what that one reading decoded and ran: its own
+    /// six bytes and one operation, and the form's bytes and operations. The failure this catches:
+    /// the page charged in the parallel read too.
+    #[test]
+    fn a_page_read_again_alone_is_charged_once() {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let ops = crate::budget::HEAVY_PAGE_OPERATIONS + 1;
+        let form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            },
+            b"0 g ".repeat(ops),
+        ));
+        let content = doc.add_object(Stream::new(dictionary! {}, b"/Fm Do".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Fm" => form } },
+            "Contents" => content,
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+
+        let budget = crate::budget::ContentBudget::default();
+        extract_counted(&doc, &profile, &budget, None, None, None).expect("reads alone");
+        let ops = u64::try_from(ops).expect("64-bit");
+        assert_eq!(budget.spent(), (6 + 4 * ops, 1 + ops));
+    }
+
+    /// **A page whose content decodes and then fails as it runs is still charged.**
+    ///
+    /// Decision #197 fails such a page alone and reads on, so were it charged only once read
+    /// whole, a thousand pages sharing one dense stream that fails at its end would be read past
+    /// every document ceiling. The failure this catches: the charge after the page's own error,
+    /// where the page's error, not the budget's refusal, comes back.
+    #[test]
+    fn a_page_that_fails_after_decoding_is_still_charged() {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        // `cm` takes six operands, and is given five.
+        let content = doc.add_object(Stream::new(dictionary! {}, b"0 w 1 0 0 1 cm".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content,
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+
+        // Read alone, the page fails on its own, and no page reads.
+        let e = extract_with_positions(&doc, &profile).expect_err("the page fails");
+        assert!(matches!(&e, EngineError::Malformed { .. }), "{e}");
+
+        // Read against a budget at its ceiling, what it decoded tips it over.
+        let past = usize::try_from(crate::budget::MAX_DOCUMENT_OPERATIONS).expect("64-bit") + 1;
+        let full = crate::budget::ContentBudget::default();
+        full.charge(0, past - 1).expect("exactly at the ceiling");
+        let e = extract_counted(&doc, &profile, &full, None, None, None)
+            .expect_err("the failed page tips it over");
+        assert!(
+            matches!(&e, EngineError::ResourceLimit { limit, .. }
+                if limit == "content operations in the document's pages"),
+            "{e}"
+        );
     }
 }
