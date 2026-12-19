@@ -29,8 +29,13 @@
 //! added since one by one first, and builds every point added since only where none of those
 //! answers: a page of a few hundred boxes builds no tree, and reads them as it did before they were
 //! indexed, and neither does one whose every box lies in the one it painted last.
+//!
+//! Asked instead for any such point of a kind — a box touching a box that a rule then reads more
+//! closely — or for every one, the trees are read until one is found, or whole, a subtree passed
+//! only where one of its least coordinates is above the one asked.
 
-/// A sequence of points in four coordinates, asked for the newest at most a given point.
+/// A sequence of points in four coordinates, asked for the newest, or any of a kind, at most a
+/// given point.
 #[derive(Debug)]
 pub(crate) struct Latest {
     /// Tree `j` holds `2^j` points or none, the newer the smaller: every point but the `recent`.
@@ -93,6 +98,29 @@ impl Latest {
             tree.search(0, tree.points.len(), &bound, &mut found);
             found
         })
+    }
+
+    /// Whether `found` holds for the place of a point each of whose coordinates is at most
+    /// `bound`'s: it is given such places, in no order, until it holds for one. The points added
+    /// since the trees were built are read one by one where they are no more than an ask reads
+    /// so, and built into the trees first where they are more.
+    pub(crate) fn any_at_most(
+        &mut self,
+        bound: [f64; 4],
+        mut found: impl FnMut(usize) -> bool,
+    ) -> bool {
+        if self.recent.len() > self.read {
+            for point in std::mem::take(&mut self.recent) {
+                self.build(point);
+            }
+        }
+        (self.built..)
+            .zip(&self.recent)
+            .any(|(place, p)| (0..4).all(|k| p[k] <= bound[k]) && found(place))
+            || self
+                .trees
+                .iter()
+                .any(|tree| tree.any(0, tree.points.len(), &bound, &mut found))
     }
 
     /// Builds `point`, the next after those the trees hold, into them.
@@ -164,6 +192,27 @@ impl Tree {
             self.search(mid + 1, hi, bound, found);
         }
     }
+
+    /// Whether `found` holds for a point over `lo..hi` at most `bound`.
+    fn any<F: FnMut(usize) -> bool>(
+        &self,
+        lo: usize,
+        hi: usize,
+        bound: &[f64; 4],
+        found: &mut F,
+    ) -> bool {
+        if lo >= hi {
+            return false;
+        }
+        let mid = lo + (hi - lo) / 2;
+        if (0..4).any(|k| self.least[mid][k] > bound[k]) {
+            return false;
+        }
+        let (point, place) = self.points[mid];
+        ((0..4).all(|k| point[k] <= bound[k]) && found(place))
+            || self.any(lo, mid, bound, found)
+            || self.any(mid + 1, hi, bound, found)
+    }
 }
 
 /// Lays `points` out as a tree split on coordinate `depth % 4` at its root.
@@ -223,7 +272,7 @@ mod tests {
             4 => 0.0,
             v => (v as f64 - 20.0) / 4.0,
         };
-        let (mut asked, mut found) = (0, 0);
+        let (mut asked, mut found, mut many) = (0, 0, 0);
         for round in 0..40 {
             let mut latest = Latest {
                 read: [0, 1, 4, 32][round % 4],
@@ -238,22 +287,46 @@ mod tests {
                 // pile up, and some after three.
                 for _ in 0..[0, 0, 0, 1, 3][next(5) as usize] {
                     let bound: [f64; 4] = std::array::from_fn(|_| value(&mut next));
-                    let read = points
-                        .iter()
-                        .rposition(|p| (0..4).all(|k| p[k] <= bound[k]));
-                    assert_eq!(
-                        latest.last_at_most(bound),
-                        read,
-                        "{bound:?} over {points:?}"
-                    );
+                    let at_most = |p: &[f64; 4]| (0..4).all(|k| p[k] <= bound[k]);
+                    let read = points.iter().rposition(at_most);
+                    // One ask in four is for every such point, which builds the points added
+                    // since where the others do so only where none of those answers.
+                    if next(4) == 0 {
+                        let mut all = Vec::new();
+                        latest.any_at_most(bound, |j| {
+                            all.push(j);
+                            false
+                        });
+                        all.sort_unstable();
+                        let every: Vec<usize> =
+                            (0..points.len()).filter(|&j| at_most(&points[j])).collect();
+                        assert_eq!(all, every, "{bound:?} over {points:?}");
+                        many += usize::from(every.len() > 1);
+                        // And asked whether one is a given third of them, it stops at the first.
+                        let third = next(3) as usize;
+                        let mut given = 0;
+                        let any = latest.any_at_most(bound, |j| {
+                            given += 1;
+                            j % 3 == third
+                        });
+                        let first = every.iter().filter(|&j| j % 3 != third).count() + 1;
+                        assert_eq!(any, every.iter().any(|j| j % 3 == third));
+                        assert!(given <= first.min(every.len()), "{given} of {every:?}");
+                    } else {
+                        assert_eq!(
+                            latest.last_at_most(bound),
+                            read,
+                            "{bound:?} over {points:?}"
+                        );
+                    }
                     asked += 1;
                     found += usize::from(read.is_some());
                 }
             }
         }
         assert!(
-            found > asked / 10 && found < asked * 9 / 10,
-            "{found} of {asked}"
+            found > asked / 10 && found < asked * 9 / 10 && many > asked / 40,
+            "{found} and {many} of {asked}"
         );
     }
 }

@@ -193,6 +193,19 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   underlined words beside one 500-point letter, 3.3 s, and 1.9 s. No rule changes and no output
   moves: `extract`, Markdown and `overlay` are byte-identical, old build against new, on 13,878
   PDFs, and on the largest files instructions are at most 0.3% higher and peak memory within 1.1%.
+- **The bar-chart rule stops reading every label for each bar, group and legend entry**, where it
+  took time in the square of the page's labels and bars (decision #42): each segment read every
+  label for a number set on it, and a single bar every label for one past its end; each group read
+  every label for the categories at its base, and each category every bar for one it is set on
+  (decision #86); and each legend swatch read every label for a name beside it, for the lines that
+  name wraps onto and for text between it and its chart, and every bar and dot for the next entry
+  its name runs into (decision #88). Each now asks an index of boxes round the page's labels, and
+  of its bars, built once a page. 40 rows of 290 bars, each with its number and its category, took
+  75 s, and take 1.0 s; 10,000 legend entries over one chart, 20 s, and 1.3 s; and 200,000 boxes
+  among 100,000 words, 21.6 s, and 2.8 s, or 11.8 s, and 3.7 s, set in stripes. On real chart pages
+  instructions fall 12% to 38%. No rule changes and no output moves: `extract`, Markdown and
+  `overlay` are byte-identical, old build against new, on 13,878 PDFs, and on the largest files
+  instructions are within 0.7% and peak memory within 1.7%.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.

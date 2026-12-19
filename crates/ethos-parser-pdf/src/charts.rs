@@ -244,11 +244,12 @@ pub(crate) fn detect(
             fills(c, &ink).into_iter().map(move |f| (b, f))
         })
         .collect();
+    let mut reach = Reach::of(&labels, &ink, dots);
     let mut read: Vec<Option<Found>> = charts
         .iter()
-        .map(|c| table(c, &labels, &ink, dots, &boxes, &[], &[]))
+        .map(|c| table(c, &labels, &mut reach, &ink, dots, &boxes, &[], &[]))
         .collect();
-    small_multiples(&charts, &mut read, &labels, &ink, dots, &boxes);
+    small_multiples(&charts, &mut read, &labels, &mut reach, &ink, dots, &boxes);
     let mut found: Vec<Found> = read.into_iter().flatten().collect();
     // No run is in two tables: where two read the same labels, the one with more cells stands.
     found.sort_by_key(|f| std::cmp::Reverse(cells_of(f).len()));
@@ -743,18 +744,20 @@ fn bars_box(chart: &Chart, ink: &[Bar]) -> QuantRect {
 /// and with each taking the one past its end: where one reading stands, or both read alike, it is
 /// taken; where both stand and differ, or neither does, each such segment reads neither — a line's
 /// numbers set on the bars it crosses agree with their order as well as the bars' own do.
+#[allow(clippy::too_many_arguments)]
 fn table(
     chart: &Chart,
     labels: &[Label],
+    reach: &mut Reach,
     ink: &[Bar],
     dots: &[Bar],
     boxes: &[(QuantRect, Fill)],
     shared: &[Vec<usize>],
     taken: &[usize],
 ) -> Option<Found> {
-    let read = |aside: bool, prefer: Option<bool>| {
+    let mut read = |aside: bool, prefer: Option<bool>| {
         reading(
-            chart, labels, ink, dots, boxes, shared, taken, aside, prefer,
+            chart, labels, reach, ink, dots, boxes, shared, taken, aside, prefer,
         )
     };
     [true, false].into_iter().find_map(|aside| {
@@ -774,6 +777,7 @@ fn table(
 fn reading(
     chart: &Chart,
     labels: &[Label],
+    reach: &mut Reach,
     ink: &[Bar],
     dots: &[Bar],
     boxes: &[(QuantRect, Fill)],
@@ -803,39 +807,7 @@ fn reading(
                 } else {
                     ci
                 };
-                let on = |k: &Label| match axis {
-                    Axis::Vertical => {
-                        r.x0 - k.h / 4 <= k.cx()
-                            && k.cx() <= r.x1 + k.h / 4
-                            && r.y0 - 3 * k.h / 10 <= k.cy()
-                            && k.cy() <= r.y1 + 3 * k.h / 10
-                    }
-                    Axis::Horizontal => {
-                        r.y0 - k.h / 4 <= k.cy()
-                            && k.cy() <= r.y1 + k.h / 4
-                            && r.x0 - 3 * k.h / 10 <= k.cx()
-                            && k.cx() <= r.x1 + 3 * k.h / 10
-                    }
-                };
-                let beyond = |k: &Label| match axis {
-                    Axis::Vertical => {
-                        c.lo - k.h / 4 <= k.cx()
-                            && k.cx() <= c.hi + k.h / 4
-                            && k.y1 <= c.end + 3 * k.h / 10
-                            && 2 * (c.end - k.y1) <= 3 * k.h
-                    }
-                    Axis::Horizontal => {
-                        c.lo - k.h / 4 <= k.cy()
-                            && k.cy() <= c.hi + k.h / 4
-                            && k.x0 >= c.end - 3 * k.h / 10
-                            && k.x0 - c.end <= 3 * k.h
-                    }
-                };
-                let picks: Vec<(usize, bool)> = (0..labels.len())
-                    .filter(|&k| number(&labels[k].text).is_some())
-                    .map(|k| (k, on(&labels[k])))
-                    .filter(|&(k, on)| on || (c.segs.len() == 1 && beyond(&labels[k])))
-                    .collect();
+                let picks = picks(axis, r, c, labels, reach);
                 let length = match axis {
                     Axis::Vertical => r.y1 - r.y0,
                     Axis::Horizontal => r.x1 - r.x0,
@@ -876,7 +848,8 @@ fn reading(
     }
 
     // Categories, and the rows they open.
-    let read_rows = |wraps: bool| -> Option<Reading> {
+    let bars = bars_box(chart, ink);
+    let mut read_rows = |wraps: bool| -> Option<Reading> {
         let mut rows: Rows = Vec::new();
         let mut points: Vec<(i64, Value)> = Vec::new();
         let mut used: Vec<usize> = taken.to_vec();
@@ -884,15 +857,7 @@ fn reading(
             let (lo, hi, base) = (g[0].lo, g[g.len() - 1].hi, g[0].base);
             let category = match axis {
                 Axis::Vertical => {
-                    let below: Vec<usize> = (0..labels.len())
-                        .filter(|&k| {
-                            let l = &labels[k];
-                            4 * (lo - l.cx()) <= gap
-                                && 4 * (l.cx() - hi) <= gap
-                                && l.y0 >= base - 3 * l.h / 10
-                                && l.y0 - base <= 8 * l.h
-                        })
-                        .collect();
+                    let below = at_base(axis, (lo, hi, base), gap, labels, reach);
                     below_label(labels, below, (lo - gap / 2, hi + gap / 2), wraps)
                         .filter(|lab| 2 * (labels[lab[0]].y0 - base) <= 5 * labels[lab[0]].h)
                 }
@@ -902,15 +867,7 @@ fn reading(
                     at_height(shared, labels, (lo - gap / 4, hi + gap / 4)).cloned()
                 }
                 Axis::Horizontal => {
-                    let left: Vec<usize> = (0..labels.len())
-                        .filter(|&k| {
-                            let l = &labels[k];
-                            4 * (lo - l.cy()) <= gap
-                                && 4 * (l.cy() - hi) <= gap
-                                && 10 * (l.x1 - base) <= 3 * l.h
-                                && base - l.x1 <= 15 * l.h
-                        })
-                        .collect();
+                    let left = at_base(axis, (lo, hi, base), gap, labels, reach);
                     beside_label(labels, left)
                 }
             };
@@ -919,7 +876,9 @@ fn reading(
             if (number(&text).is_some() && !is_year(&text))
                 || starts_with_value(&text)
                 || prose(&text)
-                || category.iter().any(|&k| on_ink(&labels[k], ink, chart))
+                || category
+                    .iter()
+                    .any(|&k| on_ink(&labels[k], ink, bars, reach))
             {
                 continue;
             }
@@ -966,7 +925,6 @@ fn reading(
 
     // Headers: the legend's names for the series' colours; a chart of one colour without one takes
     // the title above it.
-    let bars = bars_box(chart, ink);
     // `-v2`: a legend's distance is from the chart and the labels it read, so a legend set beyond
     // the categories is as near as one set beside the bars.
     let near = used.iter().fold(bars, |a, &k| {
@@ -995,16 +953,29 @@ fn reading(
             .all(|(i, f)| palette[..i].iter().all(|g| !g.same(*f)));
         (palette.len() >= 2 && distinct).then_some(palette)
     };
-    let name = |f: Fill| legend(f, chart, labels, ink, dots, (bars, near), boxes, &used);
+    let name = |f: Fill, reach: &mut Reach| {
+        legend(
+            f,
+            chart,
+            labels,
+            ink,
+            dots,
+            (bars, near),
+            boxes,
+            &used,
+            reach,
+        )
+    };
     let mut headers: Vec<Vec<usize>> = series
         .iter()
         .enumerate()
         .map(|(c, &f)| match keyed(c) {
             Some(palette) => {
-                let names: Vec<usize> = palette.into_iter().filter_map(name).collect();
+                let names: Vec<usize> =
+                    palette.into_iter().filter_map(|f| name(f, reach)).collect();
                 let mut texts: Vec<String> = names
                     .iter()
-                    .map(|&k| joined(labels, &wrapped_name(labels, k, ink)))
+                    .map(|&k| joined(labels, &wrapped_name(labels, k, ink, reach)))
                     .collect();
                 texts.sort_unstable();
                 texts.dedup();
@@ -1014,7 +985,7 @@ fn reading(
                     Vec::new()
                 }
             }
-            None => name(f).into_iter().collect(),
+            None => name(f, reach).into_iter().collect(),
         })
         .collect();
     // Decision #92: a series no legend names takes the lines set beside its bar, the first
@@ -1057,6 +1028,307 @@ fn reading(
             .collect(),
         panels: Vec::new(),
     })
+}
+
+/// The numbers segment `r` of column `c` could read, each with whether it is set on the segment:
+/// one set on it, or one just past its end where it is the column's one segment.
+///
+/// **Only the numbers [`Reach`] finds near the segment are read** (review), where reading every
+/// label for each segment, and its number each time, was quadratic in a page's bars.
+fn picks(
+    axis: Axis,
+    r: QuantRect,
+    c: &Column,
+    labels: &[Label],
+    reach: &mut Reach,
+) -> Vec<(usize, bool)> {
+    let on = |k: &Label| match axis {
+        Axis::Vertical => {
+            r.x0 - k.h / 4 <= k.cx()
+                && k.cx() <= r.x1 + k.h / 4
+                && r.y0 - 3 * k.h / 10 <= k.cy()
+                && k.cy() <= r.y1 + 3 * k.h / 10
+        }
+        Axis::Horizontal => {
+            r.y0 - k.h / 4 <= k.cy()
+                && k.cy() <= r.y1 + k.h / 4
+                && r.x0 - 3 * k.h / 10 <= k.cx()
+                && k.cx() <= r.x1 + 3 * k.h / 10
+        }
+    };
+    let beyond = |k: &Label| match axis {
+        Axis::Vertical => {
+            c.lo - k.h / 4 <= k.cx()
+                && k.cx() <= c.hi + k.h / 4
+                && k.y1 <= c.end + 3 * k.h / 10
+                && 2 * (c.end - k.y1) <= 3 * k.h
+        }
+        Axis::Horizontal => {
+            c.lo - k.h / 4 <= k.cy()
+                && k.cy() <= c.hi + k.h / 4
+                && k.x0 >= c.end - 3 * k.h / 10
+                && k.x0 - c.end <= 3 * k.h
+        }
+    };
+    let single = c.segs.len() == 1;
+    let mut near = reach.on.touching(r);
+    if single {
+        let (i, end) = match axis {
+            Axis::Vertical => (
+                0,
+                QuantRect {
+                    x0: c.lo,
+                    y0: c.end,
+                    x1: c.hi,
+                    y1: c.end,
+                },
+            ),
+            Axis::Horizontal => (
+                1,
+                QuantRect {
+                    x0: c.end,
+                    y0: c.lo,
+                    x1: c.end,
+                    y1: c.hi,
+                },
+            ),
+        };
+        near.extend(reach.beyond[i].touching(end));
+        near.sort_unstable();
+        near.dedup();
+    }
+    near.into_iter()
+        .map(|k| (k, on(&labels[k])))
+        .filter(|&(k, on)| on || (single && beyond(&labels[k])))
+        .collect()
+}
+
+/// The labels a group from `lo` to `hi` across the bars, standing on `base`, could read as its
+/// category: below it on a vertical chart, left of it on a horizontal one, within a quarter of
+/// the chart's `gap` between groups of its span.
+///
+/// **Only the labels [`Reach`] finds near the group's base are read** (review), where reading
+/// every label for each group was quadratic in a page's bars.
+fn at_base(
+    axis: Axis,
+    (lo, hi, base): (i64, i64, i64),
+    gap: i64,
+    labels: &[Label],
+    reach: &mut Reach,
+) -> Vec<usize> {
+    let q = gap.div_euclid(4);
+    let (i, near) = match axis {
+        Axis::Vertical => (
+            0,
+            QuantRect {
+                x0: lo - q,
+                y0: base,
+                x1: hi + q,
+                y1: base,
+            },
+        ),
+        Axis::Horizontal => (
+            1,
+            QuantRect {
+                x0: base,
+                y0: lo - q,
+                x1: base,
+                y1: hi + q,
+            },
+        ),
+    };
+    reach.category[i]
+        .touching(near)
+        .into_iter()
+        .filter(|&k| {
+            let l = &labels[k];
+            match axis {
+                Axis::Vertical => {
+                    4 * (lo - l.cx()) <= gap
+                        && 4 * (l.cx() - hi) <= gap
+                        && l.y0 >= base - 3 * l.h / 10
+                        && l.y0 - base <= 8 * l.h
+                }
+                Axis::Horizontal => {
+                    4 * (lo - l.cy()) <= gap
+                        && 4 * (l.cy() - hi) <= gap
+                        && 10 * (l.x1 - base) <= 3 * l.h
+                        && base - l.x1 <= 15 * l.h
+                }
+            }
+        })
+        .collect()
+}
+
+/// A page's labels, each as a box that touches what a chart's rules ask of it — a segment, a
+/// single bar's end, a group's base, a swatch, the space between a legend and its chart, a name's
+/// last line — wherever the rule reads the label there, and perhaps somewhat further, and its
+/// bars: built once a page, so no label's number is read twice, and each asks only of the labels
+/// or bars near it.
+#[derive(Debug, Default)]
+struct Reach {
+    /// Where a number reads as set on a segment of either axis: its centre, give or take the
+    /// larger of a quarter and 3/10 of its height each way.
+    on: Near,
+    /// Where it reads as just past a single bar's end, a vertical chart's and a horizontal one's:
+    /// its centre across the bar give or take a quarter of its height, and its foot from 3/2 of
+    /// its height above the end to 3/10 of it below, or its left edge from 3/10 of it left of the
+    /// end to three times it right.
+    beyond: [Near; 2],
+    /// Every label, where it reads as the category of a group on a base, a vertical chart's and a
+    /// horizontal one's: its centre, and its top from 3/10 of its height above the base to eight
+    /// times it below, or its right edge from 15 times it left of the base to 3/10 of it right.
+    category: [Near; 2],
+    /// Every label, where it names the swatch beside it ([`legend`]): its left edge from twice its
+    /// height right of the swatch's right edge to on it, and its centre give or take 3/5 of its
+    /// height.
+    named: Near,
+    /// Every label, where it stands between a legend and its chart ([`between`]): its width, at
+    /// its middle's height.
+    level: Near,
+    /// Every label, where it is the next line of a name ([`wrapped_name`]): its left edge give or
+    /// take half its height, and its top from 3/5 of its height below the line's foot to 3/10 of
+    /// it above.
+    wraps: Near,
+    /// Every rectangle that can be a bar, where a label lies on it ([`on_ink`]).
+    ink: Near,
+    /// Every such rectangle, then every dot, at its middle, where it is an entry a name runs into
+    /// ([`runs_into`]).
+    marks: Near,
+    /// Whether each label reads as a number.
+    number: Vec<bool>,
+}
+
+impl Reach {
+    fn of(labels: &[Label], ink: &[Bar], dots: &[Bar]) -> Self {
+        let mut reach = Reach::default();
+        for (i, b) in ink.iter().enumerate() {
+            reach.ink.push(i, b.rect);
+        }
+        for (i, b) in ink.iter().chain(dots).enumerate() {
+            let (x, y) = (
+                (b.rect.x0 + b.rect.x1).div_euclid(2),
+                (b.rect.y0 + b.rect.y1).div_euclid(2),
+            );
+            let middle = QuantRect {
+                x0: x,
+                y0: y,
+                x1: x,
+                y1: y,
+            };
+            reach.marks.push(i, middle);
+        }
+        for (k, l) in labels.iter().enumerate() {
+            let (cx, cy, h) = (l.cx(), l.cy(), l.h);
+            let below = QuantRect {
+                x0: cx,
+                y0: l.y0 - 8 * h,
+                x1: cx,
+                y1: l.y0 + 3 * h / 10,
+            };
+            let left = QuantRect {
+                x0: l.x1 - (3 * h).div_euclid(10),
+                y0: cy,
+                x1: l.x1 + 15 * h,
+                y1: cy,
+            };
+            let named = QuantRect {
+                x0: l.x0 - 2 * h,
+                y0: cy - (3 * h).div_euclid(5),
+                x1: l.x0,
+                y1: cy + (3 * h).div_euclid(5),
+            };
+            let level = QuantRect {
+                x0: l.x0,
+                y0: cy,
+                x1: l.x1,
+                y1: cy,
+            };
+            let wraps = QuantRect {
+                x0: l.x0 - h.div_euclid(2),
+                y0: l.y0 - (3 * h).div_euclid(5),
+                x1: l.x0 + h.div_euclid(2),
+                y1: l.y0 + (3 * h).div_euclid(10),
+            };
+            reach.category[0].push(k, below);
+            reach.category[1].push(k, left);
+            reach.named.push(k, named);
+            reach.level.push(k, level);
+            reach.wraps.push(k, wraps);
+            reach.number.push(number(&l.text).is_some());
+            if !reach.number[k] {
+                continue;
+            }
+            let m = (h / 4).max(3 * h / 10);
+            let on = QuantRect {
+                x0: cx - m,
+                y0: cy - m,
+                x1: cx + m,
+                y1: cy + m,
+            };
+            let up = QuantRect {
+                x0: cx - h / 4,
+                y0: l.y1 - 3 * h / 10,
+                x1: cx + h / 4,
+                y1: l.y1 + (3 * h).div_euclid(2),
+            };
+            let right = QuantRect {
+                x0: l.x0 - 3 * h,
+                y0: cy - h / 4,
+                x1: l.x0 + 3 * h / 10,
+                y1: cy + h / 4,
+            };
+            reach.on.push(k, on);
+            reach.beyond[0].push(k, up);
+            reach.beyond[1].push(k, right);
+        }
+        reach
+    }
+}
+
+/// Labels or bars as boxes, asked for those whose box touches a rectangle.
+#[derive(Debug, Default)]
+struct Near {
+    /// Each box's label or bar, in the order added.
+    labels: Vec<usize>,
+    boxes: crate::latest::Latest,
+}
+
+impl Near {
+    /// Adds label or bar `k`'s box `b`.
+    fn push(&mut self, k: usize, b: QuantRect) {
+        self.labels.push(k);
+        self.boxes.push(Self::point(b));
+    }
+
+    /// Box `b` as [`crate::latest::Latest`] holds it, `[x0, -x1, y0, -y1]`. `as` rounds an
+    /// integer to the nearest `f64` and never past a larger one, so a box touching another in
+    /// integers touches it so held, and one that only touches it rounded is read too.
+    #[allow(clippy::cast_precision_loss)]
+    fn point(b: QuantRect) -> [f64; 4] {
+        [b.x0 as f64, -(b.x1 as f64), b.y0 as f64, -(b.y1 as f64)]
+    }
+
+    /// Whether `found` holds for a label or bar whose box touches `r`, edges included, or only
+    /// rounding joins: it is given such labels or bars, in no order, until it holds for one.
+    #[allow(clippy::cast_precision_loss)]
+    fn any_touching(&mut self, r: QuantRect, mut found: impl FnMut(usize) -> bool) -> bool {
+        let bound = [r.x1 as f64, -(r.x0 as f64), r.y1 as f64, -(r.y0 as f64)];
+        let Near { labels, boxes } = self;
+        boxes.any_at_most(bound, |j| found(labels[j]))
+    }
+
+    /// The labels or bars, in order, whose boxes touch `r`, edges included — and any only
+    /// rounding joins.
+    fn touching(&mut self, r: QuantRect) -> Vec<usize> {
+        let mut out = Vec::new();
+        self.any_touching(r, |k| {
+            out.push(k);
+            false
+        });
+        out.sort_unstable();
+        out
+    }
 }
 
 /// The cells a chart's segments read, from each segment's cell, the numbers it could read — each
@@ -1119,6 +1391,7 @@ fn small_multiples(
     charts: &[Chart],
     read: &mut [Option<Found>],
     labels: &[Label],
+    reach: &mut Reach,
     ink: &[Bar],
     dots: &[Bar],
     boxes: &[(QuantRect, Fill)],
@@ -1168,7 +1441,7 @@ fn small_multiples(
         }
         let taken: Vec<usize> = titles.iter().flatten().copied().collect();
         // Read again, the titles taken: a title set between a legend and its panel hid it.
-        let Some(first) = table(&charts[q], labels, ink, dots, boxes, &[], &taken) else {
+        let Some(first) = table(&charts[q], labels, reach, ink, dots, boxes, &[], &taken) else {
             continue;
         };
         let mut merged = Found {
@@ -1178,7 +1451,16 @@ fn small_multiples(
         };
         // Panels read left to right, while each reads.
         for (i, &p) in panels.iter().enumerate().skip(1) {
-            let Some(f) = table(&charts[p], labels, ink, dots, boxes, &categories, &taken) else {
+            let Some(f) = table(
+                &charts[p],
+                labels,
+                reach,
+                ink,
+                dots,
+                boxes,
+                &categories,
+                &taken,
+            ) else {
                 break;
             };
             // A label naming an earlier panel's series names no other: a printed label sits in one
@@ -1409,11 +1691,13 @@ fn joined(labels: &[Label], ks: &[usize]) -> String {
 /// Whether a label is set on a bar of any chart: a fifth of its area or more. Decision #86: a
 /// rectangle drawn round all of `chart`'s bars is the panel the chart is set on, not a bar, and a
 /// label on it is on no ink — a chart drawn on a filled panel had every category refused.
-fn on_ink(l: &Label, ink: &[Bar], chart: &Chart) -> bool {
+///
+/// `bars` is [`bars_box`] of the chart, and only the bars [`Reach`] finds touching the label are
+/// read (review), where reading every bar for each category was quadratic in a page's bars.
+fn on_ink(l: &Label, ink: &[Bar], bars: QuantRect, reach: &mut Reach) -> bool {
     let area = i128::from((l.x1 - l.x0).max(1)) * i128::from((l.y1 - l.y0).max(1));
-    let bars = bars_box(chart, ink);
-    ink.iter().any(|b| {
-        let r = b.rect;
+    reach.ink.any_touching(l.rect(), |i| {
+        let r = ink[i].rect;
         if r.x0 <= bars.x0 && r.y0 <= bars.y0 && r.x1 >= bars.x1 && r.y1 >= bars.y1 {
             return false;
         }
@@ -1425,10 +1709,92 @@ fn on_ink(l: &Label, ink: &[Bar], chart: &Chart) -> bool {
     })
 }
 
+/// Whether text stands between swatch `s`, above the chart's `bars`, and them: a label no cell
+/// holds (`held`, sorted), no line of the swatch's name, and no number, whose middle is below the
+/// swatch and above the bars, not level with the swatch, over the bars' width.
+///
+/// **Only the labels [`Reach`] finds over the bars' width between the two are read** (review),
+/// where reading every label, and its number, for each swatch was quadratic in a page's labels.
+fn between(
+    s: QuantRect,
+    bars: QuantRect,
+    labels: &[Label],
+    held: &[usize],
+    lines: &[usize],
+    reach: &mut Reach,
+) -> bool {
+    let sy = (s.y0 + s.y1).div_euclid(2);
+    let band = QuantRect {
+        x0: bars.x0 + 1,
+        y0: s.y1 + 1,
+        x1: bars.x1 - 1,
+        y1: bars.y0 - 1,
+    };
+    let Reach { level, number, .. } = reach;
+    level.any_touching(band, |o| {
+        let x = &labels[o];
+        held.binary_search(&o).is_err()
+            && !lines.contains(&o)
+            && !number[o]
+            && s.y1 < x.cy()
+            && x.cy() < bars.y0
+            && 5 * (x.cy() - sy).abs() > 3 * x.h
+            && x.x1 > bars.x0
+            && x.x0 < bars.x1
+    })
+}
+
+/// Whether name `l` of swatch `s` runs into the next entry: a small bar or dot other than `s`
+/// whose middle lies inside the name, level with it.
+///
+/// **Only the bars and dots [`Reach`] finds inside the name are read** (review), where reading
+/// every one for each swatch was quadratic in a page's bars.
+fn runs_into(l: &Label, s: &Bar, ink: &[Bar], dots: &[Bar], reach: &mut Reach) -> bool {
+    let q = (3 * l.h).div_euclid(5);
+    let inside = QuantRect {
+        x0: l.x0 + 1,
+        y0: l.cy() - q,
+        x1: l.x1 - 1,
+        y1: l.cy() + q,
+    };
+    reach.marks.any_touching(inside, |i| {
+        let o = ink.get(i).unwrap_or_else(|| &dots[i - ink.len()]);
+        o != s
+            && o.rect.x1 - o.rect.x0 <= 2500
+            && o.rect.y1 - o.rect.y0 <= 2500
+            && 5 * ((o.rect.y0 + o.rect.y1).div_euclid(2) - l.cy()).abs() <= 3 * l.h
+            && l.x0 < (o.rect.x0 + o.rect.x1).div_euclid(2)
+            && (o.rect.x0 + o.rect.x1).div_euclid(2) < l.x1
+    })
+}
+
+/// The labels set just right of swatch `s` and level with its middle: each a name it may carry.
+fn beside_swatch(s: QuantRect, labels: &[Label], reach: &mut Reach) -> Vec<usize> {
+    let sy = (s.y0 + s.y1).div_euclid(2);
+    let beside = QuantRect {
+        x0: s.x1,
+        y0: sy,
+        x1: s.x1,
+        y1: sy,
+    };
+    reach
+        .named
+        .touching(beside)
+        .into_iter()
+        .filter(|&k| {
+            let l = &labels[k];
+            0 <= l.x0 - s.x1 && l.x0 - s.x1 <= 2 * l.h && 5 * (l.cy() - sy).abs() <= 3 * l.h
+        })
+        .collect()
+}
+
 /// The legend's name for `fill`: the one label beside a small swatch of that colour, near this
 /// chart and nearer it than any other bars of the colour, with nothing but the chart's own labels
 /// between a legend above it and its bars; the nearest such name, unless another name stands
 /// almost as near. Decision #88: a swatch is a small rectangle or a dot, and never a rounded bar.
+///
+/// **A swatch reads only the labels [`Reach`] finds beside it** (review), where reading every
+/// label for each swatch — any small bar of the colour on the page — was quadratic in its bars.
 #[allow(clippy::too_many_arguments)]
 fn legend(
     fill: Fill,
@@ -1439,13 +1805,20 @@ fn legend(
     (bars, near): (QuantRect, QuantRect),
     boxes: &[(QuantRect, Fill)],
     used: &[usize],
+    reach: &mut Reach,
 ) -> Option<usize> {
-    let mine: Vec<usize> = chart
+    // Sorted (review), so a bar is looked up, where reading the chart's bars for each bar on the
+    // page was quadratic in a page's bars.
+    let mut mine: Vec<usize> = chart
         .groups
         .iter()
         .flatten()
         .flat_map(|c| c.segs.clone())
         .collect();
+    mine.sort_unstable();
+    let ours = |i: &usize| mine.binary_search(i).is_ok();
+    let mut held = used.to_vec();
+    held.sort_unstable();
     let small = |b: &Bar| b.rect.x1 - b.rect.x0 <= 2500 && b.rect.y1 - b.rect.y0 <= 2500;
     let dist = |r: QuantRect, x: i64, y: i64| -> i64 {
         let dx = (r.x0 - x).max(0).max(x - r.x1);
@@ -1455,7 +1828,7 @@ fn legend(
     let swatches: Vec<Bar> = ink
         .iter()
         .enumerate()
-        .filter(|&(si, s)| small(s) && !s.rounded && !mine.contains(&si))
+        .filter(|&(si, s)| small(s) && !s.rounded && !ours(&si))
         .map(|(_, s)| *s)
         .chain(dots.iter().copied())
         .collect();
@@ -1468,27 +1841,14 @@ fn legend(
             (s.rect.x0 + s.rect.x1).div_euclid(2),
             (s.rect.y0 + s.rect.y1).div_euclid(2),
         );
-        let names: Vec<usize> = (0..labels.len())
-            .filter(|&k| {
-                let l = &labels[k];
-                0 <= l.x0 - s.rect.x1
-                    && l.x0 - s.rect.x1 <= 2 * l.h
-                    && 5 * (l.cy() - sy).abs() <= 3 * l.h
-            })
-            .collect();
+        let names = beside_swatch(s.rect, labels, reach);
         let [k] = names[..] else { continue };
         let l = &labels[k];
         if number(&l.text).is_some() && !is_year(&l.text) {
             continue;
         }
         // The name runs into the next entry: its square, or its dot.
-        if ink.iter().chain(dots).any(|o| {
-            o != s
-                && small(o)
-                && 5 * ((o.rect.y0 + o.rect.y1).div_euclid(2) - l.cy()).abs() <= 3 * l.h
-                && l.x0 < (o.rect.x0 + o.rect.x1).div_euclid(2)
-                && (o.rect.x0 + o.rect.x1).div_euclid(2) < l.x1
-        }) {
+        if runs_into(l, s, ink, dots, reach) {
             continue;
         }
         let d = dist(near, sx, sy);
@@ -1504,37 +1864,25 @@ fn legend(
         let swatch = i128::from(s.rect.x1 - s.rect.x0) * i128::from(s.rect.y1 - s.rect.y0);
         if ink.iter().enumerate().any(|(oi, o)| {
             o.fill.same(fill)
-                && !mine.contains(&oi)
+                && !ours(&oi)
                 && i128::from(o.rect.x1 - o.rect.x0) * i128::from(o.rect.y1 - o.rect.y0)
                     > 4 * swatch
                 && dist(o.rect, sx, sy) < d
         }) {
             continue; // bars of its colour stand nearer: another chart's legend
         }
-        let lines = wrapped_name(labels, k, ink);
-        if sy < bars.y0
-            && labels.iter().enumerate().any(|(o, x)| {
-                !used.contains(&o)
-                    && !lines.contains(&o)
-                    && number(&x.text).is_none()
-                    && s.rect.y1 < x.cy()
-                    && x.cy() < bars.y0
-                    && 5 * (x.cy() - sy).abs() > 3 * x.h
-                    && x.x1 > bars.x0
-                    && x.x0 < bars.x1
-            })
-        {
+        let lines = wrapped_name(labels, k, ink, reach);
+        if sy < bars.y0 && between(s.rect, bars, labels, &held, &lines, reach) {
             continue; // text stands between the legend and this chart
         }
         found.push((d, k));
     }
     found.sort_unstable();
     let &(d, k) = found.first()?;
-    let name = joined(labels, &wrapped_name(labels, k, ink));
-    if found
-        .iter()
-        .any(|&(od, ok)| joined(labels, &wrapped_name(labels, ok, ink)) != name && od < 2 * d + 500)
-    {
+    let name = joined(labels, &wrapped_name(labels, k, ink, reach));
+    if found.iter().any(|&(od, ok)| {
+        joined(labels, &wrapped_name(labels, ok, ink, reach)) != name && od < 2 * d + 500
+    }) {
         return None;
     }
     Some(k)
@@ -1542,11 +1890,20 @@ fn legend(
 
 /// A legend name and the lines it wraps onto: the same left edge, under a line apart, no swatch
 /// before them.
-fn wrapped_name(labels: &[Label], first: usize, ink: &[Bar]) -> Vec<usize> {
+fn wrapped_name(labels: &[Label], first: usize, ink: &[Bar], reach: &mut Reach) -> Vec<usize> {
     let mut out = vec![first];
     loop {
         let prev = &labels[*out.last().expect("a name")];
-        let next: Vec<usize> = (0..labels.len())
+        let under = QuantRect {
+            x0: labels[first].x0,
+            y0: prev.y1,
+            x1: labels[first].x0,
+            y1: prev.y1,
+        };
+        let next: Vec<usize> = reach
+            .wraps
+            .touching(under)
+            .into_iter()
             .filter(|&k| {
                 let l = &labels[k];
                 2 * (l.x0 - labels[first].x0).abs() <= l.h
@@ -2810,6 +3167,35 @@ mod tests {
         );
     }
 
+    /// A chart's own bar is no swatch, however small: a note set beside the last one names no
+    /// series, and the legend still names both.
+    #[test]
+    fn a_note_beside_a_small_bar_names_no_series() {
+        let (a, b) = (rgb(0, 300, 800), rgb(900, 500, 100));
+        let mut bars = Vec::new();
+        let mut runs = Vec::new();
+        for (k, cat) in ["North", "South", "East"].into_iter().enumerate() {
+            let x = 100 + 80 * k as i64;
+            let (ha, hb) = (10 + 5 * k as i64, 12 + 5 * k as i64);
+            bars.push(bar(x, 300 - ha, x + 20, 300, a));
+            bars.push(bar(x + 20, 300 - hb, x + 40, 300, b));
+            runs.push(run(x + 3, 300 - ha - 3, 14, ["11", "15", "19"][k]));
+            runs.push(run(x + 23, 300 - hb - 3, 14, ["14", "18", "22"][k]));
+            runs.push(run(x + 5, 312, 30, cat));
+        }
+        runs.push(run(301, 293, 12, "est."));
+        bars.push(bar(100, 330, 106, 336, a));
+        runs.push(run(110, 336, 30, "2023"));
+        bars.push(bar(200, 330, 206, 336, b));
+        runs.push(run(210, 336, 30, "2024"));
+        let t = found(&runs, &bars);
+        assert_eq!(t.len(), 1, "{t:?}");
+        assert_eq!(
+            grid(&t[0]),
+            vec!["|2023|2024", "North|11|14", "South|15|18", "East|19|22"]
+        );
+    }
+
     /// Decision #105: a legend's swatch painted a few thousandths off its bars' colour names them
     /// — five in each component, not six.
     #[test]
@@ -3293,6 +3679,423 @@ mod tests {
         assert!(starts_with_value("0.4919–TEC") && starts_with_value("0.6644 CP–2024"));
         assert!(only_years("Revenue (2015-2024)") && !only_years("Figure 1.7 Population"));
         assert!(number("10").unwrap() < number("10.5").unwrap());
+    }
+
+    /// The rules as they read every label for each segment, group, swatch and name, and every bar
+    /// for each category and name, before [`Reach`] found those near it.
+    mod pairwise {
+        use super::super::*;
+
+        pub(super) fn picks(
+            axis: Axis,
+            r: QuantRect,
+            c: &Column,
+            labels: &[Label],
+        ) -> Vec<(usize, bool)> {
+            let on = |k: &Label| match axis {
+                Axis::Vertical => {
+                    r.x0 - k.h / 4 <= k.cx()
+                        && k.cx() <= r.x1 + k.h / 4
+                        && r.y0 - 3 * k.h / 10 <= k.cy()
+                        && k.cy() <= r.y1 + 3 * k.h / 10
+                }
+                Axis::Horizontal => {
+                    r.y0 - k.h / 4 <= k.cy()
+                        && k.cy() <= r.y1 + k.h / 4
+                        && r.x0 - 3 * k.h / 10 <= k.cx()
+                        && k.cx() <= r.x1 + 3 * k.h / 10
+                }
+            };
+            let beyond = |k: &Label| match axis {
+                Axis::Vertical => {
+                    c.lo - k.h / 4 <= k.cx()
+                        && k.cx() <= c.hi + k.h / 4
+                        && k.y1 <= c.end + 3 * k.h / 10
+                        && 2 * (c.end - k.y1) <= 3 * k.h
+                }
+                Axis::Horizontal => {
+                    c.lo - k.h / 4 <= k.cy()
+                        && k.cy() <= c.hi + k.h / 4
+                        && k.x0 >= c.end - 3 * k.h / 10
+                        && k.x0 - c.end <= 3 * k.h
+                }
+            };
+            let picks: Vec<(usize, bool)> = (0..labels.len())
+                .filter(|&k| number(&labels[k].text).is_some())
+                .map(|k| (k, on(&labels[k])))
+                .filter(|&(k, on)| on || (c.segs.len() == 1 && beyond(&labels[k])))
+                .collect();
+            picks
+        }
+
+        pub(super) fn beside_swatch(s: QuantRect, labels: &[Label]) -> Vec<usize> {
+            let sy = (s.y0 + s.y1).div_euclid(2);
+            (0..labels.len())
+                .filter(|&k| {
+                    let l = &labels[k];
+                    0 <= l.x0 - s.x1 && l.x0 - s.x1 <= 2 * l.h && 5 * (l.cy() - sy).abs() <= 3 * l.h
+                })
+                .collect()
+        }
+
+        pub(super) fn wrapped_name(labels: &[Label], first: usize, ink: &[Bar]) -> Vec<usize> {
+            let mut out = vec![first];
+            loop {
+                let prev = &labels[*out.last().expect("a name")];
+                let next: Vec<usize> = (0..labels.len())
+                    .filter(|&k| {
+                        let l = &labels[k];
+                        2 * (l.x0 - labels[first].x0).abs() <= l.h
+                            && -3 * l.h <= 10 * (l.y0 - prev.y1)
+                            && 5 * (l.y0 - prev.y1) <= 3 * l.h
+                            && l.y0 > prev.y0
+                            && !ink.iter().any(|b| {
+                                5 * ((b.rect.y0 + b.rect.y1).div_euclid(2) - l.cy()).abs()
+                                    <= 3 * l.h
+                                    && 0 <= l.x0 - b.rect.x1
+                                    && l.x0 - b.rect.x1 <= 2 * l.h
+                            })
+                    })
+                    .collect();
+                match next[..] {
+                    [k] if !out.contains(&k) => out.push(k),
+                    _ => return out,
+                }
+            }
+        }
+
+        pub(super) fn between(
+            s: QuantRect,
+            bars: QuantRect,
+            labels: &[Label],
+            used: &[usize],
+            lines: &[usize],
+        ) -> bool {
+            let sy = (s.y0 + s.y1).div_euclid(2);
+            labels.iter().enumerate().any(|(o, x)| {
+                !used.contains(&o)
+                    && !lines.contains(&o)
+                    && number(&x.text).is_none()
+                    && s.y1 < x.cy()
+                    && x.cy() < bars.y0
+                    && 5 * (x.cy() - sy).abs() > 3 * x.h
+                    && x.x1 > bars.x0
+                    && x.x0 < bars.x1
+            })
+        }
+
+        pub(super) fn runs_into(l: &Label, s: &Bar, ink: &[Bar], dots: &[Bar]) -> bool {
+            let small = |b: &Bar| b.rect.x1 - b.rect.x0 <= 2500 && b.rect.y1 - b.rect.y0 <= 2500;
+            ink.iter().chain(dots).any(|o| {
+                o != s
+                    && small(o)
+                    && 5 * ((o.rect.y0 + o.rect.y1).div_euclid(2) - l.cy()).abs() <= 3 * l.h
+                    && l.x0 < (o.rect.x0 + o.rect.x1).div_euclid(2)
+                    && (o.rect.x0 + o.rect.x1).div_euclid(2) < l.x1
+            })
+        }
+
+        pub(super) fn at_base(
+            axis: Axis,
+            (lo, hi, base): (i64, i64, i64),
+            gap: i64,
+            labels: &[Label],
+        ) -> Vec<usize> {
+            match axis {
+                Axis::Vertical => (0..labels.len())
+                    .filter(|&k| {
+                        let l = &labels[k];
+                        4 * (lo - l.cx()) <= gap
+                            && 4 * (l.cx() - hi) <= gap
+                            && l.y0 >= base - 3 * l.h / 10
+                            && l.y0 - base <= 8 * l.h
+                    })
+                    .collect(),
+                Axis::Horizontal => (0..labels.len())
+                    .filter(|&k| {
+                        let l = &labels[k];
+                        4 * (lo - l.cy()) <= gap
+                            && 4 * (l.cy() - hi) <= gap
+                            && 10 * (l.x1 - base) <= 3 * l.h
+                            && base - l.x1 <= 15 * l.h
+                    })
+                    .collect(),
+            }
+        }
+
+        pub(super) fn on_ink(l: &Label, ink: &[Bar], bars: QuantRect) -> bool {
+            let area = i128::from((l.x1 - l.x0).max(1)) * i128::from((l.y1 - l.y0).max(1));
+            ink.iter().any(|b| {
+                let r = b.rect;
+                if r.x0 <= bars.x0 && r.y0 <= bars.y0 && r.x1 >= bars.x1 && r.y1 >= bars.y1 {
+                    return false;
+                }
+                let (w, h) = (
+                    l.x1.min(r.x1) - l.x0.max(r.x0),
+                    l.y1.min(r.y1) - l.y0.max(r.y0),
+                );
+                w > 0 && h > 0 && 5 * i128::from(w) * i128::from(h) > area
+            })
+        }
+    }
+
+    /// **The index reads every chart as reading every label and every bar did**: labels of
+    /// every height, some reading as numbers, set among bars and columns of either axis on a
+    /// coarse grid, so edges meet, or a fine one, so they stand a point apart; some pages past
+    /// where [`Reach`]'s boxes are built into trees, and some across `2^53`, where edges round as
+    /// `f64`s.
+    #[test]
+    fn the_index_reads_every_chart_as_reading_every_label_did() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i64::try_from(seed % bound).expect("small")
+        };
+        let texts = ["12", "3.5", "40%", "-7", "2019", "North", "w", "1.2bn", ""];
+        let heights = [-40, -10, -4, 0, 1, 3, 4, 7, 10, 13, 40, 100, 333];
+        let (mut picked, mut past, mut placed, mut named) = (0, 0, 0, 0);
+        let (mut wrapped, mut stood, mut clear, mut edged, mut reached) = (0, 0, 0, 0, 0);
+        let (mut inked, mut not, mut ran) = (0, 0, 0);
+        // A box below a swatch, from a column's span and base.
+        let c_box = |c: &Column| QuantRect {
+            x0: c.lo,
+            y0: c.base,
+            x1: c.hi,
+            y1: c.base + 300,
+        };
+        for round in 0..48 {
+            let offset = if round % 4 == 3 { (1 << 53) - 1000 } else { 0 };
+            let step: i64 = if round % 2 == 0 { 3 } else { 1 };
+            let span = |n: u64| n * 3 / u64::try_from(step).expect("1 or 3");
+            let many = if round % 3 == 2 { 700 } else { 40 };
+            let at = |next: &mut dyn FnMut(u64) -> i64| offset + step * next(span(700)) - 300;
+            let mut labels: Vec<Label> = (0..many)
+                .map(|_| {
+                    let (x0, y0) = (at(&mut next), at(&mut next));
+                    let h = heights[usize::try_from(next(13)).expect("small")];
+                    Label {
+                        runs: Vec::new(),
+                        x0,
+                        y0,
+                        x1: x0 + step * next(span(60)),
+                        y1: y0 + step * next(span(40)),
+                        h,
+                        base: y0,
+                        text: texts[usize::try_from(next(9)).expect("small")].to_string(),
+                    }
+                })
+                .collect();
+            // Stacks of lines, each set just below the last, so names wrap.
+            for _ in 0..6 {
+                let (x0, mut y0) = (at(&mut next), at(&mut next));
+                for _ in 0..3 {
+                    let h = 3 * next(14);
+                    labels.push(Label {
+                        runs: Vec::new(),
+                        x0: x0 + next(3) - 1,
+                        y0,
+                        x1: x0 + 60,
+                        y1: y0 + h,
+                        h,
+                        base: y0,
+                        text: texts[usize::try_from(next(9)).expect("small")].to_string(),
+                    });
+                    y0 += h + 3 * next(3) - 3;
+                }
+            }
+            let many = u64::try_from(labels.len()).expect("small");
+            let mut ink: Vec<Bar> = (0..many)
+                .map(|_| {
+                    let (x0, y0) = (at(&mut next), at(&mut next));
+                    Bar {
+                        rect: QuantRect {
+                            x0,
+                            y0,
+                            x1: x0 + step * next(span(200)) - 30,
+                            y1: y0 + step * next(span(200)) - 30,
+                        },
+                        fill: Fill::BLACK,
+                        rounded: false,
+                    }
+                })
+                .collect();
+            // Bars that end at a third of the labels' left edges, just short of it or just past.
+            for l in labels.iter().step_by(3) {
+                let x1 = l.x0 + next(5) - 1;
+                let rect = QuantRect {
+                    x0: x1 - 300,
+                    y0: l.y0.min(l.y1) - 3,
+                    x1,
+                    y1: l.y0.max(l.y1) + 3,
+                };
+                ink.push(Bar {
+                    rect,
+                    fill: Fill::BLACK,
+                    rounded: false,
+                });
+            }
+            let dots: Vec<Bar> = ink.iter().step_by(3).copied().collect();
+            let mut reach = Reach::of(&labels, &ink, &dots);
+            for _ in 0..40 {
+                let axis = [Axis::Vertical, Axis::Horizontal][usize::try_from(next(2)).expect("2")];
+                let (lo, base) = (at(&mut next), at(&mut next));
+                let c = Column {
+                    segs: vec![0; usize::try_from(1 + next(2)).expect("2")],
+                    lo,
+                    hi: lo + step * next(span(100)) - 30,
+                    base,
+                    end: base + step * next(span(300)) - 450,
+                };
+                let (x0, y0) = (at(&mut next), at(&mut next));
+                let r = QuantRect {
+                    x0,
+                    y0,
+                    x1: x0 + step * next(span(100)) - 30,
+                    y1: y0 + step * next(span(100)) - 30,
+                };
+                let read = picks(axis, r, &c, &labels, &mut reach);
+                assert_eq!(read, pairwise::picks(axis, r, &c, &labels), "{r:?} {c:?}");
+                picked += read.iter().filter(|p| p.1).count();
+                past += read.iter().filter(|p| !p.1).count();
+                // A single bar that ends at a number's reach, just short of it or just past.
+                let from = usize::try_from(next(many)).expect("small");
+                if let Some(k) = (from..labels.len())
+                    .chain(0..from)
+                    .map(|o| &labels[o])
+                    .find(|k| number(&k.text).is_some())
+                {
+                    let axis =
+                        [Axis::Vertical, Axis::Horizontal][usize::try_from(next(2)).expect("2")];
+                    let (mid, end) = match axis {
+                        Axis::Vertical => (k.cx(), k.y1 + (3 * k.h).div_euclid(2)),
+                        Axis::Horizontal => (k.cy(), k.x0 - 3 * k.h),
+                    };
+                    let c = Column {
+                        segs: vec![0],
+                        lo: mid - 10,
+                        hi: mid + 10,
+                        base,
+                        end: end - 1 + next(3),
+                    };
+                    let far = QuantRect {
+                        x0: offset + 100_000,
+                        y0: offset + 100_000,
+                        x1: offset + 100_000,
+                        y1: offset + 100_000,
+                    };
+                    let read = picks(axis, far, &c, &labels, &mut reach);
+                    assert_eq!(read, pairwise::picks(axis, far, &c, &labels), "{c:?}");
+                    reached += read.len();
+                }
+                let gap = step * next(span(300)) - 60;
+                let below = at_base(axis, (c.lo, c.hi, c.base), gap, &labels, &mut reach);
+                assert_eq!(
+                    below,
+                    pairwise::at_base(axis, (c.lo, c.hi, c.base), gap, &labels)
+                );
+                placed += below.len();
+                let names = beside_swatch(r, &labels, &mut reach);
+                assert_eq!(names, pairwise::beside_swatch(r, &labels), "{r:?}");
+                named += names.len();
+                let first = usize::try_from(next(many)).expect("small");
+                let lines = wrapped_name(&labels, first, &ink, &mut reach);
+                assert_eq!(
+                    lines,
+                    pairwise::wrapped_name(&labels, first, &ink),
+                    "{first}"
+                );
+                wrapped += usize::from(lines.len() > 1);
+                let mut held: Vec<usize> = (0..labels.len()).filter(|_| next(4) == 0).collect();
+                held.sort_unstable();
+                let stands = between(r, c_box(&c), &labels, &held, &lines, &mut reach);
+                assert_eq!(
+                    stands,
+                    pairwise::between(r, c_box(&c), &labels, &held, &lines)
+                );
+                stood += usize::from(stands);
+                clear += usize::from(!stands);
+                // A swatch and bars that hold one label at an edge, just inside or just past it:
+                // a label no cell holds, no line of the name, and no number.
+                let from = usize::try_from(next(many)).expect("small");
+                let x = (from..labels.len())
+                    .chain(0..from)
+                    .find(|o| {
+                        held.binary_search(o).is_err()
+                            && !lines.contains(o)
+                            && number(&labels[*o].text).is_none()
+                    })
+                    .map_or(&labels[first], |o| &labels[o]);
+                let (cy, gap) = (x.cy(), 4 * x.h.abs() + 10);
+                let s = QuantRect {
+                    x0: x.x0,
+                    y0: cy - 1 - gap,
+                    x1: x.x0,
+                    y1: cy - 1 - next(2),
+                };
+                let mut bars = QuantRect {
+                    x0: x.x0 - 5,
+                    y0: cy + 1,
+                    x1: x.x1 + 5,
+                    y1: cy + 300,
+                };
+                match next(3) {
+                    0 => bars.x0 = x.x1 - 1 + next(2),
+                    1 => bars.x1 = x.x0 + 1 - next(2),
+                    _ => {}
+                }
+                let stands = between(s, bars, &labels, &held, &lines, &mut reach);
+                assert_eq!(stands, pairwise::between(s, bars, &labels, &held, &lines));
+                edged += usize::from(stands);
+                // A box round every bar, or one some bars are drawn round.
+                let bars = if next(3) == 0 {
+                    QuantRect {
+                        x0: offset - 400,
+                        y0: offset - 400,
+                        x1: offset + 2000,
+                        y1: offset + 2000,
+                    }
+                } else {
+                    r
+                };
+                for _ in 0..8 {
+                    let l = &labels[usize::try_from(next(many)).expect("small")];
+                    let on = on_ink(l, &ink, bars, &mut reach);
+                    assert_eq!(on, pairwise::on_ink(l, &ink, bars), "{l:?} {bars:?}");
+                    inked += usize::from(on);
+                    not += usize::from(!on);
+                    // A swatch of the page's, or one drawn nowhere.
+                    let s = match next(3) {
+                        0 => dots[usize::try_from(next(many)).expect("small") % dots.len()],
+                        1 => ink[usize::try_from(next(many)).expect("small")],
+                        _ => Bar {
+                            rect: r,
+                            fill: Fill::BLACK,
+                            rounded: false,
+                        },
+                    };
+                    let runs = runs_into(l, &s, &ink, &dots, &mut reach);
+                    assert_eq!(runs, pairwise::runs_into(l, &s, &ink, &dots), "{l:?} {s:?}");
+                    ran += usize::from(runs);
+                }
+            }
+        }
+        assert!(
+            picked > 500
+                && past > 100
+                && reached > 300
+                && placed > 1000
+                && named > 300
+                && wrapped > 50
+                && stood > 300
+                && clear > 300
+                && edged > 300
+                && inked > 500
+                && not > 500
+                && ran > 300,
+            "{picked} {past} {reached} {placed} {named} {wrapped} {stood} {clear} {edged} {inked} {not} {ran}"
+        );
     }
 
     /// A length is the exact integer root on every platform, where a float's can be one off.
