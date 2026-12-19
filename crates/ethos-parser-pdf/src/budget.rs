@@ -41,7 +41,9 @@
 //! Constants, not profile fields: a caller cannot move them, so `parser_version` is their identity,
 //! as it is `zip::MAX_INFLATED_BYTES`'s in the office reader.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use ethos_parser_core::EngineError;
 use lopdf::Object;
@@ -189,36 +191,42 @@ pub(crate) fn content_past_ceiling(what: String) -> EngineError {
 pub(crate) struct ContentBudget {
     operations: AtomicU64,
     bytes: AtomicU64,
-    /// Content streams whose deflate data reached its end and whose Adler-32 check failed with
-    /// bytes already returned, so `lopdf` kept a short buffer (decision #183).
-    checks_failed: AtomicU64,
-    /// The bytes those streams lost between them: what the data inflates to, less what `lopdf`
-    /// kept.
-    bytes_lost: AtomicU64,
+    /// Each content stream whose deflate data reached its end and whose Adler-32 check failed
+    /// with bytes already returned, so `lopdf` kept a short buffer (decision #183), and the bytes
+    /// it lost: what the data inflates to, less what `lopdf` kept.
+    checks_failed: Mutex<BTreeMap<lopdf::ObjectId, usize>>,
 }
 
 impl ContentBudget {
-    /// Record one content stream `lopdf` returned short of a failed check, losing `lost` bytes
-    /// (decision #183).
+    /// Record content stream `id`, which `lopdf` returned short of a failed check, losing `lost`
+    /// bytes (decision #183). Once per stream, however often it is read: a page read again alone,
+    /// a form drawn again, a stream shared by pages.
     ///
     /// **On the budget rather than threaded back through four return types**, because this is the
     /// one thing the budget already is: a per-reading tally every content stream of every page and
     /// form XObject can reach, whichever thread reads it. It charges nothing and refuses nothing —
     /// a failed check is declared, never a refusal (`docs/OPEN-WORK.md` §6).
-    pub(crate) fn note_check_failed(&self, lost: usize) {
-        self.checks_failed.fetch_add(1, Ordering::Relaxed);
-        self.bytes_lost
-            .fetch_add(u64::try_from(lost).unwrap_or(u64::MAX), Ordering::Relaxed);
+    pub(crate) fn note_check_failed(&self, id: lopdf::ObjectId, lost: usize) {
+        self.checks_failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, lost);
     }
 
     /// `(streams, bytes lost)` for [`Self::note_check_failed`], read once when the document's
     /// limitations are built.
     pub(crate) fn failed_checks(&self) -> (u64, u64) {
-        (
-            self.checks_failed.load(Ordering::Relaxed),
-            self.bytes_lost.load(Ordering::Relaxed),
-        )
+        let failed = self
+            .checks_failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let lost = failed
+            .values()
+            .fold(0, |sum: u64, &n| sum.saturating_add(wide(n)));
+        (wide(failed.len()), lost)
     }
+
     /// `(bytes, cost)` charged so far, for a test to read.
     #[cfg(test)]
     pub(crate) fn spent(&self) -> (u64, u64) {

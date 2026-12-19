@@ -11660,6 +11660,57 @@ fn a_content_stream_cut_short_by_its_failed_check_is_declared() {
     );
 }
 
+/// **A stream cut short by its failed check is counted once, however often it is read**
+/// (decision #183 counts streams): drawn by two pages, or on a page dense enough to be read again
+/// alone, it is one stream, declared as a page drawing it once declares it. The failure this
+/// catches: a stream counted, and its bytes added, for every reading of it.
+#[test]
+fn a_stream_cut_short_by_its_failed_check_is_counted_once() {
+    let detail = |bytes: &[u8]| {
+        let a = extracted(bytes).expect("reads");
+        a.assurance
+            .limitations
+            .iter()
+            .find(|l| l.code == ethos_parser_pdf::limitations::CONTENT_STREAM_CHECK_FAILED_SHORT)
+            .map(|l| l.detail.clone())
+            .expect("declared")
+    };
+    // `n`, a line apart: wherever the backend cuts the stream, what it keeps is whole operations.
+    let page = under("FlateDecode", &wrong_check(&b"n\n".repeat(50_000)));
+    let once = detail(&page);
+    assert!(once.starts_with("1 content stream(s)"), "{once}");
+
+    // The same stream drawn by a second page.
+    let mut doc = lopdf::Document::load_mem(&page).expect("loads");
+    let first = doc.get_pages()[&1];
+    let copy = doc.get_dictionary(first).expect("the page").clone();
+    let second = doc.add_object(copy);
+    let parent = doc
+        .get_dictionary(first)
+        .and_then(|d| d.get(b"Parent"))
+        .and_then(lopdf::Object::as_reference)
+        .expect("a parent");
+    let pages = doc
+        .get_object_mut(parent)
+        .and_then(lopdf::Object::as_dict_mut)
+        .expect("the page tree");
+    pages.set(
+        "Kids",
+        vec![
+            lopdf::Object::Reference(first),
+            lopdf::Object::Reference(second),
+        ],
+    );
+    pages.set("Count", 2);
+    let mut shared = Vec::new();
+    doc.save_to(&mut shared).expect("saves");
+    assert_eq!(detail(&shared), once, "two pages, one stream");
+
+    // Past the parallel pass's allowance, so the page is read twice.
+    let dense = detail(&under("FlateDecode", &wrong_check(&b"n\n".repeat(400_000))));
+    assert!(dense.starts_with("1 content stream(s)"), "{dense}");
+}
+
 /// **An empty filter array is no filter** (review 2026-09-26): the stream's own bytes are the
 /// page, as Ghostscript and qpdf read them. `lopdf` decodes an empty chain to no bytes at all, and
 /// the page read as blank and `complete`.

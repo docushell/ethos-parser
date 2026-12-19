@@ -4983,7 +4983,7 @@ fn read_content_operations(
                 // Decision #183. Declared, not refused: the bytes `lopdf` returned are still what
                 // the page is read from, and refusing would take away a document that reads.
                 Inflation::EndsCheckFailedShort { kept, whole } => {
-                    budget.note_check_failed(whole.saturating_sub(kept));
+                    budget.note_check_failed(id, whole.saturating_sub(kept));
                 }
                 Inflation::Ends => {}
             }

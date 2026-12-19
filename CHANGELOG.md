@@ -166,6 +166,12 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   is read, a page's or a form's, is charged the bytes it decoded to and, once tokenised, what it
   cost. Such content was never charged, so 400 pages sharing one 4 MB stream that ends in a byte the
   tokeniser refuses were read in 45 s, exit 0; they are now refused as `resource_limit`.
+- **A stream cut short by its failed check is counted once** (decision #183).
+  `content-stream-check-failed-short` counted a stream, and added the bytes it lost, at every
+  reading of it, not once: drawn by two pages it was two streams, and on a page dense enough to be
+  read again alone, which #210 sends more pages to, it counted twice. One such page of 1.2 KB
+  declared 2 streams and 551,424 bytes lost; it now declares its 1 stream and 275,712 bytes. No
+  output of 13,878 PDFs moves.
 - **Four shapes of page are read in one pass, where each took time in the square of its size**,
   so a page of a few KB ran for minutes. A form drawn under many saved states copied the page's
   state stacks at each `Do`: 100,000 of each, in 2 KB, ran past two minutes, and takes 0.2 s. Each
