@@ -2715,13 +2715,32 @@ fn a_dense_page_is_read_alone_after_the_others_and_nothing_is_lost() {
 fn a_page_past_the_operation_ceiling_is_refused_by_name() {
     let bytes = pdf_of_deflated_pages(&[content_of("x", (1 << 20) - 5 + 1)]);
     let e = extract_bytes(&bytes).expect_err("one operation past the ceiling");
-    assert_eq!(
-        resource_limit(e),
-        (
-            "content operations on page 1".to_string(),
-            "1048576".to_string()
-        )
-    );
+    assert_eq!(resource_limit(e), page_ceiling());
+}
+
+/// The page ceiling's refusal on page 1.
+fn page_ceiling() -> (String, String) {
+    (
+        "content operations on page 1, or operand tokens / 8".to_string(),
+        "1048576".to_string(),
+    )
+}
+
+/// **A page past 8,388,608 operand tokens is refused, naming the page, before `lopdf` builds
+/// them** (decision #210). 54 KB of empty arrays took 5.8 GB, and 52 KB of `TJ` strings 1.7 GB,
+/// well within 1,048,576 operations: each empty array costs `lopdf` about 750 bytes. A page costs
+/// an operation for every eight tokens, and this one is one token past. The failure this catches:
+/// operands uncounted, or the refusal not naming the page.
+#[test]
+fn a_page_past_the_operand_ceiling_is_refused_by_name() {
+    // Eight tokens of operands, `(x)` counting four, and the array's two brackets beside its
+    // numbers: 8,388,609, one past.
+    let numbers = (1 << 23) - 10 + 1;
+    let mut content = b"BT /F1 12 Tf 72 720 Td (x) Tj [".to_vec();
+    content.extend(b"0 ".repeat(numbers));
+    content.extend(b"] TJ ET\n");
+    let e = extract_bytes(&pdf_of_deflated_pages(&[content])).expect_err("one token past");
+    assert_eq!(resource_limit(e), page_ceiling());
 }
 
 /// **A page whose content decodes past 64 MiB is refused, naming the page.**
@@ -6588,6 +6607,71 @@ fn the_page_state_survives_a_form() {
     assert_eq!(inside.font_id, "Fm1/G1");
 }
 
+/// **What a form pops of the page's saved states and open sequences is given back where it ends**
+/// (`docs/30-FORM-XOBJECTS-SCOPE.md` §4), however deep it pops and whatever it leaves open. Each
+/// form here closes more than it opened, one of them inside the other, and opens more before it
+/// ends: the page's runs come out exactly as under a form that draws nothing — their places, fonts
+/// and sizes, and the `/Artifact` they are in.
+#[test]
+fn a_form_gives_back_the_states_and_sequences_it_popped() {
+    let page = b"BT /F1 12 Tf ET q 1 0 0 1 20 10 cm /Artifact BMC q BT /F1 7 Tf ET /Span BMC \
+        /Fm1 Do BT 10 80 Td (Inside) Tj ET EMC Q BT 10 60 Td (Spanned) Tj ET EMC Q \
+        BT 10 40 Td (After) Tj ET";
+    let popping = form_document(
+        "/Fm1 6 0 R",
+        page,
+        &[
+            (
+                "/Resources << /Font << /G1 4 0 R >> /XObject << /Fm2 7 0 R >> >>",
+                b"Q EMC 1 0 0 1 30 0 cm BT /G1 9 Tf ET q /P BMC /Fm2 Do Q EMC q /Artifact BMC",
+            ),
+            (
+                "/Resources << /Font << /G1 4 0 R >> >>",
+                b"Q Q Q EMC EMC EMC 1 0 0 1 0 50 cm BT /G1 5 Tf ET q /Span BMC",
+            ),
+        ],
+    );
+    let empty = form_document("/Fm1 6 0 R", page, &[("", b"")]);
+    let read = |bytes: &[u8]| format!("{:?}", runs(&extracted(bytes).expect("reads")));
+    assert_eq!(read(&popping), read(&empty));
+    let a = extracted(&popping).expect("reads");
+    let placed: Vec<_> = runs(&a)
+        .iter()
+        .map(|r| (r.text.as_str(), r.font_size, r.structural.is_some()))
+        .collect();
+    assert_eq!(
+        placed,
+        [
+            ("Inside", 700, true),
+            ("Spanned", 1200, true),
+            ("After", 1200, false)
+        ],
+        "each run under the state the page itself saved"
+    );
+}
+
+/// **A layer a form switches on again ends with the form** (decision #139): the page's `/OC`
+/// sequence the form closes, and the one it opens in a layer left on, are the page's again after
+/// it, so the run inside the page's sequence is still hidden.
+#[test]
+fn a_form_closing_the_pages_layer_leaves_it_hidden_after() {
+    let stream = "/OC /Off BDC /Fm Do BT /F1 10 Tf 1 0 0 1 20 320 Tm (Still hidden) Tj ET EMC \
+                  BT /F1 10 Tf 1 0 0 1 20 300 Tm (Shown) Tj ET";
+    let read = |form: &str| findings_of(&layered_page("<< /OFF [6 0 R] >>", "", form, stream));
+    let empty = read("");
+    assert_eq!(read("EMC /OC /Off BDC"), empty);
+    assert_eq!(
+        empty,
+        [
+            (
+                "Still hidden".to_owned(),
+                vec![ethos_parser_core::TextFinding::HiddenLayer]
+            ),
+            ("Shown".to_owned(), vec![])
+        ]
+    );
+}
+
 /// **A form's `TJ` gaps stay in the form** (ParseBench `annual-report_fy2024_ja_p10`). A gap after
 /// a run this reader drops is written onto the last run kept, so two words do not fuse across lost
 /// text — but the last run kept in the page's stream is not the form's to write on. That page's
@@ -6695,48 +6779,77 @@ fn an_undecodable_form_refuses_the_page_and_a_resourceless_form_uses_the_pages()
     );
 }
 
+/// A page drawing `page`, whose `/F1` to `/F3` each draw the next form ten times and whose `/F4`
+/// draws `leaf`: one page `Do` runs `leaf` a thousand times.
+fn form_chain(leaf: &[u8], page: &[u8]) -> Vec<u8> {
+    let ten = |next: &str| format!("/{next} Do ").repeat(10).into_bytes();
+    let resources = |next: &str, number: u32| {
+        format!("/Resources << /Font << /F1 4 0 R >> /XObject << /{next} {number} 0 R >> >>")
+    };
+    form_document(
+        "/F1 6 0 R",
+        page,
+        &[
+            (&resources("F2", 7), &ten("F2")),
+            (&resources("F3", 8), &ten("F3")),
+            (&resources("F4", 9), &ten("F4")),
+            ("/Resources << /Font << /F1 4 0 R >> >>", leaf),
+        ],
+    )
+}
+
 /// **The operations a page runs through its forms count toward its ceiling** (decision #34).
 /// Each `/Fk` draws the next ten times, so one page `Do` runs about 111,000 operations: past what
 /// a page read in parallel holds, so it is read again alone and reads whole. Twenty draws pass the
 /// page ceiling itself, and are refused naming the page.
 #[test]
 fn forms_count_toward_the_page_operation_ceiling() {
-    let leaf: Vec<u8> = [
+    let leaf = [
         b"BT /F1 10 Tf 10 10 Td (Leaf) Tj ET ".to_vec(),
         b"0 g ".repeat(100),
     ]
     .concat();
-    let ten = |next: &str| format!("/{next} Do ").repeat(10).into_bytes();
-    let resources = |next: &str| {
-        format!(
-            "/Resources << /Font << /F1 4 0 R >> /XObject << /{next} {} 0 R >> >>",
-            {
-                match next {
-                    "F2" => 7,
-                    "F3" => 8,
-                    _ => 9,
-                }
-            }
-        )
-    };
-    let (r1, r2, r3) = (resources("F2"), resources("F3"), resources("F4"));
-    let (c1, c2, c3) = (ten("F2"), ten("F3"), ten("F4"));
-    let forms = |page: &[u8]| {
-        form_document(
-            "/F1 6 0 R",
-            page,
-            &[
-                (r1.as_str(), c1.as_slice()),
-                (r2.as_str(), c2.as_slice()),
-                (r3.as_str(), c3.as_slice()),
-                ("/Resources << /Font << /F1 4 0 R >> >>", leaf.as_slice()),
-            ],
-        )
-    };
-    let a = extracted(&forms(b"/F1 Do")).expect("read again alone, and whole");
+    let a = extracted(&form_chain(&leaf, b"/F1 Do")).expect("read again alone, and whole");
     assert_eq!(runs(&a).len(), 1000);
 
-    let e = extracted(&forms("/F1 Do ".repeat(20).as_bytes())).expect_err("past the ceiling");
+    let twenty = "/F1 Do ".repeat(20);
+    let e = extracted(&form_chain(&leaf, twenty.as_bytes())).expect_err("past the ceiling");
+    assert!(
+        e.to_string().contains("content operations on page 1"),
+        "{e}"
+    );
+}
+
+/// **The operands a form holds count toward the page's ceiling each time it runs** (decision
+/// #210). A form is decoded once and may be drawn many times, each run reading its operands again:
+/// here a leaf of one `TJ` of 4,000 numbers, drawn a thousand times for each page `Do`, costs an
+/// operation for every eight of them each time. Three draws pass the page ceiling, and were read.
+#[test]
+fn a_forms_operands_count_toward_the_page_ceiling_each_time_it_runs() {
+    let leaf = format!("BT /F1 10 Tf 10 10 Td [{}] TJ ET ", "0 ".repeat(4_000)).into_bytes();
+    extracted(&form_chain(&leaf, b"/F1 Do")).expect("a thousand runs, within the ceiling");
+    let three = "/F1 Do ".repeat(3);
+    let e = extracted(&form_chain(&leaf, three.as_bytes())).expect_err("three thousand");
+    assert!(
+        e.to_string().contains("content operations on page 1"),
+        "{e}"
+    );
+
+    // The page's own operands leave its forms less. Two draws cost 1,004,220 and are read; beside
+    // a `TJ` of 360,000 numbers, which costs the page 45,001, they pass the ceiling, in `extract`
+    // and in `classify`.
+    let two = b"/F1 Do /F1 Do";
+    extracted(&form_chain(&leaf, two)).expect("two thousand runs, within the ceiling");
+    let numbers = format!("BT /F1 12 Tf 72 720 Td [{}] TJ ET ", "0 ".repeat(360_000));
+    let page = form_chain(&leaf, &[numbers.as_bytes(), two].concat());
+    let e = extracted(&page).expect_err("the page's operands leave too little");
+    assert!(
+        e.to_string().contains("content operations on page 1"),
+        "{e}"
+    );
+    let profile = Profile::default();
+    let doc = Document::open_bytes(&page, &profile).expect("opens");
+    let e = ethos_parser_pdf::classify(&doc, &profile).expect_err("past the ceiling");
     assert!(
         e.to_string().contains("content operations on page 1"),
         "{e}"
@@ -10981,6 +11094,48 @@ fn a_page_read_otherwise_than_a_renderer_reads_it_is_refused() {
             );
         }
     }
+}
+
+/// **One operation holding the ends of many `/Contents` streams is read for all of them at once,
+/// and the first stream ending inside a string is the one named.** Here a `TJ` array runs across
+/// five streams; the first three end between its strings and the fourth inside one.
+#[test]
+fn every_stream_ending_inside_one_operation_is_read_and_the_first_cut_named() {
+    let streams = |contents: &[&[u8]]| {
+        let original = std::fs::read(engine_fx("measured-ink-box")).expect("fixture readable");
+        let mut doc = lopdf::Document::load_mem(&original).expect("lopdf loads");
+        let page = doc.get_pages()[&1];
+        let ids: Vec<lopdf::Object> = contents
+            .iter()
+            .map(|c| {
+                let stream = lopdf::Stream::new(lopdf::Dictionary::new(), c.to_vec());
+                lopdf::Object::Reference(doc.add_object(stream))
+            })
+            .collect();
+        doc.get_dictionary_mut(page)
+            .expect("the page")
+            .set("Contents", ids);
+        let mut out = Vec::new();
+        doc.save_to(&mut out).expect("saves");
+        out
+    };
+    let head: [&[u8]; 3] = [b"BT /F1 24 Tf 72 72 Td [", b"(Me) -20", b" <61> (s)"];
+    let e = extracted(&streams(&[
+        head[0],
+        head[1],
+        head[2],
+        b"<75",
+        b"72> ] TJ ET\n",
+    ]))
+    .expect_err("a hex string cut by the end of the fourth stream");
+    assert_eq!(e.code(), "malformed", "{e}");
+    assert!(
+        e.to_string()
+            .contains("stream 4 of the page's /Contents ends inside a string"),
+        "{e}"
+    );
+    extracted(&streams(&[head[0], head[1], head[2], b"<7572> ] TJ ET\n"]))
+        .expect("every stream ends between the array's strings");
 }
 
 /// **A `FlateDecode` stream cut short, or corrupt, is refused by name**, where `lopdf` inflates

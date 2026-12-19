@@ -91,6 +91,11 @@ impl Ink {
         wide: &[QuantRect],
     ) -> Self {
         let mut ink = Ink::default();
+        // Sorted (review), so a rectangle is looked up, where reading every white one for each
+        // rectangle was quadratic in a page's paths.
+        let mut white: Vec<(i64, i64, i64, i64)> =
+            white.iter().map(|w| (w.x0, w.y0, w.x1, w.y1)).collect();
+        white.sort_unstable();
         ink.strokes.extend(rules.iter().map(|r| {
             let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
             let height = wide
@@ -109,7 +114,10 @@ impl Ink {
             y0: u.y0.min(u.y1),
             y1: u.y0.max(u.y1),
         }));
-        for r in rects.iter().filter(|r| !white.contains(r)) {
+        for r in rects
+            .iter()
+            .filter(|r| white.binary_search(&(r.x0, r.y0, r.x1, r.y1)).is_err())
+        {
             let (w, h) = (r.x1 - r.x0, r.y1 - r.y0);
             if w > h {
                 ink.strokes.push(Stroke {
@@ -152,34 +160,65 @@ pub(crate) struct Marks {
 /// Each run's marks, in `seen`'s order.
 pub(crate) fn marks(seen: &[Seen], ink: &Ink) -> Vec<Marks> {
     let mut out = vec![Marks::default(); seen.len()];
-    // The placed runs by baseline (review): a stroke reads those whose band the biggest em can
-    // reach it from, where reading every run for every stroke was quadratic in a page's lines.
-    let mut by_y: Vec<(i64, usize)> = seen
+    let mut order: Vec<(i64, usize)> = (ink.strokes.iter().zip(boxed(&ink.strokes, &ink.posts)))
+        .zip(0..)
+        .filter(|&((_, boxed), _)| !boxed)
+        .map(|((s, _), k)| (s.y, k))
+        .collect();
+    if order.is_empty() {
+        return out;
+    }
+    // Swept down the page (review): a placed run can be marked by a stroke from the top of its
+    // strikeout band to the foot of its underline band, in hundredths, and only by one spanning
+    // its middle, since three quarters of it lie across the stroke. So the runs whose bands reach
+    // the stroke at hand are held by `x0 + x1`, twice their middle, and a stroke reads those whose
+    // middle it spans, where reading every run within the page's biggest em of it was quadratic
+    // in a page's lines.
+    let mut tops: Vec<(i64, i64, i64, usize)> = seen
         .iter()
-        .enumerate()
-        .filter_map(|(i, run)| match *run {
-            Seen::Placed { y, .. } => Some((y, i)),
+        .zip(0..)
+        .filter_map(|(run, i)| match *run {
+            Seen::Placed { x0, x1, y, em } => Some((
+                100 * y - STRIKE_HIGH * em,
+                100 * y + UNDER_DEPTH * em,
+                x0 + x1,
+                i,
+            )),
             _ => None,
         })
         .collect();
-    by_y.sort_unstable();
-    let big = seen
-        .iter()
-        .filter_map(|run| match *run {
-            Seen::Placed { em, .. } => Some(em),
-            _ => None,
-        })
-        .max()
-        .unwrap_or(0);
-    for stroke in ink.strokes.iter().filter(|s| !boxed(s, &ink.posts)) {
-        let lo = by_y.partition_point(|&(y, _)| 100 * (stroke.y - y) > UNDER_DEPTH * big);
-        let hi = by_y.partition_point(|&(y, _)| 100 * (y - stroke.y) <= STRIKE_HIGH * big);
-        let near = &by_y[lo..hi];
+    tops.sort_unstable();
+    order.sort_unstable();
+    let mut held = std::collections::BTreeSet::<(i64, usize)>::new();
+    // The runs held, by the foot of their bands.
+    let mut feet = std::collections::BinaryHeap::new();
+    let mut topped = 0;
+    for (y, k) in order {
+        while let Some(&(_, foot, middle, i)) = tops.get(topped).filter(|t| t.0 <= 100 * y) {
+            // A band ending above this stroke ends above every stroke after it.
+            if foot >= 100 * y {
+                held.insert((middle, i));
+                feet.push(std::cmp::Reverse((foot, middle, i)));
+            }
+            topped += 1;
+        }
+        while let Some(&std::cmp::Reverse((_, middle, i))) =
+            feet.peek().filter(|f| f.0 .0 < 100 * y)
+        {
+            held.remove(&(middle, i));
+            feet.pop();
+        }
+        let stroke = &ink.strokes[k];
+        if stroke.x0 > stroke.x1 {
+            continue;
+        }
+        let spanned = (2 * stroke.x0, 0)..=(2 * stroke.x1, usize::MAX);
+        let near: Vec<usize> = held.range(spanned).map(|&(_, i)| i).collect();
         for strike in [true, false] {
             // The runs it lies across, in the band it marks.
             let across: Vec<(usize, i64, i64, i64)> = near
                 .iter()
-                .map(|&(_, i)| (i, &seen[i]))
+                .map(|&i| (i, &seen[i]))
                 .filter_map(|(i, run)| match *run {
                     Seen::Placed { x0, x1, y, em }
                         if in_band(stroke, y, em, strike)
@@ -230,13 +269,46 @@ fn in_band(stroke: &Stroke, y: i64, em: i64, strike: bool) -> bool {
     }
 }
 
-/// Whether a post ends at either end of `stroke`: a box's edge.
-fn boxed(stroke: &Stroke, posts: &[Post]) -> bool {
-    posts.iter().any(|p| {
-        ((p.x - stroke.x0).abs() <= END_TOLERANCE || (p.x - stroke.x1).abs() <= END_TOLERANCE)
-            && p.y0 - END_TOLERANCE <= stroke.y
-            && stroke.y <= p.y1 + END_TOLERANCE
-    })
+/// Whether a post ends at either end of each of `strokes`: a box's edge.
+///
+/// **Swept down the page** (review): the posts whose ends reach a stroke's `y` are held by their
+/// `x`, so a stroke reads only the posts within [`END_TOLERANCE`] of its ends, where reading every
+/// post for every stroke was quadratic in a page's lines.
+fn boxed(strokes: &[Stroke], posts: &[Post]) -> Vec<bool> {
+    let tops = |p: &Post| p.y0.saturating_sub(END_TOLERANCE);
+    let bottoms = |p: &Post| p.y1.saturating_add(END_TOLERANCE);
+    let mut starts: Vec<(i64, usize)> = posts.iter().map(tops).zip(0..).collect();
+    let mut ends: Vec<(i64, usize)> = posts.iter().map(bottoms).zip(0..).collect();
+    let mut order: Vec<(i64, usize)> = strokes.iter().map(|s| s.y).zip(0..).collect();
+    starts.sort_unstable();
+    ends.sort_unstable();
+    order.sort_unstable();
+    // How many posts reaching the stroke at hand sit at each `x`.
+    let mut held = std::collections::BTreeMap::<i64, usize>::new();
+    let (mut started, mut ended) = (0, 0);
+    let mut out = vec![false; strokes.len()];
+    for (y, k) in order {
+        while let Some(&(_, p)) = starts.get(started).filter(|s| s.0 <= y) {
+            *held.entry(posts[p].x).or_default() += 1;
+            started += 1;
+        }
+        // A post ending above `y` started above it too, so it is held.
+        while let Some(&(_, p)) = ends.get(ended).filter(|e| e.0 < y) {
+            if let std::collections::btree_map::Entry::Occupied(mut at) = held.entry(posts[p].x) {
+                *at.get_mut() -= 1;
+                if *at.get() == 0 {
+                    at.remove();
+                }
+            }
+            ended += 1;
+        }
+        let near = |x: i64| {
+            let reach = x.saturating_sub(END_TOLERANCE)..=x.saturating_add(END_TOLERANCE);
+            held.range(reach).next().is_some()
+        };
+        out[k] = near(strokes[k].x0) || near(strokes[k].x1);
+    }
+    out
 }
 
 /// A space whose runs either side on its line carry a mark carries it too.
@@ -476,5 +548,244 @@ mod tests {
         assert_eq!(thick.strokes[0].height, Some(1000));
         assert_eq!(marks(&run, &thick), [NONE]);
         assert_eq!(marks(&run, &Ink::of(&[rule], &[], &[], &[], &[])), [STRUCK]);
+    }
+
+    /// The rules as they read every post for each stroke, every white rectangle for each
+    /// rectangle, and every run within the page's biggest em of each stroke, before each was
+    /// looked up instead.
+    mod pairwise {
+        use super::super::*;
+
+        pub(super) fn boxed(stroke: &Stroke, posts: &[Post]) -> bool {
+            posts.iter().any(|p| {
+                ((p.x - stroke.x0).abs() <= END_TOLERANCE
+                    || (p.x - stroke.x1).abs() <= END_TOLERANCE)
+                    && p.y0 - END_TOLERANCE <= stroke.y
+                    && stroke.y <= p.y1 + END_TOLERANCE
+            })
+        }
+
+        pub(super) fn marks(seen: &[Seen], ink: &Ink) -> Vec<Marks> {
+            let mut out = vec![Marks::default(); seen.len()];
+            // The placed runs by baseline (review): a stroke reads those whose band the biggest
+            // em can reach it from, where reading every run for every stroke was quadratic in a
+            // page's lines.
+            let mut by_y: Vec<(i64, usize)> = seen
+                .iter()
+                .enumerate()
+                .filter_map(|(i, run)| match *run {
+                    Seen::Placed { y, .. } => Some((y, i)),
+                    _ => None,
+                })
+                .collect();
+            by_y.sort_unstable();
+            let big = seen
+                .iter()
+                .filter_map(|run| match *run {
+                    Seen::Placed { em, .. } => Some(em),
+                    _ => None,
+                })
+                .max()
+                .unwrap_or(0);
+            for stroke in ink.strokes.iter().filter(|s| !boxed(s, &ink.posts)) {
+                let lo = by_y.partition_point(|&(y, _)| 100 * (stroke.y - y) > UNDER_DEPTH * big);
+                let hi = by_y.partition_point(|&(y, _)| 100 * (y - stroke.y) <= STRIKE_HIGH * big);
+                let near = &by_y[lo..hi];
+                for strike in [true, false] {
+                    // The runs it lies across, in the band it marks.
+                    let across: Vec<(usize, i64, i64, i64)> = near
+                        .iter()
+                        .map(|&(_, i)| (i, &seen[i]))
+                        .filter_map(|(i, run)| match *run {
+                            Seen::Placed { x0, x1, y, em }
+                                if in_band(stroke, y, em, strike)
+                                    && stroke
+                                        .height
+                                        .is_none_or(|h| 100 * h <= MAX_THICKNESS * em)
+                                    && 4 * (stroke.x1.min(x1) - stroke.x0.max(x0))
+                                        >= 3 * (x1 - x0) =>
+                            {
+                                Some((i, x0, x1, em))
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    let Some(em) = across.iter().map(|a| a.3).max() else {
+                        continue;
+                    };
+                    // Under the text it marks along its length: no stretch of it longer than an
+                    // em, at its ends or between two runs, marks no run.
+                    let mut spans: Vec<(i64, i64)> = across.iter().map(|a| (a.1, a.2)).collect();
+                    spans.sort_unstable();
+                    let mut reach = stroke.x0;
+                    let mut gap = false;
+                    for (x0, x1) in spans {
+                        gap |= x0 - reach > em;
+                        reach = reach.max(x1);
+                    }
+                    if gap || stroke.x1 - reach > em {
+                        continue;
+                    }
+                    for &(i, ..) in &across {
+                        if strike {
+                            out[i].strike = true;
+                        } else {
+                            out[i].under = true;
+                        }
+                    }
+                }
+            }
+            carry(seen, &mut out);
+            out
+        }
+
+        pub(super) fn white(rects: &[QuantRect], white: &[QuantRect]) -> Vec<QuantRect> {
+            rects
+                .iter()
+                .filter(|r| !white.contains(r))
+                .copied()
+                .collect()
+        }
+    }
+
+    /// **Looked up, a stroke is a box's edge, and a rectangle white, exactly where reading them
+    /// all said so**: on a grid of half points, so ends land exactly a point from a post's `x`
+    /// and its ends, over pages from a few lines to a thousand.
+    #[test]
+    fn the_lookups_read_every_page_as_pair_by_pair_did() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as i64 * 50
+        };
+        let (mut edges, mut strokes_read, mut whites) = (0, 0, 0);
+        for round in 0..60 {
+            let n = 1 + round * 17;
+            let (span, across) = (2 + round as i64, 2 + 3 * n as i64);
+            let posts: Vec<Post> = (0..n)
+                .map(|_| {
+                    let (y0, y1) = (next(span), next(span));
+                    Post {
+                        x: next(across),
+                        y0: y0.min(y1),
+                        y1: y0.max(y1),
+                    }
+                })
+                .collect();
+            let strokes: Vec<Stroke> = (0..n)
+                .map(|_| {
+                    let (x0, x1) = (next(across), next(across));
+                    Stroke {
+                        y: next(span),
+                        x0: x0.min(x1),
+                        x1: x0.max(x1),
+                        height: None,
+                    }
+                })
+                .collect();
+            let swept = boxed(&strokes, &posts);
+            for (stroke, got) in strokes.iter().zip(&swept) {
+                assert_eq!(
+                    *got,
+                    pairwise::boxed(stroke, &posts),
+                    "{stroke:?} {posts:?}"
+                );
+                edges += usize::from(*got);
+                strokes_read += 1;
+            }
+            let mut rect = || {
+                let (x0, y0) = (next(4), next(4));
+                QuantRect {
+                    x0,
+                    y0,
+                    x1: x0 + 50 + next(4),
+                    y1: y0 + 50 + next(4),
+                }
+            };
+            let rects: Vec<QuantRect> = (0..n).map(|_| rect()).collect();
+            let white: Vec<QuantRect> = (0..n / 2).map(|_| rect()).collect();
+            let kept = pairwise::white(&rects, &white);
+            let (looked_up, read) = (
+                Ink::of(&[], &[], &rects, &white, &[]),
+                Ink::of(&[], &[], &kept, &[], &[]),
+            );
+            assert_eq!(looked_up.strokes, read.strokes);
+            assert_eq!(looked_up.posts, read.posts);
+            whites += rects.len() - kept.len();
+        }
+        assert!(
+            edges > strokes_read / 10 && edges < strokes_read * 9 / 10,
+            "{edges} of {strokes_read}"
+        );
+        assert!(whites > 0);
+    }
+
+    /// **Swept down the page, each run is marked as reading every run near each stroke marked
+    /// it**: runs, spaces and unread runs at ems from a point to a hundred, on baselines and ends a
+    /// tenth of a point apart, under strokes thin and painted, some at a post's end.
+    #[test]
+    fn the_sweep_marks_every_page_as_the_window_did() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as i64
+        };
+        let (mut struck, mut under, mut runs) = (0, 0, 0);
+        for round in 0..80 {
+            let n = 1 + round * 5;
+            let seen: Vec<Seen> = (0..n)
+                .map(|_| match next(10) {
+                    0 => Seen::Space,
+                    1 => Seen::Unread,
+                    _ => {
+                        let x0 = 10 * next(400);
+                        Seen::Placed {
+                            x0,
+                            x1: x0 + 10 + 10 * next(300),
+                            y: 10 * next(300),
+                            em: [100, 400, 1000, 1000, 1000, 10_000][next(6) as usize],
+                        }
+                    }
+                })
+                .collect();
+            let strokes: Vec<Stroke> = (0..n)
+                .map(|_| {
+                    // One in eight drawn right to left, which no ink gives but nothing forbids.
+                    let (x0, x1) = (10 * next(500), 10 * next(500));
+                    let (x0, x1) = if next(8) == 0 {
+                        (x0, x1)
+                    } else {
+                        (x0.min(x1), x0.max(x1))
+                    };
+                    Stroke {
+                        y: 10 * next(300),
+                        x0,
+                        x1,
+                        height: [None, None, Some(10), Some(150)][next(4) as usize],
+                    }
+                })
+                .collect();
+            let posts: Vec<Post> = (0..n / 4)
+                .map(|_| Post {
+                    x: 10 * next(500),
+                    y0: 10 * next(300),
+                    y1: 10 * next(300) + 3000,
+                })
+                .collect();
+            let ink = Ink { strokes, posts };
+            let swept = marks(&seen, &ink);
+            assert_eq!(swept, pairwise::marks(&seen, &ink), "{seen:?} {ink:?}");
+            struck += swept.iter().filter(|m| m.strike).count();
+            under += swept.iter().filter(|m| m.under).count();
+            runs += seen.len();
+        }
+        assert!(
+            struck > runs / 50 && under > runs / 50,
+            "{struck} {under} of {runs}"
+        );
     }
 }

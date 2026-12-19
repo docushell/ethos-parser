@@ -27,13 +27,16 @@
 //! | ceiling | the census's largest | margin |
 //! |---|---:|---:|
 //! | [`MAX_DECODED_BYTES`], one stream or one page's content | 4.2 MB | 16x |
-//! | [`MAX_PAGE_OPERATIONS`] | 166,960 | 6x |
-//! | [`MAX_DOCUMENT_OPERATIONS`] | 5,737,203 | 6x |
+//! | [`MAX_PAGE_OPERATIONS`] | 753,514 | 1.4x |
+//! | tokens, [`MAX_PAGE_OPERATIONS`] x [`OPERAND_TOKENS_PER_OPERATION`] | 1,916,015 | 4.4x |
+//! | [`MAX_DOCUMENT_OPERATIONS`], as [`content_cost`] | 5,792,679 | 5.8x |
 //! | [`MAX_DOCUMENT_CONTENT_BYTES`] | 58 MB | 18x |
 //! | [`MAX_OPEN_READS`], times the file's size | 7.9 | 4x |
 //! | [`MAX_PREDICTOR_ROW`], which is not decoded | 15.5 KB | 67x |
 //!
-//! The last two come from a later census, of 7,199 files.
+//! The last two come from a later census, of 7,199 files, and the rows on content operations and
+//! tokens from one of 7,209 (decision #210), which found a page far denser than the first census's
+//! 166,960 operations.
 //!
 //! Constants, not profile fields: a caller cannot move them, so `parser_version` is their identity,
 //! as it is `zip::MAX_INFLATED_BYTES`'s in the office reader.
@@ -61,19 +64,37 @@ pub(crate) const FREE_OPEN_READS: usize = 1 << 20;
 /// 15.5 KB. A stream with a wider one is read as one that did not decode, not refused by name.
 const MAX_PREDICTOR_ROW: usize = 1 << 20;
 
-/// A ceiling on the operations one page's content holds, counted as they are tokenised, before
-/// `lopdf` builds its larger copy. The densest real page read here holds 166,960 and costs 162 MiB
-/// to extract; a page at the ceiling costs about 650 MiB.
+/// A ceiling on what one page's content costs ([`content_cost`]), counted as it is tokenised,
+/// before `lopdf` builds its larger copy. The densest page of 7,209 real files holds 753,514
+/// operations, in a file that takes 745 MB to extract. A page of `0 w` at the ceiling takes 646 MB.
 pub(crate) const MAX_PAGE_OPERATIONS: usize = 1 << 20;
 
-/// Pages holding more operations than this are not read in parallel with the others: they are
-/// left, and read afterwards one at a time, so a document of dense pages costs one dense page
-/// whatever the host's core count. Three of the census's 3,370 pages are this dense.
+/// How many operand tokens content may hold for each operation it may hold (decision #210). A
+/// token is each number, name, boolean, null and reference, each array's two brackets, each
+/// dictionary's two delimiters and each dictionary key; a string counts four. `lopdf` keeps a
+/// token in at most about 390 bytes: an object is 120, and an empty array, two tokens, about 750,
+/// since `nom`'s `many0` makes room for four objects in it. The engine keeps about 1 KB beside
+/// each string a `TJ` array shows. So a page holds at most 8,388,608, 4.4 times the 1,916,015 of
+/// the densest page of 7,209 real files, whose file takes 488 MB to extract, and a page at the
+/// ceiling takes at most about 3.3 GB, or 3.8 GB with its operations at theirs too.
+pub(crate) const OPERAND_TOKENS_PER_OPERATION: usize = 8;
+
+/// What holding `operations` that carry `tokens` operand tokens costs, in operations: the more of
+/// the operations and one for every [`OPERAND_TOKENS_PER_OPERATION`] tokens. Every allowance and
+/// ceiling on operations is one on this, so each bounds operands too. Real pages reach about 15
+/// tokens an operation; the costliest, 753,514, is bounded by its operations.
+pub(crate) fn content_cost(operations: usize, tokens: usize) -> usize {
+    operations.max(tokens.div_ceil(OPERAND_TOKENS_PER_OPERATION))
+}
+
+/// Pages costing more than this ([`content_cost`]) are not read in parallel with the others: they
+/// are left, and read afterwards one at a time, so a document of dense pages costs one dense page
+/// whatever the host's core count. 51 pages of 1,630 real files are this dense.
 pub(crate) const HEAVY_PAGE_OPERATIONS: usize = 1 << 16;
 
-/// A ceiling on the operations one reading of a document's pages holds, every page together.
-/// Pages may share one content stream, so without it a 5 KB file of a thousand pages each drawing
-/// one dense stream is read a thousand times.
+/// A ceiling on what one reading of a document's pages costs ([`content_cost`]), every page
+/// together. Pages may share one content stream, so without it a 5 KB file of a thousand pages each
+/// drawing one dense stream is read a thousand times.
 pub(crate) const MAX_DOCUMENT_OPERATIONS: u64 = 1 << 25;
 
 /// A ceiling on the content bytes one reading of a document's pages decodes, every page together.
@@ -139,10 +160,18 @@ pub(crate) fn stream_past_ceiling(what: String) -> EngineError {
     }
 }
 
-/// The refusal for a page whose content holds more than [`MAX_PAGE_OPERATIONS`] operations.
+/// The refusal for a page whose content, its forms' runs included, costs more than
+/// [`MAX_PAGE_OPERATIONS`] ([`content_cost`]).
 pub(crate) fn page_operations_past_ceiling(page_number: u32) -> EngineError {
+    content_past_ceiling(format!("page {page_number}"))
+}
+
+/// [`page_operations_past_ceiling`] for `what`.
+pub(crate) fn content_past_ceiling(what: String) -> EngineError {
     EngineError::ResourceLimit {
-        limit: format!("content operations on page {page_number}"),
+        limit: format!(
+            "content operations on {what}, or operand tokens / {OPERAND_TOKENS_PER_OPERATION}"
+        ),
         configured: MAX_PAGE_OPERATIONS.to_string(),
     }
 }
@@ -190,7 +219,16 @@ impl ContentBudget {
             self.bytes_lost.load(Ordering::Relaxed),
         )
     }
-    /// Charge one page read whole: its decoded content bytes and its operations.
+    /// `(bytes, cost)` charged so far, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn spent(&self) -> (u64, u64) {
+        (
+            self.bytes.load(Ordering::Relaxed),
+            self.operations.load(Ordering::Relaxed),
+        )
+    }
+
+    /// Charge one page read whole: its decoded content bytes and what its content cost.
     pub(crate) fn charge(&self, bytes: usize, operations: usize) -> Result<(), EngineError> {
         let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         self.bytes.fetch_add(wide(bytes), Ordering::Relaxed);
