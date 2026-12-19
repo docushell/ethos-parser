@@ -206,6 +206,23 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   instructions fall 12% to 38%. No rule changes and no output moves: `extract`, Markdown and
   `overlay` are byte-identical, old build against new, on 13,878 PDFs, and on the largest files
   instructions are within 0.7% and peak memory within 1.7%.
+- **The bar-chart rule stops comparing a chart's bars, colours, cells and charts pair by pair**,
+  where it took time in the square of a page's bars or charts (decision #42): each bar read every
+  bar of its colour for one drawn twice over it, and every column for the one it starts; each run
+  read every colour seen for each bar, and sorted its colours for every period it tried; each
+  series read every bar of its chart, and each group every cell; each bar's number was weighed
+  against every other's, and each category against every other for the one at a height; each
+  series read every swatch on the page, and each swatch every bar and chart of its colour; and
+  each panel of small multiples read every chart for the next one right of it, every label and
+  panel for its title, and every title in its row (decision #91). Each now looks its answer up,
+  and a table holds only the cells it prints, where it held one for every group and series. 5,000
+  charts of three bars took 42 s, and take 0.8 s; one chart of 20,000 bars, 6.6 s, and 0.9 s; a
+  row of 3,000 small multiples, 55 s, and 0.3 s; and 10,000 stacks of two segments, each its own
+  colour, or 100 rows of 100 small multiples, ran past 200 s, and take 1.0 s. Three stress pages
+  of many paths and labels are up to 0.06 s (3%) slower. No rule changes and no output moves:
+  `extract`, Markdown and `overlay` are byte-identical, old build against new, on 13,878 PDFs. On
+  real chart pages and the largest files instructions are within 0.5%, and peak memory within 1.2
+  MB on chart pages and 1.2% on the largest files.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
