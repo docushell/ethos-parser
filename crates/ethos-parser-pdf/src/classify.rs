@@ -364,8 +364,9 @@ fn tally_page(
 ) -> Result<PageTally, EngineError> {
     let mut t = PageTally::default();
 
-    let operations =
+    let (operations, cost) =
         crate::extract::page_operations_whole(doc.inner(), page_number, page_id, content)?;
+    let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(cost);
     tally_operations(&mut t, &operations)?;
 
     if let Ok(dict) = doc.inner().get_dictionary(page_id) {
@@ -387,7 +388,7 @@ fn tally_page(
             page_dict: dict,
             page_number,
             content,
-            left: crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(operations.len()),
+            left: allowance,
             drawing: Vec::new(),
             seen: std::collections::BTreeSet::new(),
         };
@@ -396,7 +397,7 @@ fn tally_page(
         t.runs = if t.text_operators == 0 {
             Some((0, 0))
         } else {
-            count_runs(doc, dict, page_number, &operations, names)
+            count_runs(doc, dict, page_number, &operations, allowance, names)
         };
     }
 
@@ -414,12 +415,13 @@ fn count_runs(
     dict: &lopdf::Dictionary,
     page_number: u32,
     operations: &[lopdf::content::Operation],
+    allowance: usize,
     xobjects: std::collections::BTreeMap<String, lopdf::ObjectId>,
 ) -> Option<(u32, u32)> {
     let content = crate::budget::ContentBudget::default();
     let fonts = crate::fonts::load_page_fonts(doc, dict).ok()?;
-    let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(operations.len());
-    let forms = crate::form_xobjects::PageForms::new(doc, dict, page_number, &content, allowance);
+    let forms =
+        crate::form_xobjects::PageForms::new(doc, dict, page_number, &content, allowance, false);
     let resolve = |id| forms.resolve(id);
     let mut interp = crate::content::Interpreter::new(&fonts)
         .with_xobjects(xobjects)
@@ -499,11 +501,17 @@ impl FormTally<'_> {
                 continue;
             };
             let label = format!("page {}, form {} {} R", self.page_number, id.0, id.1);
-            let (form_operations, bytes) =
-                crate::extract::content_operations(doc, &label, vec![id], self.left, self.content)?
-                    .ok_or_else(|| crate::budget::page_operations_past_ceiling(self.page_number))?;
-            self.left -= form_operations.len();
-            self.content.charge(bytes, form_operations.len())?;
+            let (form_operations, bytes, cost) = crate::extract::content_operations(
+                doc,
+                &label,
+                vec![id],
+                self.left,
+                self.content,
+                false,
+            )?
+            .ok_or_else(|| crate::budget::page_operations_past_ceiling(self.page_number))?;
+            self.left -= cost;
+            self.content.charge(bytes, cost)?;
             tally_operations(t, &form_operations)?;
             let resources = crate::form_xobjects::form_resources(doc, &stream.dict, self.page_dict);
             let first = self.seen.insert(id);

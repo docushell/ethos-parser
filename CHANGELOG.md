@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207, #208 and #209, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208, #209 and #210, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -150,9 +150,98 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   `endstream` could stand there, and the stream was read empty, exit 0. One that is empty reads, as
   in a file that is not encrypted. One whose data, found once an object stream gives its
   `/Length`, does not decrypt is refused, where it was read as what it says; 0.67.0 does that too.
+- **A page's operands can no longer take gigabytes** (#210). The page ceiling counted operations,
+  and one operation may carry millions of operands: 54 KB of empty arrays took 5.8 GB, and 52 KB
+  of `TJ` strings 1.7 GB, exit 0. Each number, name, bracket, dictionary delimiter and key is now
+  counted as the content is read, before `lopdf` builds any of it, and a string counts four. A page
+  costs the more of its operations and an eighth of those tokens, a form its own each time it
+  runs, and past 1,048,576 the page is refused as `resource_limit`, exit 2, as one of too many
+  operations was. Those files now take under 140 MB. The densest page of 7,209 PDFs of the corpora
+  and fixtures here holds 1,916,015 tokens, under a quarter of what a page may. The refusal reads
+  `content operations on page N, or operand tokens / 8`, where it ended at `page N`. An inline
+  image keeps only the six entries read to size it, so a dictionary of millions no longer holds
+  1.5 GB before it is refused. A dense page left for the pass that reads such pages alone is
+  charged to the document's budget once, where it was charged twice and could refuse the file. A
+  page that fails as it runs is charged too, its forms' runs with it, and content that fails as it
+  is read, a page's or a form's, is charged the bytes it decoded to and, once tokenised, what it
+  cost. Such content was never charged, so 400 pages sharing one 4 MB stream that ends in a byte the
+  tokeniser refuses were read in 45 s, exit 0; they are now refused as `resource_limit`. Content
+  left for that pass now counts toward the document's byte ceiling as it is left, beside what pages
+  charge, and that pass stops at the first page that refuses the file: 300 pages sharing one 16 MB
+  stream were read for 23 s, in 1.7 GB, before being refused, and 300 sharing one 2 MB stream past
+  the page ceiling for 16 s; both are refused in under 1 s. A file refused either way may now name
+  another ceiling than it did. A form that page read whole before another pushed it into that pass
+  is charged once, when the page is read alone, not also as it is left.
+- **A stream cut short by its failed check is counted once** (decision #183).
+  `content-stream-check-failed-short` counted a stream, and added the bytes it lost, at every
+  reading of it, not once: drawn by two pages it was two streams, and on a page dense enough to be
+  read again alone, which #210 sends more pages to, it counted twice. One such page of 1.2 KB
+  declared 2 streams and 551,424 bytes lost; it now declares its 1 stream and 275,712 bytes. No
+  output of 13,878 PDFs moves.
+- **Four shapes of page are read in one pass, where each took time in the square of its size**,
+  so a page of a few KB ran for minutes. A form drawn under many saved states copied the page's
+  state stacks at each `Do`: 100,000 of each, in 2 KB, ran past two minutes, and takes 0.2 s. Each
+  run read every open marked-content sequence: 150,000 `BMC`s and as many runs took 28 s, and take
+  0.5 s. Each `TJ` gap counted its run's characters again: one string and a million numbers took
+  34 s, and take 0.6 s. And an operation spanning many `/Contents` streams was walked again for
+  each stream ending inside it: 1,000 streams took 54 s, and take 0.5 s. Peak memory does not
+  rise, and no output moves: `extract`, Markdown and `overlay` are byte-identical, old build
+  against new, on 13,878 PDFs, and instructions on the largest files are level or lower.
+- **Figure regions are found in time `n log n`, where they took time in the square of the page's
+  paths**: clustering compared each path with every other in reach of it, and each path and each
+  cluster read every run of text on the page. One 1-point box painted 150,000 times took 31 s, and
+  takes 0.3 s; with 150,000 runs on the page, 58 s, and 0.6 s; 150,000 outlined boxes 400 points
+  square, each overlapping tens of thousands and none inside another, 16 s, and 0.5 s; and 500,000
+  boxes, which the page ceiling still admits, ran past two minutes, and take 0.8 s in 1 GB.
+  Decision #46's rule is unchanged and no output moves: `extract`, Markdown and `overlay` are
+  byte-identical, old build against new, on 13,878 PDFs, and on the largest files instructions are
+  level and peak memory at most 1.5% higher.
+- **Three more checks stop reading every earlier paint, line or run for each one**, where each took
+  time in the square of the page's paths: a fill read back through every earlier fill for the last
+  that contains it (`ruled-rects-v12`); a run of text read every paint too wide for the backdrop's
+  grid, and every paint listed in a crowded cell, for the last one touching it (decision #139); and
+  a line that might strike or underline a run (decision #154) read every vertical line for one at
+  its ends, and every run within the page's biggest em of it. The first two now ask an index of the
+  boxes before them, which reads the last few hundred one by one and builds itself only past them;
+  the third sweeps down the page. 150,000 overlapping boxes 400 points square took 7.7 s, and take
+  0.5 s; 100,000 nested frames of three lines with 100,000 runs, filled, ran past two minutes, and
+  take 2.4 s, and stroked, 99 s, and 2.6 s, or 8.4 s, and 1.4 s, with the runs invisible; and 40,000
+  underlined words beside one 500-point letter, 3.3 s, and 1.9 s. No rule changes and no output
+  moves: `extract`, Markdown and `overlay` are byte-identical, old build against new, on 13,878
+  PDFs, and on the largest files instructions are at most 0.3% higher and peak memory within 1.1%.
+- **The bar-chart rule stops reading every label for each bar, group and legend entry**, where it
+  took time in the square of the page's labels and bars (decision #42): each segment read every
+  label for a number set on it, and a single bar every label for one past its end; each group read
+  every label for the categories at its base, and each category every bar for one it is set on
+  (decision #86); and each legend swatch read every label for a name beside it, for the lines that
+  name wraps onto and for text between it and its chart, and every bar and dot for the next entry
+  its name runs into (decision #88). Each now asks an index of boxes round the page's labels, and
+  of its bars, built once a page. 40 rows of 290 bars, each with its number and its category, took
+  75 s, and take 1.0 s; 10,000 legend entries over one chart, 20 s, and 1.3 s; and 200,000 boxes
+  among 100,000 words, 21.6 s, and 2.8 s, or 11.8 s, and 3.7 s, set in stripes. On real chart pages
+  instructions fall 12% to 38%. No rule changes and no output moves: `extract`, Markdown and
+  `overlay` are byte-identical, old build against new, on 13,878 PDFs, and on the largest files
+  instructions are within 0.7% and peak memory within 1.7%.
+- **The bar-chart rule stops comparing a chart's bars, colours, cells and charts pair by pair**,
+  where it took time in the square of a page's bars or charts (decision #42): each bar read every
+  bar of its colour for one drawn twice over it, and every column for the one it starts; each run
+  read every colour seen for each bar, and sorted its colours for every period it tried; each
+  series read every bar of its chart, and each group every cell; each bar's number was weighed
+  against every other's, and each category against every other for the one at a height; each
+  series read every swatch on the page, and each swatch every bar and chart of its colour; and
+  each panel of small multiples read every chart for the next one right of it, every label and
+  panel for its title, and every title in its row (decision #91). Each now looks its answer up,
+  and a table holds only the cells it prints, where it held one for every group and series. 5,000
+  charts of three bars took 42 s, and take 0.8 s; one chart of 20,000 bars, 6.6 s, and 0.9 s; a
+  row of 3,000 small multiples, 55 s, and 0.3 s; and 10,000 stacks of two segments, each its own
+  colour, or 100 rows of 100 small multiples, ran past 200 s, and take 1.0 s. Three stress pages
+  of many paths and labels are up to 0.06 s (3%) slower. No rule changes and no output moves:
+  `extract`, Markdown and `overlay` are byte-identical, old build against new, on 13,878 PDFs. On
+  real chart pages and the largest files instructions are within 0.5%, and peak memory within 1.2
+  MB on chart pages and 1.2% on the largest files.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
-  changes no output of 15,090 local PDFs. No rule id, shape or profile field moves.
+  and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

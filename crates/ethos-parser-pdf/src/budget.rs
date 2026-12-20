@@ -27,18 +27,23 @@
 //! | ceiling | the census's largest | margin |
 //! |---|---:|---:|
 //! | [`MAX_DECODED_BYTES`], one stream or one page's content | 4.2 MB | 16x |
-//! | [`MAX_PAGE_OPERATIONS`] | 166,960 | 6x |
-//! | [`MAX_DOCUMENT_OPERATIONS`] | 5,737,203 | 6x |
+//! | [`MAX_PAGE_OPERATIONS`] | 753,514 | 1.4x |
+//! | tokens, [`MAX_PAGE_OPERATIONS`] x [`OPERAND_TOKENS_PER_OPERATION`] | 1,916,015 | 4.4x |
+//! | [`MAX_DOCUMENT_OPERATIONS`], as [`content_cost`] | 5,792,679 | 5.8x |
 //! | [`MAX_DOCUMENT_CONTENT_BYTES`] | 58 MB | 18x |
 //! | [`MAX_OPEN_READS`], times the file's size | 7.9 | 4x |
 //! | [`MAX_PREDICTOR_ROW`], which is not decoded | 15.5 KB | 67x |
 //!
-//! The last two come from a later census, of 7,199 files.
+//! The last two come from a later census, of 7,199 files, and the rows on content operations and
+//! tokens from one of 7,209 (decision #210), which found a page far denser than the first census's
+//! 166,960 operations.
 //!
 //! Constants, not profile fields: a caller cannot move them, so `parser_version` is their identity,
 //! as it is `zip::MAX_INFLATED_BYTES`'s in the office reader.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 
 use ethos_parser_core::EngineError;
 use lopdf::Object;
@@ -61,19 +66,37 @@ pub(crate) const FREE_OPEN_READS: usize = 1 << 20;
 /// 15.5 KB. A stream with a wider one is read as one that did not decode, not refused by name.
 const MAX_PREDICTOR_ROW: usize = 1 << 20;
 
-/// A ceiling on the operations one page's content holds, counted as they are tokenised, before
-/// `lopdf` builds its larger copy. The densest real page read here holds 166,960 and costs 162 MiB
-/// to extract; a page at the ceiling costs about 650 MiB.
+/// A ceiling on what one page's content costs ([`content_cost`]), counted as it is tokenised,
+/// before `lopdf` builds its larger copy. The densest page of 7,209 real files holds 753,514
+/// operations, in a file that takes 745 MB to extract. A page of `0 w` at the ceiling takes 646 MB.
 pub(crate) const MAX_PAGE_OPERATIONS: usize = 1 << 20;
 
-/// Pages holding more operations than this are not read in parallel with the others: they are
-/// left, and read afterwards one at a time, so a document of dense pages costs one dense page
-/// whatever the host's core count. Three of the census's 3,370 pages are this dense.
+/// How many operand tokens content may hold for each operation it may hold (decision #210). A
+/// token is each number, name, boolean, null and reference, each array's two brackets, each
+/// dictionary's two delimiters and each dictionary key; a string counts four. `lopdf` keeps a
+/// token in at most about 390 bytes: an object is 120, and an empty array, two tokens, about 750,
+/// since `nom`'s `many0` makes room for four objects in it. The engine keeps about 1 KB beside
+/// each string a `TJ` array shows. So a page holds at most 8,388,608, 4.4 times the 1,916,015 of
+/// the densest page of 7,209 real files, whose file takes 488 MB to extract, and a page at the
+/// ceiling takes at most about 3.3 GB, or 3.8 GB with its operations at theirs too.
+pub(crate) const OPERAND_TOKENS_PER_OPERATION: usize = 8;
+
+/// What holding `operations` that carry `tokens` operand tokens costs, in operations: the more of
+/// the operations and one for every [`OPERAND_TOKENS_PER_OPERATION`] tokens. Every allowance and
+/// ceiling on operations is one on this, so each bounds operands too. Real pages reach about 15
+/// tokens an operation; the costliest, 753,514, is bounded by its operations.
+pub(crate) fn content_cost(operations: usize, tokens: usize) -> usize {
+    operations.max(tokens.div_ceil(OPERAND_TOKENS_PER_OPERATION))
+}
+
+/// Pages costing more than this ([`content_cost`]) are not read in parallel with the others: they
+/// are left, and read afterwards one at a time, so a document of dense pages costs one dense page
+/// whatever the host's core count. 51 pages of 1,630 real files are this dense.
 pub(crate) const HEAVY_PAGE_OPERATIONS: usize = 1 << 16;
 
-/// A ceiling on the operations one reading of a document's pages holds, every page together.
-/// Pages may share one content stream, so without it a 5 KB file of a thousand pages each drawing
-/// one dense stream is read a thousand times.
+/// A ceiling on what one reading of a document's pages costs ([`content_cost`]), every page
+/// together. Pages may share one content stream, so without it a 5 KB file of a thousand pages each
+/// drawing one dense stream is read a thousand times.
 pub(crate) const MAX_DOCUMENT_OPERATIONS: u64 = 1 << 25;
 
 /// A ceiling on the content bytes one reading of a document's pages decodes, every page together.
@@ -139,10 +162,18 @@ pub(crate) fn stream_past_ceiling(what: String) -> EngineError {
     }
 }
 
-/// The refusal for a page whose content holds more than [`MAX_PAGE_OPERATIONS`] operations.
+/// The refusal for a page whose content, its forms' runs included, costs more than
+/// [`MAX_PAGE_OPERATIONS`] ([`content_cost`]).
 pub(crate) fn page_operations_past_ceiling(page_number: u32) -> EngineError {
+    content_past_ceiling(format!("page {page_number}"))
+}
+
+/// [`page_operations_past_ceiling`] for `what`.
+pub(crate) fn content_past_ceiling(what: String) -> EngineError {
     EngineError::ResourceLimit {
-        limit: format!("content operations on page {page_number}"),
+        limit: format!(
+            "content operations on {what}, or operand tokens / {OPERAND_TOKENS_PER_OPERATION}"
+        ),
         configured: MAX_PAGE_OPERATIONS.to_string(),
     }
 }
@@ -156,41 +187,91 @@ pub(crate) fn page_operations_past_ceiling(page_number: u32) -> EngineError {
 /// is spent stops at once. Pages run in parallel, so which page crossed is timing; that the
 /// document crosses is not — a page stops early only once the budget is already spent — so the
 /// refusal, [`ContentBudget::refusal`], names the document and never a page.
+///
+/// **A page left to be read again alone is held apart** ([`ContentBudget::set_aside`]): what it
+/// decoded counts toward the byte ceiling at once, on its own tally, so the parallel read stops
+/// for it too, and is charged once more only when the page is read whole. A page that may be
+/// left holds its forms apart as it reads them, and releases them as it charges them, once read
+/// through ([`ContentBudget::release`]).
 #[derive(Debug, Default)]
 pub(crate) struct ContentBudget {
     operations: AtomicU64,
     bytes: AtomicU64,
-    /// Content streams whose deflate data reached its end and whose Adler-32 check failed with
-    /// bytes already returned, so `lopdf` kept a short buffer (decision #183).
-    checks_failed: AtomicU64,
-    /// The bytes those streams lost between them: what the data inflates to, less what `lopdf`
-    /// kept.
-    bytes_lost: AtomicU64,
+    /// The bytes decoded for content left to be read again alone, page or form.
+    aside: AtomicU64,
+    /// Each content stream whose deflate data reached its end and whose Adler-32 check failed
+    /// with bytes already returned, so `lopdf` kept a short buffer (decision #183), and the bytes
+    /// it lost: what the data inflates to, less what `lopdf` kept.
+    checks_failed: Mutex<BTreeMap<lopdf::ObjectId, usize>>,
 }
 
 impl ContentBudget {
-    /// Record one content stream `lopdf` returned short of a failed check, losing `lost` bytes
-    /// (decision #183).
+    /// Record content stream `id`, which `lopdf` returned short of a failed check, losing `lost`
+    /// bytes (decision #183). Once per stream, however often it is read: a page read again alone,
+    /// a form drawn again, a stream shared by pages.
     ///
     /// **On the budget rather than threaded back through four return types**, because this is the
     /// one thing the budget already is: a per-reading tally every content stream of every page and
     /// form XObject can reach, whichever thread reads it. It charges nothing and refuses nothing —
     /// a failed check is declared, never a refusal (`docs/OPEN-WORK.md` §6).
-    pub(crate) fn note_check_failed(&self, lost: usize) {
-        self.checks_failed.fetch_add(1, Ordering::Relaxed);
-        self.bytes_lost
-            .fetch_add(u64::try_from(lost).unwrap_or(u64::MAX), Ordering::Relaxed);
+    pub(crate) fn note_check_failed(&self, id: lopdf::ObjectId, lost: usize) {
+        self.checks_failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(id, lost);
     }
 
     /// `(streams, bytes lost)` for [`Self::note_check_failed`], read once when the document's
     /// limitations are built.
     pub(crate) fn failed_checks(&self) -> (u64, u64) {
+        let failed = self
+            .checks_failed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
+        let lost = failed
+            .values()
+            .fold(0, |sum: u64, &n| sum.saturating_add(wide(n)));
+        (wide(failed.len()), lost)
+    }
+
+    /// Hold apart `bytes` decoded for content left to be read again alone, and refuse as
+    /// [`Self::refusal`] does.
+    ///
+    /// **Counted, not charged**: the reading that keeps the content charges it, so a document
+    /// that reads is charged what it decoded once. Held apart, they count toward the byte
+    /// ceiling without waiting for that reading. They never exceed what it charges — it decodes
+    /// the same streams, and the forms before them — so a document they stop was going to cross
+    /// the ceiling read whole.
+    pub(crate) fn set_aside(&self, bytes: usize) -> Result<(), EngineError> {
+        self.aside
+            .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+        self.refusal()
+    }
+
+    /// Release `bytes` held apart for forms of a page then read through, which charges them
+    /// itself: only what is left to be read again stays held apart.
+    pub(crate) fn release(&self, bytes: usize) {
+        self.aside
+            .fetch_sub(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
+    }
+
+    /// The bytes held apart so far, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn set_aside_so_far(&self) -> u64 {
+        self.aside.load(Ordering::Relaxed)
+    }
+
+    /// `(bytes, cost)` charged so far, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn spent(&self) -> (u64, u64) {
         (
-            self.checks_failed.load(Ordering::Relaxed),
-            self.bytes_lost.load(Ordering::Relaxed),
+            self.bytes.load(Ordering::Relaxed),
+            self.operations.load(Ordering::Relaxed),
         )
     }
-    /// Charge one page read whole: its decoded content bytes and its operations.
+
+    /// Charge one page read whole: its decoded content bytes and what its content cost.
     pub(crate) fn charge(&self, bytes: usize, operations: usize) -> Result<(), EngineError> {
         let wide = |n: usize| u64::try_from(n).unwrap_or(u64::MAX);
         self.bytes.fetch_add(wide(bytes), Ordering::Relaxed);
@@ -208,7 +289,9 @@ impl ContentBudget {
                 configured: MAX_DOCUMENT_OPERATIONS.to_string(),
             });
         }
-        if self.bytes.load(Ordering::Relaxed) > MAX_DOCUMENT_CONTENT_BYTES {
+        if self.bytes.load(Ordering::Relaxed) > MAX_DOCUMENT_CONTENT_BYTES
+            || self.aside.load(Ordering::Relaxed) > MAX_DOCUMENT_CONTENT_BYTES
+        {
             return Err(EngineError::ResourceLimit {
                 limit: "decoded content bytes in the document's pages".into(),
                 configured: MAX_DOCUMENT_CONTENT_BYTES.to_string(),
@@ -257,6 +340,23 @@ mod tests {
             .expect("exactly at the ceiling");
         assert_eq!(
             limit_of(bytes.charge(1, 0).expect_err("one past it")),
+            (
+                "decoded content bytes in the document's pages".to_string(),
+                MAX_DOCUMENT_CONTENT_BYTES.to_string()
+            )
+        );
+
+        // Held apart, the same ceiling on their own tally, beside bytes charged that it does not add
+        // to: what is held apart is charged again when it is read.
+        let aside = ContentBudget::default();
+        aside
+            .charge(wide(MAX_DOCUMENT_CONTENT_BYTES), 0)
+            .expect("charged to it");
+        aside
+            .set_aside(wide(MAX_DOCUMENT_CONTENT_BYTES))
+            .expect("and held apart to it");
+        assert_eq!(
+            limit_of(aside.set_aside(1).expect_err("one past it")),
             (
                 "decoded content bytes in the document's pages".to_string(),
                 MAX_DOCUMENT_CONTENT_BYTES.to_string()

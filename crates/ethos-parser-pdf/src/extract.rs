@@ -884,6 +884,17 @@ struct PageYield {
     recognized_under_text: u32,
 }
 
+/// Whether `e` fails its page alone (decision #197): what the page holds that cannot be read. A
+/// budget, encryption or I/O is the document's, and refuses it.
+fn fails_page_alone(e: &EngineError) -> bool {
+    matches!(
+        e,
+        EngineError::Unsupported { .. }
+            | EngineError::Malformed { .. }
+            | EngineError::MissingPart { .. }
+    )
+}
+
 /// One page's whole extraction, exactly the body the sequential loop ran, with two
 /// differences that the fold undoes: ids come from a page-local allocator (rewritten
 /// into the document-global sequence afterwards), and cross-page accumulators are
@@ -984,7 +995,8 @@ fn extract_page(
         let fonts = load_page_fonts(doc, page_dict)?;
         describe_fonts(fonts.values(), &mut composite_fonts, &mut font_limitations);
 
-        let Some(operations) = page_operations(doc.inner(), page_number, page_id, content, limit)?
+        let Some((operations, bytes, cost)) =
+            page_operations(doc.inner(), page_number, page_id, content, limit)?
         else {
             return Ok(None);
         };
@@ -996,9 +1008,17 @@ fn extract_page(
         // `docs/30-FORM-XOBJECTS-SCOPE.md` §5. The forms the page draws, resolved as it draws
         // them, within what is left of its operation allowance; a page they push past it is read
         // again alone, and refused there under the page ceiling.
-        let allowance = limit.saturating_sub(operations.len());
-        let forms =
-            crate::form_xobjects::PageForms::new(doc, page_dict, page_number, content, allowance);
+        let allowance = limit.saturating_sub(cost);
+        // Read again alone if it is pushed past `limit`, so what it decodes is held apart till then.
+        let again = limit < crate::budget::MAX_PAGE_OPERATIONS;
+        let forms = crate::form_xobjects::PageForms::new(
+            doc,
+            page_dict,
+            page_number,
+            content,
+            allowance,
+            again,
+        );
         let resolve = |id| forms.resolve(id);
         // Decision #139: the names the page's `/Properties` give layers a viewer does not show.
         let resources = page_resources(doc.inner(), page_dict);
@@ -1011,11 +1031,24 @@ fn extract_page(
             .with_layers(layers)
             .with_plain_states(plain)
             .with_colour_spaces(spaces);
-        match interp.run(&operations) {
-            Err(_) if interp.form_ops_exhausted => return Ok(None),
-            outcome => outcome?,
+        let outcome = interp.run(&operations);
+        if outcome.is_err() && interp.form_ops_exhausted {
+            // Its own bytes held apart beside its forms', as `content_operations` holds a page's,
+            // where it is read again; at the page ceiling it is refused, and read no more.
+            if again {
+                content.set_aside(bytes)?;
+            }
+            return Ok(None);
         }
-        content.charge(0, interp.form_ops_run)?;
+        // Charged once read, so a page left for the pass alone is charged there only, and charged
+        // ahead of its own error: decision #197 fails that page alone, and pages sharing one dense
+        // stream that fails at its end would otherwise be read past every document ceiling.
+        content.release(forms.held());
+        content.charge(
+            bytes.saturating_add(forms.held()),
+            cost.saturating_add(interp.form_ops_run),
+        )?;
+        outcome?;
         for form in forms.drawn() {
             describe_fonts(
                 form.fonts.values(),
@@ -3360,20 +3393,32 @@ fn extract_counted(
         })
         .collect::<Vec<_>>()
         .into_iter()
-        .map(|(page_number, page_id, outcome)| {
-            let outcome = outcome.map(|result| match result {
-                Ok(Some(page)) => Ok(page),
-                Ok(None) => read(
-                    page_number,
-                    page_id,
-                    crate::budget::MAX_PAGE_OPERATIONS,
-                    None,
-                    false,
-                )?
-                .ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number)),
-                Err(e) => Err(e),
+        .scan(false, |refused, (page_number, page_id, outcome)| {
+            let outcome = outcome.and_then(|result| match result {
+                Ok(Some(page)) => Some(Ok(page)),
+                // Not read again after a page that refuses the document, which is refused there
+                // whatever this page holds (decision #197): a page past the page ceiling is not
+                // charged, so pages sharing its stream would each be read to it in turn. The
+                // loop below returns at that page, so this one is never looked at.
+                Ok(None) if *refused => None,
+                Ok(None) => Some(
+                    read(
+                        page_number,
+                        page_id,
+                        crate::budget::MAX_PAGE_OPERATIONS,
+                        None,
+                        false,
+                    )
+                    .and_then(|page| {
+                        page.ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number))
+                    }),
+                ),
+                Err(e) => Some(Err(e)),
             });
-            (page_number, outcome)
+            if let Some(Err(e)) = &outcome {
+                *refused |= !fails_page_alone(e);
+            }
+            Some((page_number, outcome))
         })
         .collect();
 
@@ -3557,13 +3602,13 @@ fn extract_counted(
         let mut y = match result {
             Ok(y) => y,
             Err(e) => {
+                if !fails_page_alone(&e) {
+                    return Err(e);
+                }
                 let code = ethos_parser_core::codes::PAGE_NOT_READ.to_string();
                 let state = match &e {
                     EngineError::Unsupported { .. } => PageState::Unsupported(code),
-                    EngineError::Malformed { .. } | EngineError::MissingPart { .. } => {
-                        PageState::Failed(code)
-                    }
-                    _ => return Err(e),
+                    _ => PageState::Failed(code),
                 };
                 limitations.push(lim::page_not_read(page_number, &e));
                 page_states.push(PageStateEntry {
@@ -4382,12 +4427,19 @@ pub(crate) fn per_page_table_diagnostics(
                 })?;
         let geom = PageGeometry::resolve(doc, page_dict)?;
         let fonts = load_page_fonts(doc, page_dict)?;
-        let operations = page_operations_whole(doc.inner(), page_number, page_id, &content)?;
+        let (operations, cost) =
+            page_operations_whole(doc.inner(), page_number, page_id, &content)?;
         let xobjects = crate::images::page_xobjects(doc.inner(), page_dict);
         // The forms the page draws, as `extract_page` runs them.
-        let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(operations.len());
-        let forms =
-            crate::form_xobjects::PageForms::new(doc, page_dict, page_number, &content, allowance);
+        let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(cost);
+        let forms = crate::form_xobjects::PageForms::new(
+            doc,
+            page_dict,
+            page_number,
+            &content,
+            allowance,
+            false,
+        );
         let resolve = |id| forms.resolve(id);
         let mut interp = Interpreter::new(&fonts)
             .with_xobjects(xobjects)
@@ -4812,36 +4864,31 @@ fn run_findings(
 ///
 /// # What a page may cost (review 2026-09-25)
 ///
-/// `Ok(None)` when the page holds more than `limit` operations, counted as they are tokenised, so
-/// no more than `limit` ever exist. A caller reading pages in parallel passes
+/// `Ok(None)` when the page costs more than `limit` ([`crate::budget::content_cost`]), counted as
+/// it is tokenised, so no more than `limit` ever exist. A caller reading pages in parallel passes
 /// [`crate::budget::HEAVY_PAGE_OPERATIONS`] and reads such a page again alone; every other caller
-/// goes through [`page_operations_whole`]. A page read whole is charged to `budget`.
+/// goes through [`page_operations_whole`]. Given back with the bytes they decoded to and what they
+/// cost, and not charged: the caller charges `budget` once it has read the page whole.
 pub(crate) fn page_operations(
     doc: &lopdf::Document,
     page_number: u32,
     page_id: lopdf::ObjectId,
     budget: &crate::budget::ContentBudget,
     limit: usize,
-) -> Result<Option<Vec<lopdf::content::Operation>>, EngineError> {
+) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
     budget.refusal()?;
     let label = format!("page {page_number}");
-    let Some((operations, bytes)) =
-        content_operations(doc, &label, page_contents(doc, page_id), limit, budget)?
-    else {
-        return Ok(None);
-    };
-    budget.charge(bytes, operations.len())?;
-    Ok(Some(operations))
+    let again = limit < crate::budget::MAX_PAGE_OPERATIONS;
+    content_operations(
+        doc,
+        &label,
+        page_contents(doc, page_id),
+        limit,
+        budget,
+        again,
+    )
 }
 
-/// The operations of `streams` joined, as [`page_operations`] reads a page's `/Contents`, beside
-/// the bytes they decoded to, or `Ok(None)` past `limit` operations. `label` names them in a
-/// refusal — `page 3`, or `page 3, form 12 0 R` (`docs/30-FORM-XOBJECTS-SCOPE.md` §5) — and
-/// nothing is charged: the caller charges.
-///
-/// # Errors
-///
-/// As [`page_operations`].
 /// The filters whose partial decode [`content_operations`] checks for: **all three `lopdf`
 /// implements** (decision #180).
 ///
@@ -4867,13 +4914,51 @@ fn early_change(stream: &lopdf::Stream) -> bool {
         != Some(0)
 }
 
+/// The operations of `streams` joined, as [`page_operations`] reads a page's `/Contents`, beside
+/// the bytes they decoded to and what they cost, or `Ok(None)` when they cost more than `limit`
+/// ([`crate::budget::content_cost`]). `label` names them in a refusal — `page 3`, or `page 3, form
+/// 12 0 R` (`docs/30-FORM-XOBJECTS-SCOPE.md` §5). Read whole, nothing is charged: the caller
+/// charges once it keeps them. Failing, they are charged here; past `limit`, what they decoded is
+/// held apart ([`crate::budget::ContentBudget::set_aside`]) where they are read `again`, and
+/// nothing is counted where the caller refuses them.
+///
+/// # Errors
+///
+/// As [`page_operations`].
 pub(crate) fn content_operations(
     doc: &lopdf::Document,
     label: &str,
     streams: Vec<lopdf::ObjectId>,
     limit: usize,
     budget: &crate::budget::ContentBudget,
-) -> Result<Option<(Vec<lopdf::content::Operation>, usize)>, EngineError> {
+    again: bool,
+) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
+    let mut spent = (0, 0);
+    let read = read_content_operations(doc, label, streams, limit, budget, &mut spent);
+    // Streams that fail are charged here, ahead of their error, what they decoded to and, once
+    // tokenised, what they cost: decision #197 reads on past a page that fails, so pages sharing
+    // one stream that fails would otherwise decode it past every document ceiling. A stream that
+    // fails in the tokeniser is charged its bytes alone, which its tokens cannot outnumber.
+    match &read {
+        Err(_) => budget.charge(spent.0, spent.1)?,
+        // Streams past `limit` read again alone are charged then: held apart until that reading,
+        // so content left for the serial pass stops the parallel one too.
+        Ok(None) if again => budget.set_aside(spent.0)?,
+        Ok(_) => {}
+    }
+    read
+}
+
+/// [`content_operations`], keeping in `spent` the bytes its streams decoded to and, once
+/// tokenised, what they cost.
+fn read_content_operations(
+    doc: &lopdf::Document,
+    label: &str,
+    streams: Vec<lopdf::ObjectId>,
+    limit: usize,
+    budget: &crate::budget::ContentBudget,
+    spent: &mut (usize, usize),
+) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
     use crate::budget::{NotDecoded, MAX_DECODED_BYTES};
     use crate::tagging::Inflation;
     let past_ceiling = || crate::budget::stream_past_ceiling(format!("{label}'s content streams"));
@@ -4960,7 +5045,7 @@ pub(crate) fn content_operations(
                 // Decision #183. Declared, not refused: the bytes `lopdf` returned are still what
                 // the page is read from, and refusing would take away a document that reads.
                 Inflation::EndsCheckFailedShort { kept, whole } => {
-                    budget.note_check_failed(whole.saturating_sub(kept));
+                    budget.note_check_failed(id, whole.saturating_sub(kept));
                 }
                 Inflation::Ends => {}
             }
@@ -4994,6 +5079,7 @@ pub(crate) fn content_operations(
             }
         };
         decoded_bytes += bytes.len();
+        spent.0 = decoded_bytes;
         // A stream of nothing but comments and whitespace draws nothing: PDF 32000-1 §7.2.4 reads
         // a comment as whitespace. `lopdf`'s grammar takes a comment only where the next token
         // follows its line break, so joined to the stream after it, it drops the rest of the page;
@@ -5031,6 +5117,7 @@ pub(crate) fn content_operations(
     let Some(tokens) = tokens else {
         return Ok(None);
     };
+    spent.1 = tokens.cost();
     crate::tagging::read_as_rendered(&content, &tokens, &ends).map_err(|detail| {
         EngineError::Malformed {
             what: "content stream".into(),
@@ -5043,20 +5130,23 @@ pub(crate) fn content_operations(
             detail: format!("{label}: {e}"),
         })?;
     crate::tagging::agrees_with_lopdf(&tokens, &decoded.operations).map_err(on_page)?;
-    Ok(Some((decoded.operations, decoded_bytes)))
+    Ok(Some((decoded.operations, decoded_bytes, tokens.cost())))
 }
 
 /// [`page_operations`] for a caller reading one page at a time: every page is read, up to
-/// [`crate::budget::MAX_PAGE_OPERATIONS`], and past it refused naming the page.
+/// [`crate::budget::MAX_PAGE_OPERATIONS`], and past it refused naming the page; charged to
+/// `budget`, and given back with what it cost.
 pub(crate) fn page_operations_whole(
     doc: &lopdf::Document,
     page_number: u32,
     page_id: lopdf::ObjectId,
     budget: &crate::budget::ContentBudget,
-) -> Result<Vec<lopdf::content::Operation>, EngineError> {
+) -> Result<(Vec<lopdf::content::Operation>, usize), EngineError> {
     let limit = crate::budget::MAX_PAGE_OPERATIONS;
-    page_operations(doc, page_number, page_id, budget, limit)?
-        .ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number))
+    let (operations, bytes, cost) = page_operations(doc, page_number, page_id, budget, limit)?
+        .ok_or_else(|| crate::budget::page_operations_past_ceiling(page_number))?;
+    budget.charge(bytes, cost)?;
+    Ok((operations, cost))
 }
 
 /// `lopdf`'s `get_page_contents`, and a `/Contents` that names a dictionary, which it skips without
@@ -6788,5 +6878,279 @@ mod tests {
             .flat_map(|p| p.runs.iter().map(|r| r.text.as_str()))
             .collect();
         assert_eq!(texts, ["page0", "page1"]);
+    }
+
+    /// **A page its forms push out of the parallel read is charged once, by the read alone.**
+    ///
+    /// The page draws a small form, then one of more operations than a page read in parallel may
+    /// run, so it is left and read again alone, and is charged what that one reading decoded and
+    /// ran: its own 13 bytes and two operations, and the forms' bytes and operations. The failures
+    /// this catches: the page, or the small form decoded whole before it was left, charged in the
+    /// parallel read too.
+    #[test]
+    fn a_page_read_again_alone_is_charged_once() {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        let ops = crate::budget::HEAVY_PAGE_OPERATIONS + 1;
+        let small = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            },
+            b"0 g ".repeat(10),
+        ));
+        let form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            },
+            b"0 g ".repeat(ops),
+        ));
+        let content = doc.add_object(Stream::new(dictionary! {}, b"/Fs Do /Fm Do".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "XObject" => dictionary! { "Fs" => small, "Fm" => form } },
+            "Contents" => content,
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+
+        let budget = crate::budget::ContentBudget::default();
+        extract_counted(&doc, &profile, &budget, None, None, None).expect("reads alone");
+        let ops = u64::try_from(ops).expect("64-bit");
+        assert_eq!(budget.spent(), (13 + 40 + 4 * ops, 2 + 10 + ops));
+        assert_eq!(
+            budget.set_aside_so_far(),
+            40 + 4 * ops + 13,
+            "the forms, then the page that draws them, held apart as the parallel pass left them"
+        );
+    }
+
+    /// **What is held apart is only what is left to be read again, once.**
+    ///
+    /// A page read whole in the parallel pass charges its form and holds nothing apart; a page
+    /// past the page ceiling, by its own content or by its form's, is held apart as the parallel
+    /// pass left it and refused in the serial pass, not held apart again. The failures this
+    /// catches: a read page's form left held apart or not charged, and a refused page held apart
+    /// twice, which can name the byte ceiling for the page ceiling.
+    #[test]
+    fn what_is_held_apart_is_what_is_left_to_be_read_again_once() {
+        let read = |doc: &Document| {
+            let budget = crate::budget::ContentBudget::default();
+            let refused =
+                extract_counted(doc, &Profile::default(), &budget, None, None, None).err();
+            (refused, budget.set_aside_so_far(), budget.spent())
+        };
+        let (refused, aside, spent) = read(&page_drawing(&[b"/Fm Do"], b"0 g "));
+        assert!(refused.is_none(), "{refused:?}");
+        assert_eq!((aside, spent), (0, (6 + 4, 2)));
+
+        let past = crate::budget::MAX_PAGE_OPERATIONS + 1;
+        let (refused, aside, _) = read(&page_drawing(&[&b"n ".repeat(past)], b""));
+        let e = refused.expect("refused past the page ceiling");
+        assert!(
+            e.to_string().contains("content operations on page 1"),
+            "{e}"
+        );
+        assert_eq!(aside, 2 * u64::try_from(past).expect("64-bit"));
+
+        let (refused, aside, _) = read(&page_drawing(&[b"/Fm Do"], &b"0 g ".repeat(past)));
+        let e = refused.expect("refused past the page ceiling");
+        assert!(e.to_string().contains("on page 1"), "{e}");
+        assert_eq!(aside, 4 * u64::try_from(past).expect("64-bit") + 6);
+    }
+
+    /// **Content left for the serial pass is held apart as the parallel pass leaves it**, so that
+    /// pass stops for it at the byte ceiling too, and is charged once, when it is read whole.
+    ///
+    /// Not counted where it was left, pages sharing one dense stream each decoded it in the
+    /// parallel pass with nothing to stop them. The failures this catches: nothing held apart,
+    /// and a page read whole charged twice.
+    #[test]
+    fn content_left_for_the_serial_pass_is_held_apart() {
+        let ops = crate::budget::HEAVY_PAGE_OPERATIONS + 1;
+        let doc = page_drawing(&[&b"0 w ".repeat(ops)], b"");
+        let budget = crate::budget::ContentBudget::default();
+        extract_counted(&doc, &Profile::default(), &budget, None, None, None).expect("reads alone");
+        let ops = u64::try_from(ops).expect("64-bit");
+        assert_eq!(budget.set_aside_so_far(), 4 * ops);
+        assert_eq!(budget.spent(), (4 * ops, ops));
+    }
+
+    /// **The serial pass stops at a page that refuses the document.**
+    ///
+    /// A page past the page ceiling refuses the document (decision #197) and is not charged, so
+    /// read on, pages sharing its stream would each be read to the ceiling in turn. The page after
+    /// it here fails only once it is read whole, which charges it, so nothing charged is the page
+    /// not read. The failure this catches: the pass reading on.
+    #[test]
+    fn the_serial_pass_stops_at_a_page_that_refuses_the_document() {
+        let past = b"n ".repeat(crate::budget::MAX_PAGE_OPERATIONS + 1);
+        let dense = [
+            b"0 w ".repeat(crate::budget::HEAVY_PAGE_OPERATIONS + 1),
+            b"(ab".to_vec(),
+        ]
+        .concat();
+        let doc = pages_drawing(&[&[&past], &[&dense, b"c) Tj"]], b"");
+        let budget = crate::budget::ContentBudget::default();
+        let e = extract_counted(&doc, &Profile::default(), &budget, None, None, None)
+            .expect_err("refused at page 1");
+        assert!(
+            e.to_string().contains("content operations on page 1"),
+            "{e}"
+        );
+        assert_eq!(budget.spent(), (0, 0));
+    }
+
+    /// One page whose `/Contents` are `streams`, and whose `/Fm` draws `form`.
+    fn page_drawing(streams: &[&[u8]], form: &[u8]) -> Document {
+        pages_drawing(&[streams], form)
+    }
+
+    /// A page for each of `pages`, whose `/Contents` are its streams, and whose `/Fm` draws `form`.
+    fn pages_drawing(pages: &[&[&[u8]]], form: &[u8]) -> Document {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = lopdf::Document::with_version("1.7");
+        // First, so the form is object 2, as the tests' refusals name it.
+        let parent = doc.new_object_id();
+        let form = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            },
+            form.to_vec(),
+        ));
+        let kids: Vec<Object> = pages
+            .iter()
+            .map(|streams| {
+                let contents: Vec<Object> = streams
+                    .iter()
+                    .map(|s| {
+                        Object::Reference(doc.add_object(Stream::new(dictionary! {}, s.to_vec())))
+                    })
+                    .collect();
+                Object::Reference(doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => parent,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "Resources" => dictionary! { "XObject" => dictionary! { "Fm" => form } },
+                    "Contents" => contents,
+                }))
+            })
+            .collect();
+        let count = i64::try_from(kids.len()).expect("a few pages");
+        doc.objects.insert(
+            parent,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => parent });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        Document::open_bytes(&bytes, &Profile::default()).expect("opens")
+    }
+
+    /// **Content that fails as it is read is charged what it decoded to, and what its tokens
+    /// cost once they are counted.**
+    ///
+    /// Decision #197 fails such a page alone and reads on, so uncharged, a thousand pages sharing
+    /// one stream that fails would decode it past every document ceiling. Three places it fails:
+    /// the tokeniser, charged its bytes alone; a string that runs from one stream into the next,
+    /// refused once its tokens are counted (`0` and the string, five, under its two operations);
+    /// and a form the tokeniser refuses, charged beside the page that draws it. The failure this
+    /// catches: a stream that fails charged nothing.
+    #[test]
+    fn content_that_fails_as_it_is_read_is_charged() {
+        let profile = Profile::default();
+        let read = |doc: &Document| {
+            let budget = crate::budget::ContentBudget::default();
+            let e = extract_counted(doc, &profile, &budget, None, None, None)
+                .expect_err("the page fails");
+            assert!(
+                matches!(
+                    e,
+                    EngineError::Malformed { .. } | EngineError::Unsupported { .. }
+                ),
+                "{e}"
+            );
+            (e.to_string(), budget.spent())
+        };
+
+        let (e, spent) = read(&page_drawing(&[b"0 w ]"], b""));
+        assert!(e.contains("cannot be parsed past byte"), "{e}");
+        assert_eq!(spent, (5, 0));
+
+        let (e, spent) = read(&page_drawing(&[b"0 w (ab", b"c) Tj"], b""));
+        assert!(e.contains("ends inside a string"), "{e}");
+        assert_eq!(spent, (12, 2));
+
+        let (e, spent) = read(&page_drawing(&[b"/Fm Do"], b"0 w ]"));
+        assert!(e.contains(", form 2 0 R: byte 4"), "{e}");
+        assert_eq!(spent, (6 + 5, 1));
+    }
+
+    /// **A page whose content decodes and then fails as it runs is still charged.**
+    ///
+    /// Decision #197 fails such a page alone and reads on, so were it charged only once read
+    /// whole, a thousand pages sharing one dense stream that fails at its end would be read past
+    /// every document ceiling. The failure this catches: the charge after the page's own error,
+    /// where the page's error, not the budget's refusal, comes back.
+    #[test]
+    fn a_page_that_fails_after_decoding_is_still_charged() {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages = doc.new_object_id();
+        // `cm` takes six operands, and is given five.
+        let content = doc.add_object(Stream::new(dictionary! {}, b"0 w 1 0 0 1 cm".to_vec()));
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Contents" => content,
+        });
+        doc.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+
+        // Read alone, the page fails on its own, and no page reads.
+        let e = extract_with_positions(&doc, &profile).expect_err("the page fails");
+        assert!(matches!(&e, EngineError::Malformed { .. }), "{e}");
+
+        // Read against a budget at its ceiling, what it decoded tips it over.
+        let past = usize::try_from(crate::budget::MAX_DOCUMENT_OPERATIONS).expect("64-bit") + 1;
+        let full = crate::budget::ContentBudget::default();
+        full.charge(0, past - 1).expect("exactly at the ceiling");
+        let e = extract_counted(&doc, &profile, &full, None, None, None)
+            .expect_err("the failed page tips it over");
+        assert!(
+            matches!(&e, EngineError::ResourceLimit { limit, .. }
+                if limit == "content operations in the document's pages"),
+            "{e}"
+        );
     }
 }

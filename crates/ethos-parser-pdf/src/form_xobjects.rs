@@ -41,6 +41,8 @@ pub(crate) const MAX_FORM_DEPTH: usize = 8;
 pub(crate) struct Form {
     /// Its content stream's operations.
     pub(crate) operations: Vec<lopdf::content::Operation>,
+    /// What holding them costs, and running them once: [`crate::budget::content_cost`].
+    pub(crate) cost: usize,
     /// Its `/Matrix`, the identity where it states none.
     pub(crate) matrix: Matrix,
     /// The fonts its own `/Resources` name, or the page's where it has none (§4).
@@ -123,17 +125,25 @@ pub(crate) struct PageForms<'d> {
     budget: &'d crate::budget::ContentBudget,
     /// What is left of the page's operation allowance for decoding forms.
     ops_left: Cell<usize>,
+    /// Whether the page may be read again alone, past its allowance: what its forms decode is then
+    /// held apart, not charged, and charged with the page once it is read through
+    /// ([`Self::held`]), so a page read again is charged its forms once.
+    again: bool,
+    /// The bytes held apart for forms decoded whole, while `again`.
+    held: Cell<usize>,
     cache: RefCell<BTreeMap<lopdf::ObjectId, Option<Arc<Form>>>>,
 }
 
 impl<'d> PageForms<'d> {
-    /// The forms of the page `page_dict`, decoded within `ops_left` operations between them.
+    /// The forms of the page `page_dict`, decoded within `ops_left` operations between them, for a
+    /// page read `again` alone past them or not.
     pub(crate) fn new(
         doc: &'d crate::document::Document,
         page_dict: &'d lopdf::Dictionary,
         page_number: u32,
         budget: &'d crate::budget::ContentBudget,
         ops_left: usize,
+        again: bool,
     ) -> Self {
         Self {
             doc,
@@ -141,8 +151,16 @@ impl<'d> PageForms<'d> {
             page_number,
             budget,
             ops_left: Cell::new(ops_left),
+            again,
+            held: Cell::new(0),
             cache: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// The bytes the page's forms decoded and held apart, for the page to charge once it is read
+    /// through.
+    pub(crate) fn held(&self) -> usize {
+        self.held.get()
     }
 
     /// What `id` is to the interpreter.
@@ -161,18 +179,24 @@ impl<'d> PageForms<'d> {
             return Ok(Lookup::NotRun);
         };
         let label = format!("page {}, form {} {} R", self.page_number, id.0, id.1);
-        let Some((operations, bytes)) = crate::extract::content_operations(
+        let Some((operations, bytes, cost)) = crate::extract::content_operations(
             doc,
             &label,
             vec![id],
             self.ops_left.get(),
             self.budget,
+            self.again,
         )?
         else {
             return Ok(Lookup::PastLimit);
         };
-        self.ops_left.set(self.ops_left.get() - operations.len());
-        self.budget.charge(bytes, 0)?;
+        self.ops_left.set(self.ops_left.get() - cost);
+        if self.again {
+            self.budget.set_aside(bytes)?;
+            self.held.set(self.held.get().saturating_add(bytes));
+        } else {
+            self.budget.charge(bytes, 0)?;
+        }
         let resources = form_resources(doc, &stream.dict, self.page_dict);
         let (fonts, xobjects) = match &resources {
             Some(r) => (
@@ -184,6 +208,7 @@ impl<'d> PageForms<'d> {
         let switches = self.doc.layers();
         let form = Arc::new(Form {
             operations,
+            cost,
             matrix,
             fonts,
             xobjects,
