@@ -91,12 +91,16 @@ pub(crate) fn detect(
 ) -> Vec<DetectedFigure> {
     let area = |r: &QuantRect| i128::from(r.x1 - r.x0) * i128::from(r.y1 - r.y0);
     let page_area = area(&page);
-    let text = Text::new(runs);
     let sized: Vec<(QuantRect, bool)> = painted
         .iter()
         .copied()
         .filter(|(b, _)| area(b) * 10 < page_area * BACKGROUND)
         .collect();
+    // Nothing painted but a background: no figure, so no text to look up.
+    if sized.is_empty() {
+        return Vec::new();
+    }
+    let text = Text::new(runs);
     let held = text.inside(sized.len(), &|i| sized[i].0);
     let prose = text.prose(sized.len(), &|i| sized[i].0);
     let (boxes, shaped): (Vec<QuantRect>, Vec<bool>) = sized
@@ -290,7 +294,7 @@ impl Text {
     /// origin lies in it. Those left of the box's left edge, taken from those up to its right.
     fn inside(&self, n: usize, rect: &dyn Fn(usize) -> QuantRect) -> Vec<usize> {
         let mut sums = vec![0; n];
-        if self.0.is_empty() {
+        if n == 0 || self.0.is_empty() {
             return sums;
         }
         let mut ys: Vec<i64> = self.0.iter().map(|&(_, y, _)| y).collect();
@@ -348,6 +352,9 @@ impl Text {
     /// Whether each of `n` boxes holds a line of prose: a band of baselines inside it carrying more
     /// than [`MAX_LINE_CHARS`] characters other than whitespace.
     fn prose(&self, n: usize, rect: &dyn Fn(usize) -> QuantRect) -> Vec<bool> {
+        if n == 0 {
+            return Vec::new();
+        }
         let band = |y: i64| y.div_euclid(LINE_BAND);
         // The bands the box's top and bottom edges cut, each counted as a box of its own.
         let top = self.inside(n, &|q| {
