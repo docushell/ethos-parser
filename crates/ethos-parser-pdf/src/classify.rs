@@ -420,7 +420,8 @@ fn count_runs(
 ) -> Option<(u32, u32)> {
     let content = crate::budget::ContentBudget::default();
     let fonts = crate::fonts::load_page_fonts(doc, dict).ok()?;
-    let forms = crate::form_xobjects::PageForms::new(doc, dict, page_number, &content, allowance);
+    let forms =
+        crate::form_xobjects::PageForms::new(doc, dict, page_number, &content, allowance, false);
     let resolve = |id| forms.resolve(id);
     let mut interp = crate::content::Interpreter::new(&fonts)
         .with_xobjects(xobjects)
@@ -500,9 +501,15 @@ impl FormTally<'_> {
                 continue;
             };
             let label = format!("page {}, form {} {} R", self.page_number, id.0, id.1);
-            let (form_operations, bytes, cost) =
-                crate::extract::content_operations(doc, &label, vec![id], self.left, self.content)?
-                    .ok_or_else(|| crate::budget::page_operations_past_ceiling(self.page_number))?;
+            let (form_operations, bytes, cost) = crate::extract::content_operations(
+                doc,
+                &label,
+                vec![id],
+                self.left,
+                self.content,
+                false,
+            )?
+            .ok_or_else(|| crate::budget::page_operations_past_ceiling(self.page_number))?;
             self.left -= cost;
             self.content.charge(bytes, cost)?;
             tally_operations(t, &form_operations)?;

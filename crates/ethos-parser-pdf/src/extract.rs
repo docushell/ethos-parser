@@ -1009,8 +1009,16 @@ fn extract_page(
         // them, within what is left of its operation allowance; a page they push past it is read
         // again alone, and refused there under the page ceiling.
         let allowance = limit.saturating_sub(cost);
-        let forms =
-            crate::form_xobjects::PageForms::new(doc, page_dict, page_number, content, allowance);
+        // Read again alone if it is pushed past `limit`, so what it decodes is held apart till then.
+        let again = limit < crate::budget::MAX_PAGE_OPERATIONS;
+        let forms = crate::form_xobjects::PageForms::new(
+            doc,
+            page_dict,
+            page_number,
+            content,
+            allowance,
+            again,
+        );
         let resolve = |id| forms.resolve(id);
         // Decision #139: the names the page's `/Properties` give layers a viewer does not show.
         let resources = page_resources(doc.inner(), page_dict);
@@ -1025,14 +1033,21 @@ fn extract_page(
             .with_colour_spaces(spaces);
         let outcome = interp.run(&operations);
         if outcome.is_err() && interp.form_ops_exhausted {
-            // Its own bytes held apart beside the form's, as `content_operations` holds a page's.
-            content.set_aside(bytes)?;
+            // Its own bytes held apart beside its forms', as `content_operations` holds a page's,
+            // where it is read again; at the page ceiling it is refused, and read no more.
+            if again {
+                content.set_aside(bytes)?;
+            }
             return Ok(None);
         }
         // Charged once read, so a page left for the pass alone is charged there only, and charged
         // ahead of its own error: decision #197 fails that page alone, and pages sharing one dense
         // stream that fails at its end would otherwise be read past every document ceiling.
-        content.charge(bytes, cost.saturating_add(interp.form_ops_run))?;
+        content.release(forms.held());
+        content.charge(
+            bytes.saturating_add(forms.held()),
+            cost.saturating_add(interp.form_ops_run),
+        )?;
         outcome?;
         for form in forms.drawn() {
             describe_fonts(
@@ -4417,8 +4432,14 @@ pub(crate) fn per_page_table_diagnostics(
         let xobjects = crate::images::page_xobjects(doc.inner(), page_dict);
         // The forms the page draws, as `extract_page` runs them.
         let allowance = crate::budget::MAX_PAGE_OPERATIONS.saturating_sub(cost);
-        let forms =
-            crate::form_xobjects::PageForms::new(doc, page_dict, page_number, &content, allowance);
+        let forms = crate::form_xobjects::PageForms::new(
+            doc,
+            page_dict,
+            page_number,
+            &content,
+            allowance,
+            false,
+        );
         let resolve = |id| forms.resolve(id);
         let mut interp = Interpreter::new(&fonts)
             .with_xobjects(xobjects)
@@ -4857,7 +4878,15 @@ pub(crate) fn page_operations(
 ) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
     budget.refusal()?;
     let label = format!("page {page_number}");
-    content_operations(doc, &label, page_contents(doc, page_id), limit, budget)
+    let again = limit < crate::budget::MAX_PAGE_OPERATIONS;
+    content_operations(
+        doc,
+        &label,
+        page_contents(doc, page_id),
+        limit,
+        budget,
+        again,
+    )
 }
 
 /// The filters whose partial decode [`content_operations`] checks for: **all three `lopdf`
@@ -4890,7 +4919,8 @@ fn early_change(stream: &lopdf::Stream) -> bool {
 /// ([`crate::budget::content_cost`]). `label` names them in a refusal — `page 3`, or `page 3, form
 /// 12 0 R` (`docs/30-FORM-XOBJECTS-SCOPE.md` §5). Read whole, nothing is charged: the caller
 /// charges once it keeps them. Failing, they are charged here; past `limit`, what they decoded is
-/// held apart ([`crate::budget::ContentBudget::set_aside`]).
+/// held apart ([`crate::budget::ContentBudget::set_aside`]) where they are read `again`, and
+/// nothing is counted where the caller refuses them.
 ///
 /// # Errors
 ///
@@ -4901,6 +4931,7 @@ pub(crate) fn content_operations(
     streams: Vec<lopdf::ObjectId>,
     limit: usize,
     budget: &crate::budget::ContentBudget,
+    again: bool,
 ) -> Result<Option<(Vec<lopdf::content::Operation>, usize, usize)>, EngineError> {
     let mut spent = (0, 0);
     let read = read_content_operations(doc, label, streams, limit, budget, &mut spent);
@@ -4910,10 +4941,10 @@ pub(crate) fn content_operations(
     // fails in the tokeniser is charged its bytes alone, which its tokens cannot outnumber.
     match &read {
         Err(_) => budget.charge(spent.0, spent.1)?,
-        // Streams past `limit` are read again, alone or refused, and charged then: held apart
-        // until that reading, so content left for the serial pass stops the parallel one too.
-        Ok(None) => budget.set_aside(spent.0)?,
-        Ok(Some(_)) => {}
+        // Streams past `limit` read again alone are charged then: held apart until that reading,
+        // so content left for the serial pass stops the parallel one too.
+        Ok(None) if again => budget.set_aside(spent.0)?,
+        Ok(_) => {}
     }
     read
 }
@@ -6851,16 +6882,25 @@ mod tests {
 
     /// **A page its forms push out of the parallel read is charged once, by the read alone.**
     ///
-    /// The page draws one form of more operations than a page read in parallel may run, so it is
-    /// left and read again alone, and is charged what that one reading decoded and ran: its own
-    /// six bytes and one operation, and the form's bytes and operations. The failure this catches:
-    /// the page charged in the parallel read too.
+    /// The page draws a small form, then one of more operations than a page read in parallel may
+    /// run, so it is left and read again alone, and is charged what that one reading decoded and
+    /// ran: its own 13 bytes and two operations, and the forms' bytes and operations. The failures
+    /// this catches: the page, or the small form decoded whole before it was left, charged in the
+    /// parallel read too.
     #[test]
     fn a_page_read_again_alone_is_charged_once() {
         use lopdf::{dictionary, Object, Stream};
         let mut doc = lopdf::Document::with_version("1.7");
         let pages = doc.new_object_id();
         let ops = crate::budget::HEAVY_PAGE_OPERATIONS + 1;
+        let small = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject",
+                "Subtype" => "Form",
+                "BBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            },
+            b"0 g ".repeat(10),
+        ));
         let form = doc.add_object(Stream::new(
             dictionary! {
                 "Type" => "XObject",
@@ -6869,12 +6909,12 @@ mod tests {
             },
             b"0 g ".repeat(ops),
         ));
-        let content = doc.add_object(Stream::new(dictionary! {}, b"/Fm Do".to_vec()));
+        let content = doc.add_object(Stream::new(dictionary! {}, b"/Fs Do /Fm Do".to_vec()));
         let page = doc.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages,
             "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
-            "Resources" => dictionary! { "XObject" => dictionary! { "Fm" => form } },
+            "Resources" => dictionary! { "XObject" => dictionary! { "Fs" => small, "Fm" => form } },
             "Contents" => content,
         });
         doc.objects.insert(
@@ -6893,12 +6933,46 @@ mod tests {
         let budget = crate::budget::ContentBudget::default();
         extract_counted(&doc, &profile, &budget, None, None, None).expect("reads alone");
         let ops = u64::try_from(ops).expect("64-bit");
-        assert_eq!(budget.spent(), (6 + 4 * ops, 1 + ops));
+        assert_eq!(budget.spent(), (13 + 40 + 4 * ops, 2 + 10 + ops));
         assert_eq!(
             budget.set_aside_so_far(),
-            4 * ops + 6,
-            "the form, then the page that draws it, held apart as the parallel pass left them"
+            40 + 4 * ops + 13,
+            "the forms, then the page that draws them, held apart as the parallel pass left them"
         );
+    }
+
+    /// **What is held apart is only what is left to be read again, once.**
+    ///
+    /// A page read whole in the parallel pass charges its form and holds nothing apart; a page
+    /// past the page ceiling, by its own content or by its form's, is held apart as the parallel
+    /// pass left it and refused in the serial pass, not held apart again. The failures this
+    /// catches: a read page's form left held apart or not charged, and a refused page held apart
+    /// twice, which can name the byte ceiling for the page ceiling.
+    #[test]
+    fn what_is_held_apart_is_what_is_left_to_be_read_again_once() {
+        let read = |doc: &Document| {
+            let budget = crate::budget::ContentBudget::default();
+            let refused =
+                extract_counted(doc, &Profile::default(), &budget, None, None, None).err();
+            (refused, budget.set_aside_so_far(), budget.spent())
+        };
+        let (refused, aside, spent) = read(&page_drawing(&[b"/Fm Do"], b"0 g "));
+        assert!(refused.is_none(), "{refused:?}");
+        assert_eq!((aside, spent), (0, (6 + 4, 2)));
+
+        let past = crate::budget::MAX_PAGE_OPERATIONS + 1;
+        let (refused, aside, _) = read(&page_drawing(&[&b"n ".repeat(past)], b""));
+        let e = refused.expect("refused past the page ceiling");
+        assert!(
+            e.to_string().contains("content operations on page 1"),
+            "{e}"
+        );
+        assert_eq!(aside, 2 * u64::try_from(past).expect("64-bit"));
+
+        let (refused, aside, _) = read(&page_drawing(&[b"/Fm Do"], &b"0 g ".repeat(past)));
+        let e = refused.expect("refused past the page ceiling");
+        assert!(e.to_string().contains("on page 1"), "{e}");
+        assert_eq!(aside, 4 * u64::try_from(past).expect("64-bit") + 6);
     }
 
     /// **Content left for the serial pass is held apart as the parallel pass leaves it**, so that

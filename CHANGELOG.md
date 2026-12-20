@@ -170,7 +170,8 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   charge, and that pass stops at the first page that refuses the file: 300 pages sharing one 16 MB
   stream were read for 23 s, in 1.7 GB, before being refused, and 300 sharing one 2 MB stream past
   the page ceiling for 16 s; both are refused in under 1 s. A file refused either way may now name
-  another ceiling than it did.
+  another ceiling than it did. A form that page read whole before another pushed it into that pass
+  is charged once, when the page is read alone, not also as it is left.
 - **A stream cut short by its failed check is counted once** (decision #183).
   `content-stream-check-failed-short` counted a stream, and added the bytes it lost, at every
   reading of it, not once: drawn by two pages it was two streams, and on a page dense enough to be

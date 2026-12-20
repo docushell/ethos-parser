@@ -190,7 +190,9 @@ pub(crate) fn content_past_ceiling(what: String) -> EngineError {
 ///
 /// **A page left to be read again alone is held apart** ([`ContentBudget::set_aside`]): what it
 /// decoded counts toward the byte ceiling at once, on its own tally, so the parallel read stops
-/// for it too, and is charged once more only when the page is read whole.
+/// for it too, and is charged once more only when the page is read whole. A page that may be
+/// left holds its forms apart as it reads them, and releases them as it charges them, once read
+/// through ([`ContentBudget::release`]).
 #[derive(Debug, Default)]
 pub(crate) struct ContentBudget {
     operations: AtomicU64,
@@ -245,6 +247,13 @@ impl ContentBudget {
         self.aside
             .fetch_add(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
         self.refusal()
+    }
+
+    /// Release `bytes` held apart for forms of a page then read through, which charges them
+    /// itself: only what is left to be read again stays held apart.
+    pub(crate) fn release(&self, bytes: usize) {
+        self.aside
+            .fetch_sub(u64::try_from(bytes).unwrap_or(u64::MAX), Ordering::Relaxed);
     }
 
     /// The bytes held apart so far, for a test to read.

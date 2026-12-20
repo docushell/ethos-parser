@@ -125,17 +125,25 @@ pub(crate) struct PageForms<'d> {
     budget: &'d crate::budget::ContentBudget,
     /// What is left of the page's operation allowance for decoding forms.
     ops_left: Cell<usize>,
+    /// Whether the page may be read again alone, past its allowance: what its forms decode is then
+    /// held apart, not charged, and charged with the page once it is read through
+    /// ([`Self::held`]), so a page read again is charged its forms once.
+    again: bool,
+    /// The bytes held apart for forms decoded whole, while `again`.
+    held: Cell<usize>,
     cache: RefCell<BTreeMap<lopdf::ObjectId, Option<Arc<Form>>>>,
 }
 
 impl<'d> PageForms<'d> {
-    /// The forms of the page `page_dict`, decoded within `ops_left` operations between them.
+    /// The forms of the page `page_dict`, decoded within `ops_left` operations between them, for a
+    /// page read `again` alone past them or not.
     pub(crate) fn new(
         doc: &'d crate::document::Document,
         page_dict: &'d lopdf::Dictionary,
         page_number: u32,
         budget: &'d crate::budget::ContentBudget,
         ops_left: usize,
+        again: bool,
     ) -> Self {
         Self {
             doc,
@@ -143,8 +151,16 @@ impl<'d> PageForms<'d> {
             page_number,
             budget,
             ops_left: Cell::new(ops_left),
+            again,
+            held: Cell::new(0),
             cache: RefCell::new(BTreeMap::new()),
         }
+    }
+
+    /// The bytes the page's forms decoded and held apart, for the page to charge once it is read
+    /// through.
+    pub(crate) fn held(&self) -> usize {
+        self.held.get()
     }
 
     /// What `id` is to the interpreter.
@@ -169,12 +185,18 @@ impl<'d> PageForms<'d> {
             vec![id],
             self.ops_left.get(),
             self.budget,
+            self.again,
         )?
         else {
             return Ok(Lookup::PastLimit);
         };
         self.ops_left.set(self.ops_left.get() - cost);
-        self.budget.charge(bytes, 0)?;
+        if self.again {
+            self.budget.set_aside(bytes)?;
+            self.held.set(self.held.get().saturating_add(bytes));
+        } else {
+            self.budget.charge(bytes, 0)?;
+        }
         let resources = form_resources(doc, &stream.dict, self.page_dict);
         let (fonts, xobjects) = match &resources {
             Some(r) => (
