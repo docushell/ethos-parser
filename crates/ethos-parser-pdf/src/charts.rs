@@ -1150,9 +1150,9 @@ fn reading(
             Some(palette) => {
                 let names: Vec<usize> =
                     palette.into_iter().filter_map(|f| name(f, reach)).collect();
-                let mut texts: Vec<String> = names
+                let mut texts: Vec<usize> = names
                     .iter()
-                    .map(|&k| joined(labels, &wrapped_name(labels, k, ink, reach)))
+                    .map(|&k| reach.chains.name(k, labels, ink))
                     .collect();
                 texts.sort_unstable();
                 texts.dedup();
@@ -1381,10 +1381,8 @@ struct Reach {
     /// Every label, where it stands between a legend and its chart ([`between`]): its width, at
     /// its middle's height.
     level: Near,
-    /// Every label, where it is the next line of a name ([`wrapped_name`]): its left edge give or
-    /// take half its height, and its top from 3/5 of its height below the line's foot to 3/10 of
-    /// it above.
-    wraps: Near,
+    /// The names a legend reads, line by line ([`Chains`]).
+    chains: Chains,
     /// Every rectangle that can be a bar, where a label lies on it ([`on_ink`]).
     ink: Near,
     /// Every such rectangle, then every dot, at its middle, where it is an entry a name runs into
@@ -1430,6 +1428,14 @@ impl Reach {
         let mut reach = Reach::default();
         for (i, b) in ink.iter().enumerate() {
             reach.ink.push(i, b.rect);
+            let y = (b.rect.y0 + b.rect.y1).div_euclid(2);
+            let end = QuantRect {
+                x0: b.rect.x1,
+                y0: y,
+                x1: b.rect.x1,
+                y1: y,
+            };
+            reach.chains.before.push(i, end);
         }
         for (i, &(b, f)) in boxes.iter().enumerate() {
             if f.count != 0 {
@@ -1497,7 +1503,7 @@ impl Reach {
                 y1: l.base,
             };
             reach.level.push(k, level);
-            reach.wraps.push(k, wraps);
+            reach.chains.wraps.push(k, wraps);
             let stacked = QuantRect {
                 x0: l.x0,
                 y0: cy,
@@ -1604,6 +1610,160 @@ impl Near {
         });
         out.sort_unstable();
         out
+    }
+}
+
+/// A legend's names, each a line and the lines it wraps onto: the same left edge, under a line
+/// apart, no swatch before them. **Each line's next is read once** under a left edge, and a name's
+/// text and lines are asked of those (review), where reading a name's lines again for each swatch
+/// near it, and every bar for each line, took time in the cube of a column of names.
+#[derive(Debug, Default)]
+struct Chains {
+    /// Every label, where it is the next line of a name: its left edge give or take half its
+    /// height, and its top from 3/5 of its height below the line's foot to 3/10 of it above.
+    wraps: Near,
+    /// Every rectangle that can be a bar, at its right edge and its middle's height: one just left
+    /// of a line, level with it, is the swatch of another name.
+    before: Near,
+    /// Each line's next, by the line and its name's left edge, once read; `None` at a last line.
+    next: HashMap<(usize, i64), Option<usize>>,
+    /// Each line's line `2^j` lines on, by the line, the left edge and `j` from 1, once asked.
+    jumps: HashMap<(usize, i64, u32), Option<usize>>,
+    /// The name each line begins, to its last line, by the line and the left edge: a node of
+    /// `text`.
+    names: HashMap<(usize, i64), usize>,
+    /// The names' text read backward, from the last character, as a trie whose root is 0: two
+    /// names read alike where they end at one node.
+    text: HashMap<(usize, char), usize>,
+}
+
+impl Chains {
+    /// The line after `prev` in a name whose first line's left edge is `x0`: the one label at that
+    /// edge give or take half its height, its top from 3/10 of its height above `prev`'s foot to
+    /// 3/5 of it below and below `prev`'s top, with no bar just left of it level with its middle.
+    /// `None` where none or more than one stands there.
+    ///
+    /// Each line's top lies below the last's, so a name never reads a line twice.
+    fn next(&mut self, prev: usize, x0: i64, labels: &[Label], ink: &[Bar]) -> Option<usize> {
+        if let Some(&next) = self.next.get(&(prev, x0)) {
+            return next;
+        }
+        let p = &labels[prev];
+        let under = QuantRect {
+            x0,
+            y0: p.y1,
+            x1: x0,
+            y1: p.y1,
+        };
+        let Chains { wraps, before, .. } = self;
+        let found: Vec<usize> = wraps
+            .touching(under)
+            .into_iter()
+            .filter(|&k| {
+                let l = &labels[k];
+                2 * (l.x0 - x0).abs() <= l.h
+                    && -3 * l.h <= 10 * (l.y0 - p.y1)
+                    && 5 * (l.y0 - p.y1) <= 3 * l.h
+                    && l.y0 > p.y0
+                    && !Self::swatch_before(l, ink, before)
+            })
+            .collect();
+        let next = match found[..] {
+            [k] => Some(k),
+            _ => None,
+        };
+        self.next.insert((prev, x0), next);
+        next
+    }
+
+    /// Whether a bar ends just left of `l`, from on its left edge to twice its height left of it,
+    /// its middle level with `l`'s give or take 3/5 of `l`'s height. Only the bars ending there
+    /// are read: an integer within 3/5 of the height is within its floor.
+    fn swatch_before(l: &Label, ink: &[Bar], before: &mut Near) -> bool {
+        let q = (3 * l.h).div_euclid(5);
+        let near = QuantRect {
+            x0: l.x0 - 2 * l.h,
+            y0: l.cy() - q,
+            x1: l.x0,
+            y1: l.cy() + q,
+        };
+        before.any_touching(near, |i| {
+            let b = &ink[i];
+            5 * ((b.rect.y0 + b.rect.y1).div_euclid(2) - l.cy()).abs() <= 3 * l.h
+                && 0 <= l.x0 - b.rect.x1
+                && l.x0 - b.rect.x1 <= 2 * l.h
+        })
+    }
+
+    /// The line `2^j` lines after `u` in a name whose left edge is `x0`.
+    fn jump(&mut self, u: usize, x0: i64, j: u32, labels: &[Label], ink: &[Bar]) -> Option<usize> {
+        if j == 0 {
+            return self.next(u, x0, labels, ink);
+        }
+        if let Some(&to) = self.jumps.get(&(u, x0, j)) {
+            return to;
+        }
+        let to = self
+            .jump(u, x0, j - 1, labels, ink)
+            .and_then(|w| self.jump(w, x0, j - 1, labels, ink));
+        self.jumps.insert((u, x0, j), to);
+        to
+    }
+
+    /// Whether `o` is a line of the name whose first line is `first`: the lines' tops lie each
+    /// below the last's, so the last line whose top is not below `o`'s, reached `2^j` lines at a
+    /// time, is `o` where it is one. The jumps climb only while they land there, so a name of one
+    /// line asks none.
+    fn holds(&mut self, first: usize, o: usize, labels: &[Label], ink: &[Bar]) -> bool {
+        let x0 = labels[first].x0;
+        let within = |chains: &mut Self, u: usize, j: u32| {
+            chains
+                .jump(u, x0, j, labels, ink)
+                .filter(|&w| labels[w].y0 <= labels[o].y0)
+        };
+        let mut u = first;
+        let mut j = 0;
+        while within(self, u, j).is_some() {
+            j += 1;
+        }
+        // That line is fewer than `2^j` lines on.
+        for j in (0..j).rev() {
+            if let Some(w) = within(self, u, j) {
+                u = w;
+            }
+        }
+        u == o
+    }
+
+    /// The name whose first line is `first`, its lines' text joined by spaces, as a node of
+    /// `text`: each line not yet named is named from the line after it, last first.
+    fn name(&mut self, first: usize, labels: &[Label], ink: &[Bar]) -> usize {
+        let x0 = labels[first].x0;
+        let mut unnamed = Vec::new();
+        let mut at = Some(first);
+        while let Some(k) = at {
+            if self.names.contains_key(&(k, x0)) {
+                break;
+            }
+            unnamed.push(k);
+            at = self.next(k, x0, labels, ink);
+        }
+        let mut rest = at.map(|k| self.names[&(k, x0)]);
+        for &k in unnamed.iter().rev() {
+            let mut node = rest.map_or(0, |n| self.read(n, ' '));
+            for c in labels[k].text.chars().rev() {
+                node = self.read(node, c);
+            }
+            self.names.insert((k, x0), node);
+            rest = Some(node);
+        }
+        self.names[&(first, x0)]
+    }
+
+    /// The trie node one character `c` on from `node`.
+    fn read(&mut self, node: usize, c: char) -> usize {
+        let fresh = self.text.len() + 1;
+        *self.text.entry((node, c)).or_insert(fresh)
     }
 }
 
@@ -2211,8 +2371,8 @@ fn on_ink(l: &Label, ink: &[Bar], bars: QuantRect, reach: &mut Reach) -> bool {
 }
 
 /// Whether text stands between swatch `s`, above the chart's `bars`, and them: a label no cell
-/// holds (`held`), no line of the swatch's name, and no number, whose middle is below the
-/// swatch and above the bars, not level with the swatch, over the bars' width.
+/// holds (`held`), no line of the swatch's name, which begins at `first`, and no number, whose
+/// middle is below the swatch and above the bars, not level with the swatch, over the bars' width.
 ///
 /// **Only the labels [`Reach`] finds over the bars' width between the two are read** (review),
 /// where reading every label, and its number, for each swatch was quadratic in a page's labels.
@@ -2221,7 +2381,7 @@ fn between(
     bars: QuantRect,
     labels: &[Label],
     held: Held,
-    lines: &[usize],
+    (first, ink): (usize, &[Bar]),
     reach: &mut Reach,
 ) -> bool {
     let sy = (s.y0 + s.y1).div_euclid(2);
@@ -2231,17 +2391,22 @@ fn between(
         x1: bars.x1 - 1,
         y1: bars.y0 - 1,
     };
-    let Reach { level, number, .. } = reach;
+    let Reach {
+        level,
+        number,
+        chains,
+        ..
+    } = reach;
     level.any_touching(band, |o| {
         let x = &labels[o];
         !held.has(o)
-            && !lines.contains(&o)
             && !number[o]
             && s.y1 < x.cy()
             && x.cy() < bars.y0
             && 5 * (x.cy() - sy).abs() > 3 * x.h
             && x.x1 > bars.x0
             && x.x0 < bars.x1
+            && !chains.holds(first, o, labels, ink)
     })
 }
 
@@ -2369,57 +2534,33 @@ fn legend(
         } {
             continue; // bars of its colour stand nearer: another chart's legend
         }
-        let lines = wrapped_name(labels, k, ink, reach);
-        if sy < bars.y0 && between(s.rect, bars, labels, held, &lines, reach) {
+        if sy < bars.y0 && between(s.rect, bars, labels, held, (k, ink), reach) {
             continue; // text stands between the legend and this chart
         }
         found.push((d, k));
     }
     found.sort_unstable();
     let &(d, k) = found.first()?;
-    let name = joined(labels, &wrapped_name(labels, k, ink, reach));
-    if found.iter().any(|&(od, ok)| {
-        joined(labels, &wrapped_name(labels, ok, ink, reach)) != name && od < 2 * d + 500
-    }) {
-        return None;
+    let name = reach.chains.name(k, labels, ink);
+    for &(od, ok) in &found {
+        if od < 2 * d + 500 && reach.chains.name(ok, labels, ink) != name {
+            return None;
+        }
     }
     Some(k)
 }
 
-/// A legend name and the lines it wraps onto: the same left edge, under a line apart, no swatch
-/// before them.
+/// A legend name and the lines it wraps onto ([`Chains::next`]), for a test to read whole.
+#[cfg(test)]
 fn wrapped_name(labels: &[Label], first: usize, ink: &[Bar], reach: &mut Reach) -> Vec<usize> {
     let mut out = vec![first];
-    loop {
-        let prev = &labels[*out.last().expect("a name")];
-        let under = QuantRect {
-            x0: labels[first].x0,
-            y0: prev.y1,
-            x1: labels[first].x0,
-            y1: prev.y1,
-        };
-        let next: Vec<usize> = reach
-            .wraps
-            .touching(under)
-            .into_iter()
-            .filter(|&k| {
-                let l = &labels[k];
-                2 * (l.x0 - labels[first].x0).abs() <= l.h
-                    && -3 * l.h <= 10 * (l.y0 - prev.y1)
-                    && 5 * (l.y0 - prev.y1) <= 3 * l.h
-                    && l.y0 > prev.y0
-                    && !ink.iter().any(|b| {
-                        5 * ((b.rect.y0 + b.rect.y1).div_euclid(2) - l.cy()).abs() <= 3 * l.h
-                            && 0 <= l.x0 - b.rect.x1
-                            && l.x0 - b.rect.x1 <= 2 * l.h
-                    })
-            })
-            .collect();
-        match next[..] {
-            [k] if !out.contains(&k) => out.push(k),
-            _ => return out,
-        }
+    while let Some(k) = reach
+        .chains
+        .next(out[out.len() - 1], labels[first].x0, labels, ink)
+    {
+        out.push(k);
     }
+    out
 }
 
 /// The title of a chart of one colour: the block of lines nearest above it, within four lines,
@@ -4096,6 +4237,9 @@ mod tests {
         );
         let (runs, bars) = keyed(colours, 0, Some(["Coast", "Hills", "Plains"]));
         assert_eq!(grid(&found(&runs, &bars)[0])[0], "|2022|");
+        // One name, carried by each swatch's own label.
+        let (runs, bars) = keyed(colours, 0, Some(["Coast", "Coast", "Coast"]));
+        assert_eq!(grid(&found(&runs, &bars)[0])[0], "|2022|Coast");
     }
 
     /// Decision #107: a series coloured by category asks its shared colour of every group, and two
@@ -4544,6 +4688,147 @@ mod tests {
         }
     }
 
+    /// **A name reads as another where its lines' text, joined by spaces, does**, not where its
+    /// lines do: a line of two words reads as two lines of one, and an empty line still adds its
+    /// space. The failures this catches: names compared line by line, or a line's space left out.
+    #[test]
+    fn names_read_alike_where_their_joined_text_does() {
+        let names: [&[&str]; 6] = [
+            &["w w"],
+            &["w", "w"],
+            &["ww"],
+            &["", "w w"],
+            &["w w", ""],
+            &["w", "", "w"],
+        ];
+        let (mut labels, mut firsts) = (Vec::new(), Vec::new());
+        for (n, lines) in (0_i64..).zip(names) {
+            firsts.push(labels.len());
+            for (i, text) in (0_i64..).zip(lines) {
+                labels.push(Label {
+                    runs: Vec::new(),
+                    x0: 10_000 * n,
+                    y0: 100 * i,
+                    x1: 10_000 * n + 500,
+                    y1: 100 * i + 100,
+                    h: 100,
+                    base: 100 * i,
+                    text: (*text).to_string(),
+                });
+            }
+        }
+        let mut reach = Reach::of(&labels, &[], &[], &[]);
+        for (a, &first) in firsts.iter().enumerate() {
+            assert_eq!(
+                wrapped_name(&labels, first, &[], &mut reach).len(),
+                names[a].len()
+            );
+            for (b, &other) in firsts.iter().enumerate() {
+                let alike = reach.chains.name(first, &labels, &[])
+                    == reach.chains.name(other, &labels, &[]);
+                assert_eq!(alike, names[a].join(" ") == names[b].join(" "), "{a} {b}");
+            }
+        }
+    }
+
+    /// **A line reads on by its name's left edge**: under a name begun at one edge a line ends it,
+    /// and the name it begins, at its own edge, reads on. Asked in both orders, so what is read
+    /// under one edge is not taken for the other. The failure this catches: a line's next, or its
+    /// name, kept by the line alone.
+    #[test]
+    fn a_line_reads_on_by_its_names_left_edge() {
+        let line = |x0: i64, i: i64, text: &str| Label {
+            runs: Vec::new(),
+            x0,
+            y0: 100 * i,
+            x1: x0 + 300,
+            y1: 100 * i + 100,
+            h: 100,
+            base: 100 * i,
+            text: text.to_string(),
+        };
+        let labels = vec![
+            line(0, 0, "a"),
+            line(40, 1, "b"),
+            line(90, 2, "c"),
+            line(10_000, 0, "a b"),
+            line(20_000, 0, "b c"),
+        ];
+        for order in [[0, 1], [1, 0]] {
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            for first in order {
+                let lines = wrapped_name(&labels, first, &[], &mut reach);
+                assert_eq!(lines, [[0, 1], [1, 2]][first], "{order:?}");
+            }
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            for first in order {
+                let name = reach.chains.name(first, &labels, &[]);
+                assert_eq!(
+                    name,
+                    reach.chains.name(3 + first, &labels, &[]),
+                    "{order:?}"
+                );
+            }
+        }
+    }
+
+    /// **A bar ends a name where its middle is level with the next line's give or take 3/5 of
+    /// that line's height**, edges included: 3/5 above or below, and not a unit further. The
+    /// failure this catches: the bars read short of either edge.
+    #[test]
+    fn a_bar_level_with_a_line_to_3_5_of_its_height_ends_the_name() {
+        let line = |i: i64| Label {
+            runs: Vec::new(),
+            x0: 0,
+            y0: 100 * i,
+            x1: 300,
+            y1: 100 * i + 100,
+            h: 100,
+            base: 100 * i,
+            text: "w".to_string(),
+        };
+        let labels = vec![line(0), line(1)];
+        // The second line's middle is 150, and 3/5 of its height 60.
+        for (middle, ends) in [(90, true), (89, false), (210, true), (211, false)] {
+            let ink = vec![Bar {
+                rect: QuantRect {
+                    x0: -300,
+                    y0: middle - 10,
+                    x1: 0,
+                    y1: middle + 10,
+                },
+                fill: Fill::BLACK,
+                rounded: false,
+            }];
+            let mut reach = Reach::of(&labels, &ink, &[], &[]);
+            let lines = wrapped_name(&labels, 0, &ink, &mut reach);
+            assert_eq!(lines.len(), if ends { 1 } else { 2 }, "{middle}");
+        }
+    }
+
+    /// **A name holds each of its lines, however many**, and no line above its first: 70 lines,
+    /// so the last is reached only by a jump of 64. The failure this catches: too few jumps.
+    #[test]
+    fn a_name_holds_every_line_however_long() {
+        let labels: Vec<Label> = (0_i64..70)
+            .map(|i| Label {
+                runs: Vec::new(),
+                x0: 0,
+                y0: 100 * i,
+                x1: 500,
+                y1: 100 * i + 100,
+                h: 100,
+                base: 100 * i,
+                text: "w".to_string(),
+            })
+            .collect();
+        let mut reach = Reach::of(&labels, &[], &[], &[]);
+        for o in 0..labels.len() {
+            assert!(reach.chains.holds(0, o, &labels, &[]), "{o}");
+            assert_eq!(reach.chains.holds(o, 0, &labels, &[]), o == 0, "{o}");
+        }
+    }
+
     /// **The index reads every chart as reading every label and every bar did**: labels of
     /// every height, some reading as numbers, set among bars and columns of either axis on a
     /// coarse grid, so edges meet, or a fine one, so they stand a point apart; some pages past
@@ -4562,7 +4847,7 @@ mod tests {
         let heights = [-40, -10, -4, 0, 1, 3, 4, 7, 10, 13, 40, 100, 333];
         let (mut picked, mut past, mut placed, mut named) = (0, 0, 0, 0);
         let (mut wrapped, mut stood, mut clear, mut edged, mut reached) = (0, 0, 0, 0, 0);
-        let (mut inked, mut not, mut ran) = (0, 0, 0);
+        let (mut inked, mut not, mut ran, mut same) = (0, 0, 0, 0);
         // A box below a swatch, from a column's span and base.
         let c_box = |c: &Column| QuantRect {
             x0: c.lo,
@@ -4712,13 +4997,29 @@ mod tests {
                     "{first}"
                 );
                 wrapped += usize::from(lines.len() > 1);
+                // The name holds its lines and no other label, and reads as another does where
+                // their lines' text joins alike.
+                for o in 0..labels.len() {
+                    let holds = reach.chains.holds(first, o, &labels, &ink);
+                    assert_eq!(holds, lines.contains(&o), "{first} {o}");
+                }
+                let other = usize::try_from(next(many)).expect("small");
+                let alike = reach.chains.name(first, &labels, &ink)
+                    == reach.chains.name(other, &labels, &ink);
+                let theirs = pairwise::wrapped_name(&labels, other, &ink);
+                assert_eq!(
+                    alike,
+                    joined(&labels, &lines) == joined(&labels, &theirs),
+                    "{first} {other}"
+                );
+                same += usize::from(alike && lines != theirs);
                 let mut held: Vec<usize> = (0..labels.len()).filter(|_| next(4) == 0).collect();
                 held.sort_unstable();
                 let kept = Held {
                     own: &held,
                     taken: &[],
                 };
-                let stands = between(r, c_box(&c), &labels, kept, &lines, &mut reach);
+                let stands = between(r, c_box(&c), &labels, kept, (first, &ink), &mut reach);
                 assert_eq!(
                     stands,
                     pairwise::between(r, c_box(&c), &labels, &held, &lines)
@@ -4758,7 +5059,7 @@ mod tests {
                     own: &held,
                     taken: &[],
                 };
-                let stands = between(s, bars, &labels, kept, &lines, &mut reach);
+                let stands = between(s, bars, &labels, kept, (first, &ink), &mut reach);
                 assert_eq!(stands, pairwise::between(s, bars, &labels, &held, &lines));
                 edged += usize::from(stands);
                 // A box round every bar, or one some bars are drawn round.
@@ -4806,8 +5107,9 @@ mod tests {
                 && edged > 300
                 && inked > 500
                 && not > 500
-                && ran > 300,
-            "{picked} {past} {reached} {placed} {named} {wrapped} {stood} {clear} {edged} {inked} {not} {ran}"
+                && ran > 300
+                && same > 0,
+            "{picked} {past} {reached} {placed} {named} {wrapped} {stood} {clear} {edged} {inked} {not} {ran} {same}"
         );
     }
 
@@ -5113,21 +5415,18 @@ mod tests {
                 }) {
                     continue; // bars of its colour stand nearer: another chart's legend
                 }
-                let lines = wrapped_name(labels, k, ink, reach);
-                let kept = Held {
-                    own: &held,
-                    taken: &[],
-                };
-                if sy < bars.y0 && between(s.rect, bars, labels, kept, &lines, reach) {
+                let lines = super::pairwise::wrapped_name(labels, k, ink);
+                if sy < bars.y0 && super::pairwise::between(s.rect, bars, labels, &held, &lines) {
                     continue; // text stands between the legend and this chart
                 }
                 found.push((d, k));
             }
             found.sort_unstable();
             let &(d, k) = found.first()?;
-            let name = joined(labels, &wrapped_name(labels, k, ink, reach));
+            let name = joined(labels, &super::pairwise::wrapped_name(labels, k, ink));
             if found.iter().any(|&(od, ok)| {
-                joined(labels, &wrapped_name(labels, ok, ink, reach)) != name && od < 2 * d + 500
+                joined(labels, &super::pairwise::wrapped_name(labels, ok, ink)) != name
+                    && od < 2 * d + 500
             }) {
                 return None;
             }
