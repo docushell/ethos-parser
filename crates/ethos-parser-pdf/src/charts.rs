@@ -1742,20 +1742,22 @@ impl Chains {
     }
 
     /// Whether `o` is a line of the name whose first line is `first`. Each line's top lies below
-    /// the last's, so where no two lines read on to one under its left edge, the lines that end
-    /// where `first`'s name ends are one name's, and `o` is a line of it where its top is not
-    /// above `first`'s: one look-up for each label, where jumps for each took longer than reading
-    /// the name's lines whole did (review). Where two do, the last line whose top is not below
-    /// `o`'s, reached `2^j` lines at a time, is `o` where it is one; the jumps climb only while
-    /// they land there.
+    /// the last's, so a line of it has its top from `first`'s to its last line's, and no label
+    /// elsewhere has its own lines read (review). Where no two lines read on to one under its left
+    /// edge, the lines that end where `first`'s name ends are one name's, and `o` is a line of it
+    /// where it ends there too: one look-up for each label, where jumps for each took longer
+    /// than reading the name's lines whole did (review). Where two do, the last line whose top
+    /// is not below `o`'s, reached `2^j` lines at a time, is `o` where it is one; the jumps climb
+    /// only while they land there.
     fn holds(&mut self, first: usize, o: usize, labels: &[Label], ink: &[Bar]) -> bool {
         let x0 = labels[first].x0;
         let end = self.end(first, x0, labels, ink);
-        if self.end(o, x0, labels, ink) != end {
+        let top = labels[o].y0;
+        if top < labels[first].y0 || top > labels[end].y0 || self.end(o, x0, labels, ink) != end {
             return false;
         }
         if !self.merged.contains(&x0) {
-            return labels[o].y0 >= labels[first].y0;
+            return true;
         }
         let within = |chains: &mut Self, u: usize, j: u32| {
             chains
@@ -4878,6 +4880,32 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// **A label outside a name's tops has none of its own lines read** (review): a name of one
+    /// line asked of a label far below it, which reads on to a line of its own, and that label's
+    /// name asked of the line above it. The failure this catches: a label read to its own last
+    /// line before it is found to be none of the name's.
+    #[test]
+    fn a_label_outside_a_names_tops_has_none_of_its_own_lines_read() {
+        let line = |y0: i64| Label {
+            runs: Vec::new(),
+            x0: 0,
+            y0,
+            x1: 300,
+            y1: y0 + 100,
+            h: 100,
+            base: y0,
+            text: "w".to_string(),
+        };
+        let labels = vec![line(0), line(1000), line(1100)];
+        let mut reach = Reach::of(&labels, &[], &[], &[]);
+        assert!(!reach.chains.holds(0, 1, &labels, &[]));
+        assert!(!reach.chains.ends.contains_key(&(1, 0)), "below");
+        let mut reach = Reach::of(&labels, &[], &[], &[]);
+        assert!(!reach.chains.holds(1, 0, &labels, &[]));
+        assert!(!reach.chains.ends.contains_key(&(0, 0)), "above");
+        assert!(reach.chains.holds(1, 2, &labels, &[]));
     }
 
     /// **A name holds each of its lines, however many**, and no line above its first: 70 lines,
