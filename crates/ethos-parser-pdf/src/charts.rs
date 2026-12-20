@@ -1627,6 +1627,12 @@ struct Chains {
     before: Near,
     /// Each line's next, by the line and its name's left edge, once read; `None` at a last line.
     next: HashMap<(usize, i64), Option<usize>>,
+    /// Each line's line before it, by the line and the left edge: the first read on to it.
+    prev: HashMap<(usize, i64), usize>,
+    /// The left edges under which two lines read on to one, once read.
+    merged: HashSet<i64>,
+    /// Each line's last line, by the line and the left edge, once asked.
+    ends: HashMap<(usize, i64), usize>,
     /// Each line's line `2^j` lines on, by the line, the left edge and `j` from 1, once asked.
     jumps: HashMap<(usize, i64, u32), Option<usize>>,
     /// The name each line begins, to its last line, by the line and the left edge: a node of
@@ -1673,7 +1679,32 @@ impl Chains {
             _ => None,
         };
         self.next.insert((prev, x0), next);
+        if let Some(k) = next {
+            if *self.prev.entry((k, x0)).or_insert(prev) != prev {
+                self.merged.insert(x0);
+            }
+        }
         next
+    }
+
+    /// The last line of the name whose first line is `first`, under the left edge `x0`.
+    fn end(&mut self, first: usize, x0: i64, labels: &[Label], ink: &[Bar]) -> usize {
+        let mut unread = Vec::new();
+        let mut at = first;
+        let end = loop {
+            if let Some(&end) = self.ends.get(&(at, x0)) {
+                break end;
+            }
+            unread.push(at);
+            match self.next(at, x0, labels, ink) {
+                Some(k) => at = k,
+                None => break at,
+            }
+        };
+        for k in unread {
+            self.ends.insert((k, x0), end);
+        }
+        end
     }
 
     /// Whether a bar ends just left of `l`, from on its left edge to twice its height left of it,
@@ -1710,12 +1741,22 @@ impl Chains {
         to
     }
 
-    /// Whether `o` is a line of the name whose first line is `first`: the lines' tops lie each
-    /// below the last's, so the last line whose top is not below `o`'s, reached `2^j` lines at a
-    /// time, is `o` where it is one. The jumps climb only while they land there, so a name of one
-    /// line asks none.
+    /// Whether `o` is a line of the name whose first line is `first`. Each line's top lies below
+    /// the last's, so where no two lines read on to one under its left edge, the lines that end
+    /// where `first`'s name ends are one name's, and `o` is a line of it where its top is not
+    /// above `first`'s: one look-up for each label, where jumps for each took longer than reading
+    /// the name's lines whole did (review). Where two do, the last line whose top is not below
+    /// `o`'s, reached `2^j` lines at a time, is `o` where it is one; the jumps climb only while
+    /// they land there.
     fn holds(&mut self, first: usize, o: usize, labels: &[Label], ink: &[Bar]) -> bool {
         let x0 = labels[first].x0;
+        let end = self.end(first, x0, labels, ink);
+        if self.end(o, x0, labels, ink) != end {
+            return false;
+        }
+        if !self.merged.contains(&x0) {
+            return labels[o].y0 >= labels[first].y0;
+        }
         let within = |chains: &mut Self, u: usize, j: u32| {
             chains
                 .jump(u, x0, j, labels, ink)
@@ -4806,11 +4847,46 @@ mod tests {
         }
     }
 
+    /// **Two lines that read on to one are each a name of their own** (decision #88): the one
+    /// below and the lines after it are lines of both, and neither is a line of the other, though
+    /// both names end at one line. The failure this catches: a line taken for another's where
+    /// their names end alike.
+    #[test]
+    fn two_lines_reading_on_to_one_are_told_apart() {
+        let line = |y0: i64, y1: i64| Label {
+            runs: Vec::new(),
+            x0: 0,
+            y0,
+            x1: 300,
+            y1,
+            h: y1 - y0,
+            base: y0,
+            text: "w".to_string(),
+        };
+        // The second starts too far above the first's foot to follow it; the third follows both.
+        let labels = vec![line(0, 100), line(10, 105), line(110, 210), line(220, 320)];
+        for order in [[0, 1], [1, 0]] {
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            for first in order {
+                assert_eq!(wrapped_name(&labels, first, &[], &mut reach), [first, 2, 3]);
+            }
+            for (first, o, holds) in [(0, 1, false), (1, 0, false), (0, 2, true), (1, 3, true)] {
+                assert_eq!(
+                    reach.chains.holds(first, o, &labels, &[]),
+                    holds,
+                    "{order:?} {o}"
+                );
+            }
+        }
+    }
+
     /// **A name holds each of its lines, however many**, and no line above its first: 70 lines,
-    /// so the last is reached only by a jump of 64. The failure this catches: too few jumps.
+    /// and again with a line beside the first that reads on to the second too, so the jumps
+    /// answer and the last is reached only by a jump of 64. The failures this catches: too few
+    /// jumps, or a line taken for the first's beside it.
     #[test]
     fn a_name_holds_every_line_however_long() {
-        let labels: Vec<Label> = (0_i64..70)
+        let mut labels: Vec<Label> = (0_i64..70)
             .map(|i| Label {
                 runs: Vec::new(),
                 x0: 0,
@@ -4822,10 +4898,35 @@ mod tests {
                 text: "w".to_string(),
             })
             .collect();
-        let mut reach = Reach::of(&labels, &[], &[], &[]);
-        for o in 0..labels.len() {
-            assert!(reach.chains.holds(0, o, &labels, &[]), "{o}");
-            assert_eq!(reach.chains.holds(o, 0, &labels, &[]), o == 0, "{o}");
+        for beside in [false, true] {
+            if beside {
+                labels.push(Label {
+                    runs: Vec::new(),
+                    x0: 0,
+                    y0: 20,
+                    x1: 500,
+                    y1: 95,
+                    h: 75,
+                    base: 20,
+                    text: "w".to_string(),
+                });
+            }
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            if beside {
+                assert!(reach.chains.holds(70, 69, &labels, &[]));
+                assert!(reach.chains.holds(0, 69, &labels, &[]));
+                assert!(!reach.chains.holds(0, 70, &labels, &[]));
+                assert!(!reach.chains.holds(70, 0, &labels, &[]));
+                assert!(reach.chains.merged.contains(&0), "the jumps answer");
+            }
+            for o in 0..70 {
+                assert!(reach.chains.holds(0, o, &labels, &[]), "{beside} {o}");
+                assert_eq!(
+                    reach.chains.holds(o, 0, &labels, &[]),
+                    o == 0,
+                    "{beside} {o}"
+                );
+            }
         }
     }
 

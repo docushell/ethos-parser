@@ -244,7 +244,8 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   the page for one just left of it and every line read before it, and each name weighed against
   another was joined in full, as was each name a series coloured by category asks (decision #107).
   Each line's next is now read once, a bar just left of it looked up by its end, names compared by
-  their text read backward in a trie, and a label found among a name's lines by jumps of 2^j lines.
+  their text read backward in a trie, and a label found among a name's lines by the line both
+  names end at, or, where two lines read on to one, by jumps of 2^j lines.
   2,000 names in one column beside a chart, among 10,000 other bars, took 45 s, and take 0.10 s;
   8,000 among 40,000 bars take 0.35 s. No rule changes and no output moves: old build against new,
   `extract` is byte-identical on 13,878 PDFs, and Markdown and `overlay` on 1,200 of them. On the
