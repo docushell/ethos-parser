@@ -2422,6 +2422,9 @@ struct Below {
     /// By a name's left edge, then its last line, the last swatch found clear over a line of its
     /// name: nothing under it but its name's lines and the labels level with it.
     clear: HashMap<i64, HashMap<usize, Clear>>,
+    /// The labels the swatches in `clear` keep level with them, counted: never more than the
+    /// page has labels.
+    kept: usize,
 }
 
 /// A swatch with nothing between it and the bars but its name's lines and the labels level with
@@ -2448,7 +2451,9 @@ struct Clear {
 /// standing is asked first, and where a swatch was found clear over a line of its name and its
 /// name's first line is a line of this name, the lines under its foot are this name's too, so
 /// only the labels down to it are read, and those it found level with it. Asked from the bars
-/// up, as [`legend`] asks, a column's labels are read once.
+/// up, as [`legend`] asks, a column's labels are read once. **No more labels are kept level
+/// with swatches than the page has** (review), where names in a row reading on to one line,
+/// with labels level with every swatch, kept the product of the two.
 fn between(
     s: QuantRect,
     bars: QuantRect,
@@ -2532,14 +2537,21 @@ fn between(
     // reads little more for want of it, and its name's last line is not asked.
     if lent || own {
         let end = chains.end(first, x0, labels, ink);
-        below.clear.entry(x0).or_default().insert(
-            end,
-            Clear {
-                foot: s.y1,
-                first,
-                level: flats,
-            },
-        );
+        let at = below.clear.entry(x0).or_default();
+        let kept = below.kept - at.get(&end).map_or(0, |c| c.level.len()) + flats.len();
+        // No more labels kept than the page has, where every swatch keeping every label level
+        // with it grew with the two's product: past that, a swatch above reads its labels again.
+        if kept <= labels.len() {
+            below.kept = kept;
+            at.insert(
+                end,
+                Clear {
+                    foot: s.y1,
+                    first,
+                    level: flats,
+                },
+            );
+        }
     }
     false
 }
@@ -5091,6 +5103,65 @@ mod tests {
                 ask_from_the_bars_up(&swatches, bars, &labels, &[], &[]),
                 [true, true, false]
             );
+        }
+    }
+
+    /// **No more labels are kept level with swatches than the page has** (review): a row of names
+    /// reading on to one tall line under them, with tall labels level with every swatch, each
+    /// swatch beside its name and clear, keeps at most one label a label, and each answers as
+    /// reading every label for it alone did.
+    #[test]
+    fn swatches_keep_no_more_labels_level_with_them_than_the_page_has() {
+        let bars = QuantRect {
+            x0: 0,
+            y0: 5000,
+            x1: 4000,
+            y1: 8000,
+        };
+        let s = QuantRect {
+            x0: 800,
+            y0: 2030,
+            x1: 860,
+            y1: 2070,
+        };
+        let held = Held {
+            own: &[],
+            taken: &[],
+        };
+        let ink: Vec<Bar> = Vec::new();
+        for (names, level) in [(50, 100), (100, 200)] {
+            let mut labels: Vec<Label> = (0..names)
+                .map(|i| line_at(1000 + i as i64, 2000, 1400))
+                .collect();
+            let tall = |x0: i64, y0: i64| {
+                let mut l = line_at(x0, y0, x0 + 400);
+                l.y1 = y0 + 400;
+                l.h = 400;
+                l
+            };
+            labels.push(tall(1000, 2300));
+            labels.extend((0..level).map(|_| tall(3000, 1950)));
+            let mut reach = Reach::of(&labels, &ink, &[], &[]);
+            assert_eq!(wrapped_name(&labels, 7, &ink, &mut reach), [7, names]);
+            let mut reach = Reach::of(&labels, &ink, &[], &[]);
+            let mut below = Below::default();
+            for first in 0..names {
+                assert!(!between(
+                    s,
+                    bars,
+                    &labels,
+                    held,
+                    (first, &ink),
+                    &mut reach,
+                    &mut below
+                ));
+                let lines = pairwise::wrapped_name(&labels, first, &ink);
+                assert!(!pairwise::between(s, bars, &labels, &[], &lines));
+            }
+            let kept: usize = (below.clear.values().flat_map(|m| m.values()))
+                .map(|c| c.level.len())
+                .sum();
+            assert_eq!((kept, below.kept), (level, level));
         }
     }
 

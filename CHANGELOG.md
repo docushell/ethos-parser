@@ -260,7 +260,9 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   column over a chart took 3.2 s, and take 0.15 s. No rule changes and no output moves: old
   build against new, `extract` is byte-identical on 13,878 PDFs, and Markdown and `overlay` on
   1,200 of them. On the largest file, 10,000 legend entries over one chart and 8,000 names beside
-  one, instructions are within noise and peak memory within 3 MB.
+  one, instructions are within noise and peak memory within 3 MB. No more labels are kept level
+  with swatches than the page has, where names in a row reading on to one line, with labels
+  level with every swatch, kept the two's product (review).
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
