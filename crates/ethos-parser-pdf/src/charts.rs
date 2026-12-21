@@ -2413,12 +2413,42 @@ fn on_ink(l: &Label, ink: &[Bar], bars: QuantRect, reach: &mut Reach) -> bool {
     })
 }
 
+/// What [`between`] read under a legend's swatches, over one chart's bars and with one reading's
+/// cells held, lent to the swatches above.
+#[derive(Debug, Default)]
+struct Below {
+    /// The last label found standing between a swatch and the bars.
+    stood: Option<usize>,
+    /// By a name's left edge, then its last line, the last swatch found clear over a line of its
+    /// name: nothing under it but its name's lines and the labels level with it.
+    clear: HashMap<i64, HashMap<usize, Clear>>,
+}
+
+/// A swatch with nothing between it and the bars but its name's lines and the labels level with
+/// it.
+#[derive(Debug)]
+struct Clear {
+    /// The swatch's foot: under it, the labels read.
+    foot: i64,
+    /// Its name's first line.
+    first: usize,
+    /// The labels level with it, under its foot: any may stand between a swatch above and the
+    /// bars.
+    level: Vec<usize>,
+}
+
 /// Whether text stands between swatch `s`, above the chart's `bars`, and them: a label no cell
 /// holds (`held`), no line of the swatch's name, which begins at `first`, and no number, whose
 /// middle is below the swatch and above the bars, not level with the swatch, over the bars' width.
 ///
 /// **Only the labels [`Reach`] finds over the bars' width between the two are read** (review),
 /// where reading every label, and its number, for each swatch was quadratic in a page's labels.
+/// **And a swatch is lent what was read under the swatches below it** (review), where each of a
+/// column of swatches over the chart read every name line under it again: the last label found
+/// standing is asked first, and where a swatch was found clear over a line of its name and its
+/// name's first line is a line of this name, the lines under its foot are this name's too, so
+/// only the labels down to it are read, and those it found level with it. Asked from the bars
+/// up, as [`legend`] asks, a column's labels are read once.
 fn between(
     s: QuantRect,
     bars: QuantRect,
@@ -2426,31 +2456,92 @@ fn between(
     held: Held,
     (first, ink): (usize, &[Bar]),
     reach: &mut Reach,
+    below: &mut Below,
 ) -> bool {
     let sy = (s.y0 + s.y1).div_euclid(2);
-    let band = QuantRect {
-        x0: bars.x0 + 1,
-        y0: s.y1 + 1,
-        x1: bars.x1 - 1,
-        y1: bars.y0 - 1,
-    };
     let Reach {
         level,
         number,
         chains,
         ..
     } = reach;
-    level.any_touching(band, |o| {
+    // A label that may stand between any swatch and the bars: no cell holds it, no number, over
+    // the bars' width, its middle above them.
+    let may = |o: usize| {
         let x = &labels[o];
-        !held.has(o)
-            && !number[o]
-            && s.y1 < x.cy()
-            && x.cy() < bars.y0
-            && 5 * (x.cy() - sy).abs() > 3 * x.h
-            && x.x1 > bars.x0
-            && x.x0 < bars.x1
-            && !chains.holds(first, o, labels, ink)
-    })
+        !held.has(o) && !number[o] && x.cy() < bars.y0 && x.x1 > bars.x0 && x.x0 < bars.x1
+    };
+    let flat = |o: usize| 5 * (labels[o].cy() - sy).abs() <= 3 * labels[o].h;
+    let stands = |o: usize, chains: &mut Chains| {
+        may(o) && s.y1 < labels[o].cy() && !flat(o) && !chains.holds(first, o, labels, ink)
+    };
+    if below.stood.is_some_and(|o| stands(o, chains)) {
+        return true;
+    }
+    let x0 = labels[first].x0;
+    let mut flats = Vec::new();
+    let mut to = bars.y0 - 1;
+    let mut lent = false;
+    if let Some(clear) = below.clear.get(&x0) {
+        let end = chains.end(first, x0, labels, ink);
+        if let Some(c) = clear
+            .get(&end)
+            .filter(|c| chains.holds(first, c.first, labels, ink))
+        {
+            for &o in &c.level {
+                if stands(o, chains) {
+                    below.stood = Some(o);
+                    return true;
+                }
+                if flat(o) {
+                    flats.push(o);
+                }
+            }
+            to = c.foot;
+            lent = true;
+        }
+    }
+    let band = QuantRect {
+        x0: bars.x0 + 1,
+        y0: s.y1 + 1,
+        x1: bars.x1 - 1,
+        y1: to,
+    };
+    let (mut stood, mut own) = (None, false);
+    level.any_touching(band, |o| {
+        let cy = labels[o].cy();
+        if !may(o) || cy <= s.y1 || cy > to {
+            return false;
+        }
+        if flat(o) {
+            flats.push(o);
+            return false;
+        }
+        if chains.holds(first, o, labels, ink) {
+            own = true;
+            return false;
+        }
+        stood = Some(o);
+        true
+    });
+    if stood.is_some() {
+        below.stood = stood;
+        return true;
+    }
+    // Lent only where a line of the name was read past, or was lent: elsewhere a swatch above
+    // reads little more for want of it, and its name's last line is not asked.
+    if lent || own {
+        let end = chains.end(first, x0, labels, ink);
+        below.clear.entry(x0).or_default().insert(
+            end,
+            Clear {
+                foot: s.y1,
+                first,
+                level: flats,
+            },
+        );
+    }
+    false
 }
 
 /// Whether name `l` of swatch `s` runs into the next entry: a small bar or dot other than `s`
@@ -2535,6 +2626,7 @@ fn legend(
         y1: near.y1 + far,
     };
     let mut found: Vec<(i64, usize)> = Vec::new();
+    let mut above: Vec<(QuantRect, i64, usize)> = Vec::new();
     for i in reach.swatches(fill, around, (labels, ink, dots)) {
         let s = ink.get(i).unwrap_or_else(|| &dots[i - ink.len()]);
         if (i < ink.len() && ours(&i)) || !s.fill.near(fill) {
@@ -2577,10 +2669,19 @@ fn legend(
         } {
             continue; // bars of its colour stand nearer: another chart's legend
         }
-        if sy < bars.y0 && between(s.rect, bars, labels, held, (k, ink), reach) {
-            continue; // text stands between the legend and this chart
+        if sy < bars.y0 {
+            above.push((s.rect, d, k)); // asked whether text stands between, from the bars up
+            continue;
         }
         found.push((d, k));
+    }
+    // From the bars up, so each swatch is lent what was read under those below it ([`between`]).
+    above.sort_unstable_by_key(|&(r, _, k)| (std::cmp::Reverse(r.y1), k));
+    let mut below = Below::default();
+    for (r, d, k) in above {
+        if !between(r, bars, labels, held, (k, ink), reach, &mut below) {
+            found.push((d, k));
+        }
     }
     found.sort_unstable();
     let &(d, k) = found.first()?;
@@ -4882,6 +4983,271 @@ mod tests {
         }
     }
 
+    /// Swatches asked whether text stands between them and `bars`, from the bars up with one
+    /// [`Below`], and again from the top down with another, each as reading every label for it
+    /// alone did.
+    fn ask_from_the_bars_up(
+        swatches: &[(QuantRect, usize)],
+        bars: QuantRect,
+        labels: &[Label],
+        held: &[usize],
+        ink: &[Bar],
+    ) -> Vec<bool> {
+        let kept = Held {
+            own: held,
+            taken: &[],
+        };
+        let mut up: Vec<usize> = (0..swatches.len()).collect();
+        up.sort_by_key(|&j| (std::cmp::Reverse(swatches[j].0.y1), swatches[j].1));
+        let down: Vec<usize> = up.iter().rev().copied().collect();
+        let mut out = vec![false; swatches.len()];
+        for order in [down, up] {
+            let mut reach = Reach::of(labels, ink, &[], &[]);
+            let mut below = Below::default();
+            for j in order {
+                let (s, first) = swatches[j];
+                out[j] = between(s, bars, labels, kept, (first, ink), &mut reach, &mut below);
+                let lines = pairwise::wrapped_name(labels, first, ink);
+                let alone = pairwise::between(s, bars, labels, held, &lines);
+                assert_eq!(out[j], alone, "swatch {j} {s:?} name {first}");
+            }
+        }
+        out
+    }
+
+    /// A line of a name, or a label, of height 100 from `y0`, `x0` to `x1`.
+    fn line_at(x0: i64, y0: i64, x1: i64) -> Label {
+        Label {
+            runs: Vec::new(),
+            x0,
+            y0,
+            x1,
+            y1: y0 + 100,
+            h: 100,
+            base: y0 + 80,
+            text: "w".to_string(),
+        }
+    }
+
+    /// **A column of names over its chart is read from the bars up** (review): ten lines, one
+    /// name, beside swatches at its first, fourth and seventh lines. Clear, each swatch reads only
+    /// the lines down to the one below; a label whose middle is the lowest swatch's foot stands
+    /// between the two above and the bars, and so does one level with the lowest, below its foot.
+    /// The failures this catches: the lines read down to a swatch below stopping short of its
+    /// foot, and the labels level with it never asked again.
+    #[test]
+    fn a_column_of_names_over_its_chart_is_read_from_the_bars_up() {
+        for at in [0, (1 << 53) + 2] {
+            let bars = QuantRect {
+                x0: at,
+                y0: at + 5000,
+                x1: at + 4000,
+                y1: at + 8000,
+            };
+            let column = || -> Vec<Label> {
+                (0..10)
+                    .map(|i| line_at(at + 1000, at + 2000 + 100 * i, at + 1400))
+                    .collect()
+            };
+            let swatch = |i: i64| QuantRect {
+                x0: at + 800,
+                y0: at + 2000 + 100 * i + 30,
+                x1: at + 860,
+                y1: at + 2000 + 100 * i + 70,
+            };
+            let swatches = [(swatch(0), 0), (swatch(3), 3), (swatch(6), 6)];
+            let foot = swatch(6).y1;
+            assert_eq!(
+                ask_from_the_bars_up(&swatches, bars, &column(), &[], &[]),
+                [false, false, false]
+            );
+            // Its middle at the lowest swatch's foot: under the two above it, not under that one.
+            let mut labels = column();
+            labels.push(line_at(at + 2500, foot - 50, at + 2900));
+            assert_eq!(
+                ask_from_the_bars_up(&swatches, bars, &labels, &[], &[]),
+                [true, true, false]
+            );
+            // Held, it stands nowhere.
+            assert_eq!(
+                ask_from_the_bars_up(&swatches, bars, &labels, &[10], &[]),
+                [false, false, false]
+            );
+            // Level with the lowest swatch, a quantum under its foot.
+            let mut labels = column();
+            labels.push(line_at(at + 2500, foot + 1 - 50, at + 2900));
+            assert_eq!(
+                ask_from_the_bars_up(&swatches, bars, &labels, &[], &[]),
+                [true, true, false]
+            );
+            // Short, its middle at the lowest swatch's foot, so level with none: past `2^53` the
+            // foot plus one rounds to the foot, and the label is read for that swatch too.
+            let mut labels = column();
+            let mut short = line_at(at + 2500, foot - 15, at + 2900);
+            short.y1 = foot + 15;
+            short.h = 30;
+            labels.push(short);
+            assert_eq!(
+                ask_from_the_bars_up(&swatches, bars, &labels, &[], &[]),
+                [true, true, false]
+            );
+        }
+    }
+
+    /// **A swatch is lent only what a swatch below read of a line of its own name** (review): two
+    /// names at one left edge whose lines read on to one, the second's first line above the
+    /// first's, held, as is the line that joins them. The swatch beside the lower name is clear,
+    /// but the upper name's lines are not its lines: the two lines the lower name reads before
+    /// they join stand between the upper swatch and the bars. The failure this catches: a swatch
+    /// lent what was read under another whose name ends where its own does but holds no line of
+    /// it.
+    #[test]
+    fn a_swatch_is_lent_only_what_was_read_under_a_line_of_its_name() {
+        let bars = QuantRect {
+            x0: 0,
+            y0: 5000,
+            x1: 4000,
+            y1: 8000,
+        };
+        // The lower name: five lines a line apart, from 2000.
+        let mut labels: Vec<Label> = (0..5)
+            .map(|i| line_at(1000, 2000 + 100 * i, 1400))
+            .collect();
+        // The upper name: a line from 1800, then one 300 tall whose foot meets the lower name's
+        // fourth line, which both read on to.
+        labels.push(line_at(1000, 1800, 1400));
+        let mut tall = line_at(1000, 1990, 1400);
+        tall.y1 = 2290;
+        tall.h = 300;
+        labels.push(tall);
+        let ink: Vec<Bar> = Vec::new();
+        let mut reach = Reach::of(&labels, &ink, &[], &[]);
+        assert_eq!(wrapped_name(&labels, 0, &ink, &mut reach), [0, 1, 2, 3, 4]);
+        assert_eq!(wrapped_name(&labels, 5, &ink, &mut reach), [5, 6, 3, 4]);
+        let swatch = |y: i64| QuantRect {
+            x0: 800,
+            y0: y + 30,
+            x1: 860,
+            y1: y + 70,
+        };
+        let swatches = [(swatch(1800), 5), (swatch(2000), 0)];
+        assert_eq!(
+            ask_from_the_bars_up(&swatches, bars, &labels, &[0, 6], &ink),
+            [true, false]
+        );
+    }
+
+    /// **Swatches asked from the bars up read as each alone** (review): columns of lines at a few
+    /// left edges, some a quantum apart, of three heights, set over the last, flush under it or
+    /// a gap past it, some with a bar just left, so names wrap, break, and two lines read on to
+    /// one; labels anywhere, some numbers, some held; swatches beside lines and anywhere above the
+    /// bars, and labels level with some, under their feet. Asked from the bars up with one
+    /// [`Below`], each answers as reading every label for it alone did.
+    #[test]
+    fn swatches_asked_from_the_bars_up_read_as_each_alone() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i64::try_from(seed % u64::try_from(bound).expect("positive")).expect("small")
+        };
+        let pick = |next: &mut dyn FnMut(i64) -> i64, n: usize| {
+            usize::try_from(next(i64::try_from(n).expect("small"))).expect("small")
+        };
+        let (mut stood, mut clear) = (0, 0);
+        for round in 0..1500 {
+            // Some pages past `2^53`, where edges round as `f64`s.
+            let at = if round % 4 == 3 { (1 << 53) - 5000 } else { 0 };
+            let bars = QuantRect {
+                x0: at,
+                y0: at + 6000,
+                x1: at + 3000,
+                y1: at + 9000,
+            };
+            let mut labels: Vec<Label> = Vec::new();
+            let mut ink: Vec<Bar> = Vec::new();
+            let label = |x0: i64, y0: i64, h: i64, wide: i64, text: &str| Label {
+                runs: Vec::new(),
+                x0: at + x0,
+                y0: at + y0,
+                x1: at + x0 + wide,
+                y1: at + y0 + h,
+                h,
+                base: at + y0 + 4 * h / 5,
+                text: text.to_string(),
+            };
+            for _ in 0..1 + next(4) {
+                let x0 = [500, 501, 1500, -300][pick(&mut next, 4)];
+                let mut y0 = 1000 + 10 * next(200);
+                for _ in 0..next(30) {
+                    let h = [100, 100, 100, 60, 200][pick(&mut next, 5)];
+                    let x = x0 + next(3) - 1;
+                    let text = ["w", "North", "12"][pick(&mut next, 3)];
+                    labels.push(label(x, y0, h, 200 + 100 * next(10), text));
+                    if next(8) == 0 {
+                        ink.push(Bar {
+                            rect: QuantRect {
+                                x0: at + x - 150,
+                                y0: at + y0 + h / 2 - 20,
+                                x1: at + x - next(2),
+                                y1: at + y0 + h / 2 + 20,
+                            },
+                            fill: Fill::BLACK,
+                            rounded: false,
+                        });
+                    }
+                    y0 += h + 20 * next(5) - 40;
+                }
+            }
+            for _ in 0..next(6) {
+                let h = [100, 60, 200, 400][pick(&mut next, 4)];
+                let text = ["w", "North", "12"][pick(&mut next, 3)];
+                let (x0, y0) = (next(5000) - 1000, 500 + next(6500));
+                labels.push(label(x0, y0, h, 100 + 100 * next(10), text));
+            }
+            if labels.is_empty() {
+                continue;
+            }
+            let swatches: Vec<(QuantRect, usize)> = (0..next(20))
+                .map(|_| {
+                    let k = pick(&mut next, labels.len());
+                    let l = &labels[k];
+                    let s = if next(4) == 0 {
+                        let (x0, y0) = (at + next(4000) - 500, at + 500 + next(5000));
+                        QuantRect {
+                            x0,
+                            y0,
+                            x1: x0 + 60,
+                            y1: y0 + 40 + next(40),
+                        }
+                    } else {
+                        QuantRect {
+                            x0: l.x0 - 200,
+                            y0: l.cy() - 20 - next(30),
+                            x1: l.x0 - 100,
+                            y1: l.cy() + 20 + next(30),
+                        }
+                    };
+                    (s, k)
+                })
+                .collect();
+            for &(s, _) in &swatches {
+                if next(3) == 0 {
+                    let text = ["w", "North", "12"][pick(&mut next, 3)];
+                    let x0 = [next(3000), 500, 1500][pick(&mut next, 3)];
+                    let cy = s.y1 - at + next(100) - 20;
+                    labels.push(label(x0, cy - 100, 200, 300, text));
+                }
+            }
+            let held: Vec<usize> = (0..labels.len()).filter(|_| next(8) == 0).collect();
+            let out = ask_from_the_bars_up(&swatches, bars, &labels, &held, &ink);
+            stood += out.iter().filter(|&&b| b).count();
+            clear += out.iter().filter(|&&b| !b).count();
+        }
+        assert!(stood > 8000 && clear > 1500, "{stood} {clear}");
+    }
+
     /// **A label outside a name's tops has none of its own lines read** (review): a name of one
     /// line asked of a label far below it, which reads on to a line of its own, and that label's
     /// name asked of the line above it. The failure this catches: a label read to its own last
@@ -5148,7 +5514,15 @@ mod tests {
                     own: &held,
                     taken: &[],
                 };
-                let stands = between(r, c_box(&c), &labels, kept, (first, &ink), &mut reach);
+                let stands = between(
+                    r,
+                    c_box(&c),
+                    &labels,
+                    kept,
+                    (first, &ink),
+                    &mut reach,
+                    &mut Below::default(),
+                );
                 assert_eq!(
                     stands,
                     pairwise::between(r, c_box(&c), &labels, &held, &lines)
@@ -5188,7 +5562,15 @@ mod tests {
                     own: &held,
                     taken: &[],
                 };
-                let stands = between(s, bars, &labels, kept, (first, &ink), &mut reach);
+                let stands = between(
+                    s,
+                    bars,
+                    &labels,
+                    kept,
+                    (first, &ink),
+                    &mut reach,
+                    &mut Below::default(),
+                );
                 assert_eq!(stands, pairwise::between(s, bars, &labels, &held, &lines));
                 edged += usize::from(stands);
                 // A box round every bar, or one some bars are drawn round.
