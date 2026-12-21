@@ -239,6 +239,18 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   `extract`, Markdown and `overlay` are byte-identical, old build against new, on 13,878 PDFs. On
   real chart pages and the largest files instructions are within 0.5%, and peak memory within 1.2
   MB on chart pages and 1.2% on the largest files.
+- **A legend's names are read once a line**, where they took time in the cube of a column of names
+  (decision #88): each swatch near a chart read its name's lines again, each line read every bar on
+  the page for one just left of it and every line read before it, and each name weighed against
+  another was joined in full, as was each name a series coloured by category asks (decision #107).
+  Each line's next is now read once, a bar just left of it looked up by its end, names compared by
+  their text read backward in a trie, and a label found among a name's lines by the line both
+  names end at, or, where two lines read on to one, by jumps of 2^j lines.
+  2,000 names in one column beside a chart, among 10,000 other bars, took 45 s, and take 0.10 s;
+  8,000 among 40,000 bars take 0.35 s. No rule changes and no output moves: old build against new,
+  `extract` is byte-identical on 13,878 PDFs, and Markdown and `overlay` on 1,200 of them. On the
+  largest file and 10,000 legend entries over one chart instructions are within 0.2%, and peak
+  memory within 3 MB.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
