@@ -281,6 +281,13 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   take 0.54 s. No rule changes and no output moves: old build against new, `extract` is
   byte-identical on 13,878 PDFs, and Markdown and `overlay` on 1,200 of them. On 40 real chart
   pages and the largest files instructions are level.
+- **A table's rows are read once, not again by every rule that asks about them** (review).
+  Every clause of the whitespace table rule set the cells' text down anew, and one sorted the rows'
+  runs once for each column. A cell now keeps what it says, and one reading of the rows finds every
+  column they divide at. 4,000 rows of two words took 7.6 s and take 0.47 s; 200 rows of 128 columns
+  took 4.1 s and take 0.21 s. No rule changes and no output moves: old build against new, `extract`
+  is byte-identical on 13,878 PDFs, and Markdown and `overlay` on 1,200 of them. On 40 real chart
+  pages and the largest files instructions are level.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.

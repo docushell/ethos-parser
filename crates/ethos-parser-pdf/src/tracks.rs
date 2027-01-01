@@ -275,6 +275,9 @@
 //! run is moved: a line whose cells do not fit the tracks — or reach across one into its
 //! neighbour's — ends the table instead.
 
+use std::cell::OnceCell;
+use std::rc::Rc;
+
 use ethos_parser_core::{EngineError, IdAllocator, IdKind};
 
 use crate::stroke_ruled::Rule;
@@ -362,11 +365,84 @@ pub(crate) struct TrackRun<'a> {
 }
 
 /// A cell of one line, or of one row: an x extent and the runs in it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+///
+/// Every clause asks what a candidate's cells say, so a cell's copies share its runs, and what they
+/// say is read once for them all (review).
+#[derive(Debug, Clone)]
 struct Cell {
     x0: i64,
     x1: i64,
+    held: Rc<Held>,
+}
+
+/// The runs a cell holds, and what they say once it is asked. Changed only through [`Cell::add`] and
+/// [`Cell::keep`], which ask again.
+#[derive(Debug, Clone, Default)]
+struct Held {
     runs: Vec<usize>,
+    said: OnceCell<Said>,
+}
+
+/// What a cell says, as the clauses read it.
+#[derive(Debug, Clone, PartialEq)]
+struct Said {
+    /// Its runs' text in content order.
+    text: String,
+    /// How many characters it holds between its first and its last that is no whitespace.
+    chars: usize,
+    /// Whether it opens with a lower-case letter.
+    lower: bool,
+    /// Whether it holds a digit, and whether it [`is_number`].
+    digit: bool,
+    number: bool,
+}
+
+impl Cell {
+    fn new(x0: i64, x1: i64, runs: Vec<usize>) -> Self {
+        let said = OnceCell::new();
+        Cell {
+            x0,
+            x1,
+            held: Rc::new(Held { runs, said }),
+        }
+    }
+
+    fn runs(&self) -> &[usize] {
+        &self.held.runs
+    }
+
+    fn is_empty(&self) -> bool {
+        self.held.runs.is_empty()
+    }
+
+    fn add(&mut self, runs: &[usize]) {
+        let held = Rc::make_mut(&mut self.held);
+        held.runs.extend(runs);
+        held.said = OnceCell::new();
+    }
+
+    fn keep(&mut self, kept: impl Fn(&usize) -> bool) {
+        let held = Rc::make_mut(&mut self.held);
+        held.runs.retain(kept);
+        held.said = OnceCell::new();
+    }
+
+    /// What the cell says. `runs` is the page's, the same at every call.
+    fn said(&self, runs: &[TrackRun<'_>]) -> &Said {
+        self.held.said.get_or_init(|| {
+            let mut order = self.held.runs.clone();
+            order.sort_unstable();
+            let text: String = order.iter().map(|&i| runs[i].text).collect();
+            let trimmed = text.trim();
+            Said {
+                chars: trimmed.chars().count(),
+                lower: trimmed.chars().next().is_some_and(char::is_lowercase),
+                digit: text.chars().any(|c| c.is_ascii_digit()),
+                number: is_number(&text),
+                text,
+            }
+        })
+    }
 }
 
 /// One line: its first run's baseline, its em, and its cells — empty where any run of it cannot
@@ -622,7 +698,9 @@ fn detect_within(
                 why = stands(&rows, end);
                 stand = why.is_none();
             }
+            // Asked only where it would move `charted`.
             if !stand
+                && charted < end
                 && labels_and_values(&rows, runs, recognized)
                 && chart_or_paragraph(&rows, runs, rules, bars)
             {
@@ -633,15 +711,9 @@ fn detect_within(
             // opens a line lower-case: a table set right under them, on their pitch and tracks,
             // grew into them, and its rows are tried again (review of decision #127).
             if !stand && !within && columns_of_prose(&rows, runs) {
-                let prose = rows.iter().rposition(|r| {
-                    r.cells.iter().any(|c| {
-                        let text = cell_text(c, runs);
-                        text.trim_start()
-                            .chars()
-                            .next()
-                            .is_some_and(char::is_lowercase)
-                    })
-                });
+                let prose = rows
+                    .iter()
+                    .rposition(|r| r.cells.iter().any(|c| c.said(runs).lower));
                 declined(&mut refusals, why);
                 i = prose
                     .and_then(|k| rows.get(k + 1))
@@ -726,12 +798,12 @@ fn detect_within(
                     if over < first
                         && 2 * tracks_named(band, &tracks) > tracks.len()
                         && band.iter().flat_map(|l| &l.cells).all(|c| {
-                            let text = cell_text(c, runs);
-                            !is_number(text.trim()) || is_year(text.trim())
+                            let said = c.said(runs);
+                            !said.number || is_year(said.text.trim())
                         })
                     {
                         let labels = header_row(&lines[over..first], &tracks);
-                        if labels.cells.iter().any(|c| !c.runs.is_empty()) {
+                        if labels.cells.iter().any(|c| !c.is_empty()) {
                             rows.insert(0, labels);
                         }
                         (top, first) = (above, over);
@@ -741,7 +813,7 @@ fn detect_within(
                 let mut joined: Option<Row> = None;
                 if top < first {
                     let mut header = header_row(&lines[top..first], &tracks);
-                    let named = header.cells.iter().filter(|c| !c.runs.is_empty()).count();
+                    let named = header.cells.iter().filter(|c| !c.is_empty()).count();
                     // `-v16` (decision #118): a band with a line of two cells or more over a first
                     // row that reads as the header's last line is that header's upper lines, however
                     // few tracks it names; a band of one cell to a line is a title or a caption.
@@ -850,11 +922,7 @@ fn rows_above(
             }
             &split
         };
-        let numbers = line
-            .cells
-            .iter()
-            .filter(|c| is_number(cell_text(c, runs).trim()))
-            .count();
+        let numbers = line.cells.iter().filter(|c| c.said(runs).number).count();
         let Some(mapping) = line
             .cells
             .iter()
@@ -887,18 +955,24 @@ fn rows_above(
 /// A sparse line's cells on `tracks`: each at the track `mapping` gives it, every other track an
 /// empty cell at its start.
 fn placed(cells: &[Cell], mapping: &[usize], tracks: &[(i64, i64)]) -> Vec<Cell> {
-    let mut row: Vec<Cell> = tracks
-        .iter()
-        .map(|&(x0, _)| Cell {
-            x0,
-            x1: x0,
-            runs: Vec::new(),
-        })
-        .collect();
+    let mut row = empty(tracks);
     for (cell, &m) in cells.iter().zip(mapping) {
         row[m] = cell.clone();
     }
     row
+}
+
+/// An empty cell on each of `tracks`, at its start.
+fn empty(tracks: &[(i64, i64)]) -> Vec<Cell> {
+    let held = Rc::new(Held::default());
+    tracks
+        .iter()
+        .map(|&(x0, _)| Cell {
+            x0,
+            x1: x0,
+            held: Rc::clone(&held),
+        })
+        .collect()
 }
 
 /// Each column's extent over `rows`: the union of its cells that hold runs.
@@ -907,7 +981,7 @@ fn tracks_of(rows: &[Row]) -> Vec<(i64, i64)> {
         .map(|k| {
             rows.iter()
                 .map(|r| &r.cells[k])
-                .filter(|c| !c.runs.is_empty())
+                .filter(|c| !c.is_empty())
                 .map(|c| (c.x0, c.x1))
                 .reduce(|a, b| (a.0.min(b.0), a.1.max(b.1)))
                 .unwrap_or((rows[0].cells[k].x0, rows[0].cells[k].x1))
@@ -931,13 +1005,8 @@ fn header_band(
     rows: &[Row],
     runs: &[TrackRun<'_>],
 ) -> usize {
-    let values: Vec<std::collections::BTreeSet<String>> = (0..tracks.len())
-        .map(|k| {
-            rows.iter()
-                .map(|r| cell_text(&r.cells[k], runs).trim().to_string())
-                .filter(|t| !t.is_empty())
-                .collect()
-        })
+    let values: Vec<std::collections::BTreeSet<&str>> = (0..tracks.len())
+        .map(|k| column(rows, k, runs).map(|s| s.text.trim()).collect())
         .collect();
     let mut top = start;
     while top > floor {
@@ -964,10 +1033,9 @@ fn header_band(
             .zip(&mapping)
             .enumerate()
             .all(|(n, (c, &k))| {
-                let text = cell_text(c, runs);
-                let text = text.trim();
-                (text.chars().count() < PROSE_LINE_CHARS || (stub && n == 0))
-                    && !values[k].contains(text)
+                let said = c.said(runs);
+                (said.chars < PROSE_LINE_CHARS || (stub && n == 0))
+                    && !values[k].contains(said.text.trim())
             });
         if distinct.len() != mapping.len() || !header_like {
             break;
@@ -985,7 +1053,7 @@ fn tracks_named(band: &[Line], tracks: &[(i64, i64)]) -> usize {
     header_row(band, tracks)
         .cells
         .iter()
-        .filter(|c| !c.runs.is_empty())
+        .filter(|c| !c.is_empty())
         .count()
 }
 
@@ -1010,8 +1078,7 @@ fn labels_above(
         let [cell] = &line.cells[..] else { break };
         let mapping = header_tracks(line, tracks);
         let label = mapping.as_deref() == Some(&[0]);
-        let note =
-            mapping.is_none() && cell_text(cell, runs).trim().chars().count() < PROSE_LINE_CHARS;
+        let note = mapping.is_none() && cell.said(runs).chars < PROSE_LINE_CHARS;
         if 5 * (below.y - line.y) > reach * em || !(label || note) {
             break;
         }
@@ -1035,14 +1102,7 @@ fn header_last_line(rows: &[Row], runs: &[TrackRun<'_>]) -> bool {
 fn numeric_columns(columns: usize, below: &[Row], runs: &[TrackRun<'_>]) -> Vec<usize> {
     (1..columns)
         .filter(|&k| {
-            let digits = below
-                .iter()
-                .filter(|r| {
-                    cell_text(&r.cells[k], runs)
-                        .chars()
-                        .any(|c| c.is_ascii_digit())
-                })
-                .count();
+            let digits = below.iter().filter(|r| r.cells[k].said(runs).digit).count();
             2 * digits >= below.len()
         })
         .collect()
@@ -1053,23 +1113,27 @@ fn numeric_columns(columns: usize, below: &[Row], runs: &[TrackRun<'_>]) -> Vec<
 /// its own over a column of numbers that holds no year, is a header's: `2024 | 2023` under
 /// `Fiscal`, where a single year beside words is a value.
 fn heads(row: &Row, below: &[Row], runs: &[TrackRun<'_>]) -> bool {
-    let text = |r: &Row, k: usize| cell_text(&r.cells[k], runs).trim().to_string();
     let columns = row.cells.len();
     let numeric = numeric_columns(columns, below, runs);
-    let said: Vec<String> = (1..columns)
-        .map(|k| text(row, k))
+    let said: Vec<&str> = (1..columns)
+        .map(|k| text(row, k, runs))
         .filter(|t| !t.is_empty())
         .collect();
-    let years = numeric.iter().filter(|&&k| is_year(&text(row, k))).count();
+    let years = numeric
+        .iter()
+        .filter(|&&k| is_year(text(row, k, runs)))
+        .count();
     !numeric.is_empty()
         && (said.len() < 3 || said.iter().any(|t| *t != said[0]))
         && numeric.iter().all(|&k| {
-            let head = text(row, k);
+            let head = text(row, k, runs);
             let named = !head.chars().any(|c| c.is_ascii_digit())
-                || (years >= 2 && is_year(&head) && !below.iter().any(|r| is_year(&text(r, k))));
+                || (years >= 2
+                    && is_year(head)
+                    && !below.iter().any(|r| is_year(text(r, k, runs))));
             named
                 && head.chars().count() < PROSE_LINE_CHARS
-                && below.iter().all(|r| text(r, k) != head)
+                && below.iter().all(|r| text(r, k, runs) != head)
         })
 }
 
@@ -1087,11 +1151,10 @@ fn is_year(text: &str) -> bool {
 /// each other than the first row below is set to them: each line measured from where the one above
 /// it ends, a wrapped line from its last. One where no such lines open the table.
 fn header_block(rows: &[Row], runs: &[TrackRun<'_>]) -> usize {
-    let text = |r: &Row, k: usize| cell_text(&r.cells[k], runs).trim().to_string();
     let bottom = |r: &Row| {
         r.cells
             .iter()
-            .flat_map(|c| c.runs.iter())
+            .flat_map(|c| c.runs())
             .map(|&i| runs[i].y)
             .max()
             .unwrap_or(r.y)
@@ -1103,8 +1166,8 @@ fn header_block(rows: &[Row], runs: &[TrackRun<'_>]) -> usize {
             let leading = (1..n).map(|k| rows[k].y - bottom(&rows[k - 1])).max();
             rows[..n].iter().all(|row| {
                 (0..row.cells.len()).all(|k| {
-                    let head = text(row, k);
-                    !head.is_empty() && below.iter().all(|r| text(r, k) != head)
+                    let head = text(row, k, runs);
+                    !head.is_empty() && below.iter().all(|r| text(r, k, runs) != head)
                 }) && heads(row, below, runs)
             }) && leading.is_some_and(|leading| leading < rows[n].y - bottom(&rows[n - 1]))
         })
@@ -1114,15 +1177,15 @@ fn header_block(rows: &[Row], runs: &[TrackRun<'_>]) -> usize {
 /// `row`'s runs set under `header`'s, column by column, each cell widened to hold both.
 fn stack(header: &mut Row, row: &Row) {
     for (cell, c) in header.cells.iter_mut().zip(&row.cells) {
-        if c.runs.is_empty() {
+        if c.is_empty() {
             continue;
         }
-        if cell.runs.is_empty() {
+        if cell.is_empty() {
             (cell.x0, cell.x1) = (c.x0, c.x1);
         } else {
             (cell.x0, cell.x1) = (cell.x0.min(c.x0), cell.x1.max(c.x1));
         }
-        cell.runs.extend(&c.runs);
+        cell.add(c.runs());
     }
 }
 
@@ -1177,24 +1240,17 @@ fn header_tracks(line: &Line, tracks: &[(i64, i64)]) -> Option<Vec<usize>> {
 /// A table's header row from its header `band`: each track's cells from every line of the band,
 /// top to bottom; a track no line names is an empty cell.
 fn header_row(band: &[Line], tracks: &[(i64, i64)]) -> Row {
-    let mut cells: Vec<Cell> = tracks
-        .iter()
-        .map(|&(x0, _)| Cell {
-            x0,
-            x1: x0,
-            runs: Vec::new(),
-        })
-        .collect();
+    let mut cells = empty(tracks);
     for line in band {
         let mapping = header_tracks(line, tracks).unwrap_or_default();
         for (c, &k) in line.cells.iter().zip(&mapping) {
             let cell = &mut cells[k];
-            if cell.runs.is_empty() {
+            if cell.is_empty() {
                 (cell.x0, cell.x1) = (c.x0, c.x1);
             } else {
                 (cell.x0, cell.x1) = (cell.x0.min(c.x0), cell.x1.max(c.x1));
             }
-            cell.runs.extend(&c.runs);
+            cell.add(c.runs());
         }
     }
     Row {
@@ -1232,7 +1288,7 @@ fn group_row(
                 Some(group) => {
                     group.cell.x0 = group.cell.x0.min(cell.x0);
                     group.cell.x1 = group.cell.x1.max(cell.x1);
-                    group.cell.runs.extend(&cell.runs);
+                    group.cell.add(cell.runs());
                 }
                 None => groups.push(Group { first, last, cell }),
             }
@@ -1263,15 +1319,15 @@ fn group_row(
     // The heads' runs leave the header cells the band stacked them in.
     let taken: std::collections::BTreeSet<usize> = groups
         .iter()
-        .flat_map(|g| g.cell.runs.iter().copied())
+        .flat_map(|g| g.cell.runs().iter().copied())
         .collect();
     for (k, cell) in header.cells.iter_mut().enumerate() {
-        if !cell.runs.iter().any(|i| taken.contains(i)) {
+        if !cell.runs().iter().any(|i| taken.contains(i)) {
             continue;
         }
-        cell.runs.retain(|i| !taken.contains(i));
+        cell.keep(|i| !taken.contains(i));
         (cell.x0, cell.x1) = cell
-            .runs
+            .runs()
             .iter()
             .filter(|&&i| !runs[i].text.trim().is_empty())
             .map(|&i| (runs[i].x, runs[i].rect.map_or(runs[i].x, |b| b.x1)))
@@ -1297,13 +1353,13 @@ fn line_groups(
 ) -> Option<Vec<(usize, usize, Cell)>> {
     let taken: std::collections::BTreeSet<usize> = groups
         .iter()
-        .flat_map(|g| g.cell.runs.iter().copied())
+        .flat_map(|g| g.cell.runs().iter().copied())
         .collect();
     let under: Vec<Option<(i64, i64)>> = header
         .cells
         .iter()
         .map(|c| {
-            c.runs
+            c.runs()
                 .iter()
                 .copied()
                 .filter(|i| {
@@ -1327,7 +1383,7 @@ fn line_groups(
     let short = line
         .cells
         .iter()
-        .all(|c| cell_text(c, runs).trim().chars().count() < PROSE_LINE_CHARS);
+        .all(|c| c.said(runs).chars < PROSE_LINE_CHARS);
     if whole && (!short || spans.iter().any(Option::is_none)) {
         return None;
     }
@@ -1645,13 +1701,9 @@ fn line(runs: &[TrackRun<'_>], members: &[usize]) -> Line {
                 if run.x - cell.x1 <= em && (!after_leader || leaders_only(run.text)) && !opens =>
             {
                 cell.x1 = cell.x1.max(end);
-                cell.runs.push(i);
+                cell.add(&[i]);
             }
-            _ => cells.push(Cell {
-                x0: run.x,
-                x1: end,
-                runs: vec![i],
-            }),
+            _ => cells.push(Cell::new(run.x, end, vec![i])),
         }
         after_leader = ends_with_leaders(run.text);
         after_figure = run
@@ -1663,7 +1715,7 @@ fn line(runs: &[TrackRun<'_>], members: &[usize]) -> Line {
     for &i in members.iter().filter(|&&i| runs[i].text.trim().is_empty()) {
         let x = runs[i].x;
         if let Some(cell) = cells.iter_mut().find(|c| c.x0 <= x && x <= c.x1) {
-            cell.runs.push(i);
+            cell.add(&[i]);
         }
     }
     Line { y, em, cells }
@@ -1698,15 +1750,14 @@ fn join_currency_signs(runs: &[TrackRun<'_>], cells: Vec<Cell>) -> Vec<Cell> {
     let mut sign: Option<Cell> = None;
     for cell in cells {
         let cell = match sign.take() {
-            Some(s) => Cell {
-                x0: s.x0,
-                x1: s.x1.max(cell.x1),
-                runs: s.runs.into_iter().chain(cell.runs).collect(),
-            },
+            Some(mut s) => {
+                s.x1 = s.x1.max(cell.x1);
+                s.add(cell.runs());
+                s
+            }
             None => cell,
         };
-        let text = cell_text(&cell, runs);
-        let mut chars = text.trim().chars();
+        let mut chars = cell.said(runs).text.trim().chars();
         match (chars.next(), chars.next()) {
             (Some(c), None) if CURRENCY_SIGNS.contains(c) => sign = Some(cell),
             _ => out.push(cell),
@@ -1859,11 +1910,9 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
             // it where every row sits on the line's cells.
             let wider: Vec<(i64, i64)> = line.cells.iter().map(|c| (c.x0, c.x1)).collect();
             let data = rows.len() >= RETRACK_MIN_ROWS
-                && rows.iter().all(|r| {
-                    r.cells
-                        .iter()
-                        .any(|c| cell_text(c, runs).chars().any(|ch| ch.is_ascii_digit()))
-                });
+                && rows
+                    .iter()
+                    .all(|r| r.cells.iter().any(|c| c.said(runs).digit));
             let Some(retracked) = (data && 5 * gap <= 9 * em)
                 .then(|| retrack(&rows, &wider))
                 .flatten()
@@ -1903,20 +1952,15 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
         }
         // `-v6`: a line with a cell on the first track and another beside it opens a row at any
         // gap, unless its first cell opens lower-case — a label's second line continues it.
-        let opens_row = mapping.len() >= 2
-            && mapping.first() == Some(&0)
-            && !cell_text(&line.cells[0], runs)
-                .trim_start()
-                .chars()
-                .next()
-                .is_some_and(char::is_lowercase);
+        let opens_row =
+            mapping.len() >= 2 && mapping.first() == Some(&0) && !line.cells[0].said(runs).lower;
         // `-v16` (decision #117): a figure does not wrap — a line that sets a number, no year, on a
         // track where the row above holds one opens a row at any gap, whatever cells it leaves
         // empty: a stub names its group once. A year heads a statement's next block as often as it
         // is a value, and a number alone on its line is a margin's line number as often as a row.
-        let figure = |c: &Cell| is_number(cell_text(c, runs).trim());
+        let figure = |c: &Cell| c.said(runs).number;
         let under = line.cells.iter().zip(&mapping).any(|(c, &k)| {
-            figure(c) && !is_year(cell_text(c, runs).trim()) && figure(&above.cells[k])
+            figure(c) && !is_year(c.said(runs).text.trim()) && figure(&above.cells[k])
         });
         if line.cells.len() >= 2 && (5 * gap >= 9 * em || opens_row || under) {
             // A sparse row: the tracks it leaves empty are empty cells.
@@ -1929,7 +1973,7 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
         } else if let Some(row) = rows.last_mut() {
             // A wrap: the line's runs join the row above, cell by cell.
             for (cell, &m) in line.cells.iter().zip(&mapping) {
-                row.cells[m].runs.extend(&cell.runs);
+                row.cells[m].add(cell.runs());
                 if !wrapped.contains(&m) {
                     wrapped.push(m);
                 }
@@ -1945,13 +1989,11 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
 /// rows of which one past the first holds a digit. A statement stacks its years' tables one under
 /// another, each headed by its years, and the second's heads joined the first as a sparse row.
 fn heads_next_table(line: &Line, rows: &[Row], runs: &[TrackRun<'_>]) -> bool {
-    let digits = |c: &Cell| cell_text(c, runs).chars().any(|ch| ch.is_ascii_digit());
     line.cells.len() >= 2
-        && rows[1..].iter().any(|r| r.cells.iter().any(digits))
-        && line
-            .cells
+        && line.cells.iter().all(|c| is_year(c.said(runs).text.trim()))
+        && rows[1..]
             .iter()
-            .all(|c| is_year(cell_text(c, runs).trim()))
+            .any(|r| r.cells.iter().any(|c| c.said(runs).digit))
 }
 
 /// What [`grow`] returns: the rows, the line after the last, and where the first reach past the
@@ -1963,17 +2005,10 @@ type Grown = (Vec<Row>, usize, Option<(usize, usize)>);
 fn retrack(rows: &[Row], tracks: &[(i64, i64)]) -> Option<Vec<Row>> {
     let mut out = Vec::with_capacity(rows.len() + 1);
     for row in rows {
-        let mut cells: Vec<Cell> = tracks
-            .iter()
-            .map(|&(x0, _)| Cell {
-                x0,
-                x1: x0,
-                runs: Vec::new(),
-            })
-            .collect();
-        for cell in row.cells.iter().filter(|c| !c.runs.is_empty()) {
+        let mut cells = empty(tracks);
+        for cell in row.cells.iter().filter(|c| !c.is_empty()) {
             let k = track_of(cell, tracks)?;
-            if !cells[k].runs.is_empty() || !clear_of_neighbours(cell, k, tracks) {
+            if !cells[k].is_empty() || !clear_of_neighbours(cell, k, tracks) {
                 return None;
             }
             cells[k] = cell.clone();
@@ -2061,7 +2096,7 @@ fn split_number_list(
     tracks: &[(i64, i64)],
     runs: &[TrackRun<'_>],
 ) -> Option<Vec<Cell>> {
-    let mut order = cell.runs.clone();
+    let mut order = cell.runs().to_vec();
     order.sort_by_key(|&i| (runs[i].x, i));
     let end = |i: usize| runs[i].rect.map_or(runs[i].x, |b| b.x1);
     let mut pieces: Vec<Cell> = Vec::new();
@@ -2074,13 +2109,9 @@ fn split_number_list(
                 if inked {
                     piece.x1 = piece.x1.max(end(i));
                 }
-                piece.runs.push(i);
+                piece.add(&[i]);
             }
-            _ if inked => pieces.push(Cell {
-                x0: runs[i].x,
-                x1: end(i),
-                runs: vec![i],
-            }),
+            _ if inked => pieces.push(Cell::new(runs[i].x, end(i), vec![i])),
             _ => {}
         }
         if inked {
@@ -2094,7 +2125,7 @@ fn split_number_list(
     let mut previous: Option<usize> = None;
     for piece in &pieces {
         let k = track_of(piece, tracks)?;
-        if previous.is_some_and(|p| p >= k) || !is_number(&cell_text(piece, runs)) {
+        if previous.is_some_and(|p| p >= k) || !piece.said(runs).number {
             return None;
         }
         previous = Some(k);
@@ -2111,7 +2142,7 @@ fn split_number_pair(
     tracks: &[(i64, i64)],
     runs: &[TrackRun<'_>],
 ) -> Option<(Cell, Cell)> {
-    let mut order = cell.runs.clone();
+    let mut order = cell.runs().to_vec();
     order.sort_by_key(|&i| (runs[i].x, i));
     let inked = |i: &usize| !runs[*i].text.trim().is_empty();
     let end = |i: usize| runs[i].rect.map_or(runs[i].x, |b| b.x1);
@@ -2135,16 +2166,11 @@ fn split_number_pair(
             .map(|&i| runs[i].x)
             .min()?;
         let x1 = members.iter().filter(|i| inked(i)).map(|&i| end(i)).max()?;
-        Some(Cell {
-            x0,
-            x1,
-            runs: members,
-        })
+        Some(Cell::new(x0, x1, members))
     };
     let (left, right) = (half(true)?, half(false)?);
     let ordered = track_of(&left, tracks)? < track_of(&right, tracks)?;
-    (ordered && is_number(&cell_text(&left, runs)) && is_number(&cell_text(&right, runs)))
-        .then_some((left, right))
+    (ordered && left.said(runs).number && right.said(runs).number).then_some((left, right))
 }
 
 /// Whether the rows are a table: enough of them, a steady pitch, and written row by row — or
@@ -2172,41 +2198,34 @@ fn accepted(
     if rows.len() < MIN_ROWS || (columns == 2 && rows.len() < MIN_ROWS_OF_TWO_COLUMNS) {
         return Some(Refusal::RowsUnderTheFloor(shape));
     }
-    if rows.len() == MIN_ROWS
-        && rows
-            .iter()
-            .any(|r| r.cells.iter().any(|c| c.runs.is_empty()))
-    {
+    if rows.len() == MIN_ROWS && rows.iter().any(|r| r.cells.iter().any(Cell::is_empty)) {
         return Some(Refusal::EmptyCellInAPair(shape));
     }
     // Two columns, the first nothing but list labels or the second nothing but rising page
     // numbers, are a list or a table of contents set in two columns, not a table. A list's labels
     // stand on the left; a right-hand column of small numbers is a column of values.
-    let column = |k: usize| -> Vec<String> {
-        rows.iter()
-            .map(|r| cell_text(&r.cells[k], runs))
-            .filter(|t| !t.trim().is_empty())
-            .collect()
+    let column = |k: usize| column(rows, k, runs);
+    let every = |k: usize, f: &dyn Fn(&Said) -> bool| {
+        let mut said = column(k).peekable();
+        said.peek().is_some() && said.all(f)
     };
     // A first column of nothing but bullets is a list, whatever stands beside it (`-v6`): its items,
     // and the lines of whatever the next flow set level with them.
-    let bullet = |t: &String| {
-        let mut chars = t.trim().chars();
+    let bullet = |s: &Said| {
+        let mut chars = s.text.trim().chars();
         matches!((chars.next(), chars.next()), (Some(c), None) if !c.is_alphanumeric())
     };
-    let first = column(0);
-    if !first.is_empty() && first.iter().all(bullet) {
+    if every(0, &bullet) {
         return Some(Refusal::BulletColumn(shape));
     }
     if columns == 2 {
-        let labels = |texts: &[String]| !texts.is_empty() && texts.iter().all(|t| is_label(t));
         // `-v16` (decision #119): small numbers beside a column of numbers key a table of values —
         // ages beside their premiums — and are no list's labels; a list's items are words.
-        let values = column(1).iter().all(|t| is_number(t.trim()));
+        let values = column(1).all(|s| s.number);
         // A recognized form's fields are no table of contents (decision #152, review): its values
         // may be small numbers rising down the page.
-        if (labels(&column(0)) && !values)
-            || (is_contents(&column(1)) && !is_form(rows, runs, recognized))
+        if (!values && every(0, &|s| is_label(&s.text)))
+            || (is_contents(column(1)) && !is_form(rows, runs, recognized))
         {
             return Some(Refusal::ListOrContents(shape));
         }
@@ -2215,23 +2234,17 @@ fn accepted(
     // any width — the leaders now end the title's cell, so its page number is a column of its own.
     // A statement drawn with leaders sets several columns of figures after its labels, and a
     // schedule leads its years or ranges, not titles, to its figures.
-    let titles = column(columns - 2);
-    if !titles.is_empty()
-        && titles
-            .iter()
-            .all(|t| ends_with_leaders(t) && t.chars().any(char::is_alphabetic))
-        && column(columns - 1).iter().all(|t| is_number(t.trim()))
+    if every(columns - 2, &|s| {
+        ends_with_leaders(&s.text) && s.text.chars().any(char::is_alphabetic)
+    }) && column(columns - 1).all(|s| s.number)
     {
         return Some(Refusal::LeaderedContents(shape));
     }
     // The pitch's spread at most half its mean, in integers: 4·n·Σg² ≤ 5·(Σg)².
-    let gaps: Vec<i128> = rows
-        .windows(2)
-        .map(|w| i128::from(w[1].y - w[0].y))
-        .collect();
-    let n = gaps.len() as i128;
-    let sum: i128 = gaps.iter().sum();
-    let squares: i128 = gaps.iter().map(|g| g * g).sum();
+    let gaps = || rows.windows(2).map(|w| i128::from(w[1].y - w[0].y));
+    let n = rows.len() as i128 - 1;
+    let sum: i128 = gaps().sum();
+    let squares: i128 = gaps().map(|g| g * g).sum();
     if sum <= 0 || 4 * n * squares > 5 * sum * sum {
         return Some(Refusal::PitchUneven(shape));
     }
@@ -2278,14 +2291,12 @@ fn accepted(
         && columns >= MIN_COLUMNS_UNORDERED
         // On a page of recognized text no column of numbers is asked (decision #125): with no order to
         // read, a list of names and marks is a table, and prose is still refused as running text.
-        && (recognized || (0..columns).any(|k| numbers(&column(k))))
-        && (0..columns).all(|k| !running_text(&column(k)))
+        && (recognized || (0..columns).any(|k| numbers(column(k))))
+        && (0..columns).all(|k| !running_text(column(k)))
         && (recognized
-            || !(1..columns).any(|k| {
-                written_row_by_row(rows, 0..k)
-                    && written_row_by_row(rows, k..columns)
-                    && !(k == 1 && label_column(rows, runs))
-            }));
+            || !written_in_two(rows)
+                .into_iter()
+                .any(|k| !(k == 1 && label_column(rows, runs))));
     (!unordered).then_some(Refusal::NoRowOrder(shape))
 }
 
@@ -2294,26 +2305,21 @@ fn accepted(
 /// a first column that names its rows — a letter in one cell at least, every letter of a script
 /// with letter case, and no running text — each row on one line.
 fn labels_and_values(rows: &[Row], runs: &[TrackRun<'_>], recognized: bool) -> bool {
-    let column = |k: usize| -> Vec<String> {
-        rows.iter()
-            .map(|r| cell_text(&r.cells[k], runs))
-            .filter(|t| !t.trim().is_empty())
-            .collect()
-    };
-    let first = column(0);
+    let column = |k: usize| column(rows, k, runs);
     !recognized
         && rows[0].cells.len() == 2
-        && column(1).iter().all(|t| is_number(t.trim()))
-        && first.iter().any(|t| t.chars().any(char::is_alphabetic))
-        && first.iter().all(|t| {
-            t.chars()
+        && column(1).all(|s| s.number)
+        && column(0).any(|s| s.text.chars().any(char::is_alphabetic))
+        && column(0).all(|s| {
+            s.text
+                .chars()
                 .all(|c| !c.is_alphabetic() || c.is_uppercase() || c.is_lowercase())
         })
-        && !running_text(&first)
+        && !running_text(column(0))
         && rows.iter().all(|r| {
             r.cells
                 .iter()
-                .flat_map(|c| &c.runs)
+                .flat_map(Cell::runs)
                 .all(|&i| runs[i].y <= r.y + LINE_TOLERANCE)
         })
 }
@@ -2322,14 +2328,8 @@ fn labels_and_values(rows: &[Row], runs: &[TrackRun<'_>], recognized: bool) -> b
 /// values that step evenly, as an axis's ticks do; a first column set as a paragraph in capitals;
 /// or ink drawn between the two, a bar's or a gridline's.
 fn chart_or_paragraph(rows: &[Row], runs: &[TrackRun<'_>], rules: &[Rule], bars: &[Rule]) -> bool {
-    let column = |k: usize| -> Vec<String> {
-        rows.iter()
-            .map(|r| cell_text(&r.cells[k], runs))
-            .filter(|t| !t.trim().is_empty())
-            .collect()
-    };
-    evenly_stepped(&column(1))
-        || capitals(&column(0))
+    evenly_stepped(column(rows, 1, runs))
+        || capitals(column(rows, 0, runs))
         || drawn_between(rows, rules)
         || drawn_between(rows, bars)
 }
@@ -2357,25 +2357,17 @@ fn drawn_between(rows: &[Row], rules: &[Rule]) -> bool {
 /// two tables set side by side. Numbers drawn with leaders are a contents list's page numbers.
 fn two_tables(rows: &[Row], runs: &[TrackRun<'_>]) -> Option<usize> {
     let columns = rows[0].cells.len();
-    let column = |k: usize| -> Vec<String> {
-        rows.iter()
-            .map(|r| cell_text(&r.cells[k], runs))
-            .filter(|t| !t.trim().is_empty())
-            .collect()
-    };
-    if written_row_by_row(rows, 0..columns)
+    let column = |k: usize| column(rows, k, runs);
+    if columns < 2 * MIN_COLUMNS
+        || written_row_by_row(rows, 0..columns)
         || rows.len() < MIN_ROWS_UNORDERED
-        || (0..columns).any(|k| running_text(&column(k)))
+        || (0..columns).any(|k| running_text(column(k)))
     {
         return None;
     }
-    let values = |c: usize| {
-        let texts = column(c);
-        numbers(&texts) && !texts.iter().any(|t| ends_with_leaders(t))
-    };
-    (MIN_COLUMNS..=columns.saturating_sub(MIN_COLUMNS)).find(|&k| {
-        written_row_by_row(rows, 0..k)
-            && written_row_by_row(rows, k..columns)
+    let values = |c: usize| numbers(column(c)) && !column(c).any(|s| ends_with_leaders(&s.text));
+    written_in_two(rows).into_iter().find(|&k| {
+        (MIN_COLUMNS..=columns.saturating_sub(MIN_COLUMNS)).contains(&k)
             && (0..k).any(values)
             && (k..columns).any(values)
     })
@@ -2417,7 +2409,7 @@ fn drawn_panels(rows: &[Row], last: i64, rules: &[Rule]) -> Option<usize> {
     // above it too.
     let brackets = |ys: Vec<i64>, cols: std::ops::Range<usize>| {
         rows.iter()
-            .filter(|r| r.cells[cols.clone()].iter().any(|c| !c.runs.is_empty()))
+            .filter(|r| r.cells[cols.clone()].iter().any(|c| !c.is_empty()))
             .map(|r| r.y)
             .next_back()
             .is_some_and(|last| ys.iter().any(|&y| y >= last) && ys.iter().any(|&y| y <= last - em))
@@ -2457,9 +2449,8 @@ fn drawn_panels(rows: &[Row], last: i64, rules: &[Rule]) -> Option<usize> {
 /// label column names every row.
 fn label_column(rows: &[Row], runs: &[TrackRun<'_>]) -> bool {
     rows.iter().all(|r| {
-        let text = cell_text(&r.cells[0], runs);
-        let text = text.trim();
-        !text.is_empty() && text.chars().count() < PROSE_LINE_CHARS
+        let chars = r.cells[0].said(runs).chars;
+        chars > 0 && chars < PROSE_LINE_CHARS
     })
 }
 
@@ -2479,53 +2470,88 @@ fn is_form(rows: &[Row], runs: &[TrackRun<'_>], recognized: bool) -> bool {
 /// beside labels is a flow of its own, as decision #125 reads it, and a transcript names its
 /// speakers again where a form names each field once.
 fn form_fields(rows: &[Row], runs: &[TrackRun<'_>]) -> bool {
-    let labels: Vec<String> = rows
+    let labels: Vec<&str> = rows
         .iter()
-        .map(|r| cell_text(&r.cells[0], runs).trim_end().to_string())
+        .map(|r| r.cells[0].said(runs).text.trim_end())
         .collect();
-    let values: Vec<String> = rows
-        .iter()
-        .map(|r| cell_text(&r.cells[1], runs))
-        .filter(|t| !t.trim().is_empty())
-        .collect();
-    let named: std::collections::BTreeSet<&str> = labels.iter().map(String::as_str).collect();
+    let named: std::collections::BTreeSet<&str> = labels.iter().copied().collect();
     labels
         .iter()
         .all(|l| l.ends_with(':') && l.matches(':').count() == 1)
         && named.len() == labels.len()
-        && !running_text(&values)
-        && !values
-            .iter()
-            .any(|v| v.split_whitespace().any(|w| w.ends_with(':')))
+        && !running_text(column(rows, 1, runs))
+        && !column(rows, 1, runs).any(|s| s.text.split_whitespace().any(|w| w.ends_with(':')))
 }
 
 /// Whether the rows are columns of prose (decision #127): every column [`running_text`], and the
 /// first no [`label_column`] — a table of short names in lower case, a model's settings or a data
 /// dictionary, keeps its row order.
 fn columns_of_prose(rows: &[Row], runs: &[TrackRun<'_>]) -> bool {
-    let column = |k: usize| -> Vec<String> {
-        rows.iter()
-            .map(|r| cell_text(&r.cells[k], runs))
-            .filter(|t| !t.trim().is_empty())
-            .collect()
-    };
-    !label_column(rows, runs) && (0..rows[0].cells.len()).all(|k| running_text(&column(k)))
+    !label_column(rows, runs)
+        && (0..rows[0].cells.len()).all(|k| running_text(column(rows, k, runs)))
 }
 
 /// Whether the content stream wrote the cells of `columns` row by row: every run of a row in them
 /// emitted before any run of the next.
 fn written_row_by_row(rows: &[Row], columns: std::ops::Range<usize>) -> bool {
-    let mut by_run: Vec<(usize, usize)> = rows
-        .iter()
-        .enumerate()
-        .flat_map(|(r, row)| {
-            row.cells[columns.clone()]
-                .iter()
-                .flat_map(move |c| c.runs.iter().map(move |&i| (i, r)))
-        })
-        .collect();
-    by_run.sort_unstable();
-    by_run.windows(2).all(|w| w[0].1 <= w[1].1)
+    let mut last = 0;
+    rows.iter().all(|row| {
+        let mut written = Written::default();
+        row.cells[columns.clone()]
+            .iter()
+            .for_each(|c| written.add(c));
+        written.under(&mut last)
+    })
+}
+
+/// The columns, past the first, at which the rows divide into two groups of columns each
+/// [`written_row_by_row`], left to right: every row read once for all of them, where each was asked
+/// of the whole table (review).
+fn written_in_two(rows: &[Row]) -> Vec<usize> {
+    let columns = rows[0].cells.len();
+    // For each column, whether the ones before it and the ones from it on are written row by row so
+    // far, and the last run of each.
+    let mut before = vec![(true, 0); columns];
+    let mut after = vec![(true, 0); columns];
+    for row in rows {
+        let mut written = Written::default();
+        for (k, c) in row.cells.iter().enumerate() {
+            before[k].0 = written.under(&mut before[k].1) && before[k].0;
+            written.add(c);
+        }
+        let mut written = Written::default();
+        for (k, c) in row.cells.iter().enumerate().rev() {
+            written.add(c);
+            after[k].0 = written.under(&mut after[k].1) && after[k].0;
+        }
+    }
+    (1..columns)
+        .filter(|&k| before[k].0 && after[k].0)
+        .collect()
+}
+
+/// The first and last of the runs some of a row's cells hold, as the content stream wrote them.
+#[derive(Default)]
+struct Written(Option<(usize, usize)>);
+
+impl Written {
+    fn add(&mut self, cell: &Cell) {
+        for &i in cell.runs() {
+            let (first, last) = self.0.unwrap_or((i, i));
+            self.0 = Some((first.min(i), last.max(i)));
+        }
+    }
+
+    /// Whether the runs were written after `last`, the last run of the rows above, which they then
+    /// are themselves; cells that hold no run are under any.
+    fn under(&self, last: &mut usize) -> bool {
+        let Some((first, to)) = self.0 else {
+            return true;
+        };
+        let under = *last <= first;
+        *last = to;
+        under
+    }
 }
 
 /// Whether a table of two rows stands as one — LiteParse's two-row test, adapted: the pair stands
@@ -2553,8 +2579,7 @@ fn pair_plausible(
         .get(end)
         .is_none_or(|below| !within_reach(&lines[end - 1], below));
     let heads = rows[0].cells.iter().all(|c| {
-        let text = cell_text(c, runs);
-        let text = text.trim();
+        let text = c.said(runs).text.trim();
         text.chars()
             .next()
             .is_some_and(|first| first.is_alphanumeric() && !first.is_lowercase())
@@ -2565,8 +2590,13 @@ fn pair_plausible(
 
 /// Whether a column's non-empty cells, top to bottom, are a column of numbers: at least half of
 /// them hold a digit and nothing but digits, spaces, [`NUMBER_MARKS`] and [`CURRENCY_SIGNS`].
-fn numbers(texts: &[String]) -> bool {
-    !texts.is_empty() && 2 * texts.iter().filter(|t| is_number(t)).count() >= texts.len()
+fn numbers<'a>(said: impl Iterator<Item = &'a Said>) -> bool {
+    let (mut all, mut numbers) = (0, 0);
+    for s in said {
+        all += 1;
+        numbers += usize::from(s.number);
+    }
+    all > 0 && 2 * numbers >= all
 }
 
 /// Whether `text` is a number: a digit, and nothing but digits, spaces, [`NUMBER_MARKS`] and
@@ -2583,40 +2613,34 @@ fn is_number(text: &str) -> bool {
 
 /// Whether a column's non-empty cells, top to bottom, are running text: at least one in
 /// [`RUNNING_TEXT_ONE_IN`] of them opens with a lower-case letter.
-fn running_text(texts: &[String]) -> bool {
-    let lower = texts
-        .iter()
-        .filter(|t| {
-            t.trim_start()
-                .chars()
-                .next()
-                .is_some_and(char::is_lowercase)
-        })
-        .count();
-    !texts.is_empty() && RUNNING_TEXT_ONE_IN * lower >= texts.len()
+fn running_text<'a>(said: impl Iterator<Item = &'a Said>) -> bool {
+    let (mut all, mut lower) = (0, 0);
+    for s in said {
+        all += 1;
+        lower += usize::from(s.lower);
+    }
+    all > 0 && RUNNING_TEXT_ONE_IN * lower >= all
 }
 
 /// Whether a column's non-empty cells, top to bottom, are a paragraph set in capitals (decision
 /// #173): fewer than one letter in twenty lower-case — a clause's `4(a)` or an ordinal's `1st`
 /// among capitals (QA round 3) — and at least half of them [`PROSE_LINE_CHARS`] characters or
 /// more. No line of it opens lower-case, so [`running_text`] never reads it.
-fn capitals(texts: &[String]) -> bool {
-    let long = texts
-        .iter()
-        .filter(|t| t.trim().chars().count() >= PROSE_LINE_CHARS)
-        .count();
-    let letters = || texts.iter().flat_map(|t| t.chars());
-    let lower = letters().filter(|c| c.is_lowercase()).count();
-    20 * lower < letters().filter(|c| c.is_alphabetic()).count() && 2 * long >= texts.len()
+fn capitals<'a>(said: impl Iterator<Item = &'a Said> + Clone) -> bool {
+    let long = said.clone().filter(|s| s.chars >= PROSE_LINE_CHARS).count();
+    let letters = || said.clone().flat_map(|s| s.text.chars());
+    2 * long >= said.clone().count()
+        && 20 * letters().filter(|c| c.is_lowercase()).count()
+            < letters().filter(|c| c.is_alphabetic()).count()
 }
 
 /// Whether a column's non-empty cells, top to bottom, step evenly (decision #173): four or more,
 /// each a number as [`tick`] reads one, each the last plus one step that is not nought, with `,` as
 /// the thousands' mark and `.` as the decimal point or the other way about (QA round 3). A chart's
 /// axis prints its ticks so.
-fn evenly_stepped(texts: &[String]) -> bool {
+fn evenly_stepped<'a>(said: impl Iterator<Item = &'a Said> + Clone) -> bool {
     [(',', '.'), ('.', ',')].into_iter().any(|(group, point)| {
-        let values: Option<Vec<f64>> = texts.iter().map(|t| tick(t, group, point)).collect();
+        let values: Option<Vec<f64>> = said.clone().map(|s| tick(&s.text, group, point)).collect();
         let Some(values) = values.filter(|v| v.len() >= MIN_ROWS_OF_TWO_COLUMNS) else {
             return false;
         };
@@ -2650,11 +2674,20 @@ fn tick(text: &str, group: char, point: char) -> Option<f64> {
     }
 }
 
-/// A cell's text: its runs' text in content order.
-fn cell_text(cell: &Cell, runs: &[TrackRun<'_>]) -> String {
-    let mut order = cell.runs.clone();
-    order.sort_unstable();
-    order.iter().map(|&i| runs[i].text).collect()
+/// What a row's cell in column `k` reads, no whitespace either side.
+fn text<'a>(row: &'a Row, k: usize, runs: &[TrackRun<'_>]) -> &'a str {
+    row.cells[k].said(runs).text.trim()
+}
+
+/// What column `k`'s cells say, top to bottom, those that say nothing left out.
+fn column<'a>(
+    rows: &'a [Row],
+    k: usize,
+    runs: &'a [TrackRun<'a>],
+) -> impl Iterator<Item = &'a Said> + Clone + 'a {
+    rows.iter()
+        .map(move |r| r.cells[k].said(runs))
+        .filter(|s| s.chars > 0)
 }
 
 /// Whether `text` is a list label and nothing more: any single character — a bullet, a letter,
@@ -2678,20 +2711,21 @@ fn is_label(text: &str) -> bool {
 
 /// Whether `texts`, a column's cells top to bottom, are a table of contents' page numbers: three
 /// or more, each a number of up to four digits or a roman numeral, the numbers never falling.
-fn is_contents(texts: &[String]) -> bool {
-    let mut last = 0u32;
-    texts.len() >= 3
-        && texts.iter().all(|t| {
-            let t = t.trim();
-            if !t.is_empty() && t.len() <= 4 && t.bytes().all(|b| b.is_ascii_digit()) {
-                let page = t.parse::<u32>().unwrap_or(0);
-                let rising = page >= last;
-                last = page;
-                rising
-            } else {
-                !t.is_empty() && t.chars().all(|c| "ivxlcdmIVXLCDM".contains(c))
-            }
-        })
+fn is_contents<'a>(mut said: impl Iterator<Item = &'a Said>) -> bool {
+    let (mut last, mut count) = (0u32, 0);
+    let contents = said.all(|s| {
+        count += 1;
+        let t = s.text.trim();
+        if !t.is_empty() && t.len() <= 4 && t.bytes().all(|b| b.is_ascii_digit()) {
+            let page = t.parse::<u32>().unwrap_or(0);
+            let rising = page >= last;
+            last = page;
+            rising
+        } else {
+            !t.is_empty() && t.chars().all(|c| "ivxlcdmIVXLCDM".contains(c))
+        }
+    });
+    contents && count >= 3
 }
 
 /// The table the rows make, under a group row of `groups` where there are any (`-v16`), or `None`
@@ -2715,7 +2749,7 @@ fn build(
     for (r, row) in rows.iter().enumerate() {
         for (c, cell) in row.cells.iter().enumerate() {
             for &i in cell
-                .runs
+                .runs()
                 .iter()
                 .filter(|&&i| !runs[i].text.trim().is_empty())
             {
@@ -2730,7 +2764,7 @@ fn build(
     for group in groups {
         for &i in group
             .cell
-            .runs
+            .runs()
             .iter()
             .filter(|&&i| !runs[i].text.trim().is_empty())
         {
@@ -2800,13 +2834,13 @@ fn build(
         let (span, of) = groups
             .iter()
             .find(|g| g.first == c)
-            .map_or((1, &[][..]), |g| (g.last - g.first + 1, &g.cell.runs[..]));
+            .map_or((1, &[][..]), |g| (g.last - g.first + 1, g.cell.runs()));
         push(0, c, span, of);
         c += span;
     }
     for (r, row) in rows.iter().enumerate() {
         for (c, cell) in row.cells.iter().enumerate() {
-            push(r + lead, c, 1, &cell.runs);
+            push(r + lead, c, 1, cell.runs());
         }
     }
     let check = cross_check(table_rect, count as u32, columns as u32, &cells);
@@ -6685,5 +6719,274 @@ mod tests {
             .0;
         assert_eq!(found.len(), 1);
         assert_eq!((found[0].rows, found[0].columns), (4, 4));
+    }
+
+    /// The original readings, each over every run or row again, kept to compare the kept ones with.
+    mod pairwise {
+        use super::super::{
+            is_number, tick, Cell, Row, TrackRun, MIN_ROWS_OF_TWO_COLUMNS, PROSE_LINE_CHARS,
+            RUNNING_TEXT_ONE_IN,
+        };
+
+        pub fn cell_text(cell: &Cell, runs: &[TrackRun<'_>]) -> String {
+            let mut order = cell.runs().to_vec();
+            order.sort_unstable();
+            order.iter().map(|&i| runs[i].text).collect()
+        }
+
+        pub fn written_row_by_row(rows: &[Row], columns: std::ops::Range<usize>) -> bool {
+            let mut by_run: Vec<(usize, usize)> = rows
+                .iter()
+                .enumerate()
+                .flat_map(|(r, row)| {
+                    row.cells[columns.clone()]
+                        .iter()
+                        .flat_map(move |c| c.runs().iter().map(move |&i| (i, r)))
+                })
+                .collect();
+            by_run.sort_unstable();
+            by_run.windows(2).all(|w| w[0].1 <= w[1].1)
+        }
+
+        pub fn numbers(texts: &[String]) -> bool {
+            !texts.is_empty() && 2 * texts.iter().filter(|t| is_number(t)).count() >= texts.len()
+        }
+
+        pub fn running_text(texts: &[String]) -> bool {
+            let lower = texts
+                .iter()
+                .filter(|t| {
+                    t.trim_start()
+                        .chars()
+                        .next()
+                        .is_some_and(char::is_lowercase)
+                })
+                .count();
+            !texts.is_empty() && RUNNING_TEXT_ONE_IN * lower >= texts.len()
+        }
+
+        pub fn capitals(texts: &[String]) -> bool {
+            let long = texts
+                .iter()
+                .filter(|t| t.trim().chars().count() >= PROSE_LINE_CHARS)
+                .count();
+            let letters = || texts.iter().flat_map(|t| t.chars());
+            let lower = letters().filter(|c| c.is_lowercase()).count();
+            20 * lower < letters().filter(|c| c.is_alphabetic()).count() && 2 * long >= texts.len()
+        }
+
+        pub fn evenly_stepped(texts: &[String]) -> bool {
+            [(',', '.'), ('.', ',')].into_iter().any(|(group, point)| {
+                let values: Option<Vec<f64>> =
+                    texts.iter().map(|t| tick(t, group, point)).collect();
+                let Some(values) = values.filter(|v| v.len() >= MIN_ROWS_OF_TWO_COLUMNS) else {
+                    return false;
+                };
+                let step = values[1] - values[0];
+                step != 0.0
+                    && values
+                        .windows(2)
+                        .all(|w| (w[1] - w[0] - step).abs() <= step.abs() * 1e-6)
+            })
+        }
+
+        pub fn is_contents(texts: &[String]) -> bool {
+            let mut last = 0u32;
+            texts.len() >= 3
+                && texts.iter().all(|t| {
+                    let t = t.trim();
+                    if !t.is_empty() && t.len() <= 4 && t.bytes().all(|b| b.is_ascii_digit()) {
+                        let page = t.parse::<u32>().unwrap_or(0);
+                        let rising = page >= last;
+                        last = page;
+                        rising
+                    } else {
+                        !t.is_empty() && t.chars().all(|c| "ivxlcdmIVXLCDM".contains(c))
+                    }
+                })
+        }
+    }
+
+    /// Numbers below the one asked for, the same ones every time.
+    struct Draw(u64);
+
+    impl Draw {
+        fn below(&mut self, n: usize) -> usize {
+            self.0 = self
+                .0
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            ((self.0 >> 33) as usize) % n
+        }
+    }
+
+    /// **A cell says what its runs say, however it came by them** (review): what it said before a run
+    /// joined it or left it is asked again, and a copy changed since leaves the cell it was copied
+    /// from as it was.
+    #[test]
+    fn a_cell_says_what_its_runs_say_after_every_change() {
+        let words = [
+            "Total", "net", " ", "\u{a0}", "1,204", ".5", "$", "(3)", "2023", "•", "É", "é", "",
+        ];
+        let mut draw = Draw(1);
+        let runs: Vec<TrackRun<'static>> = (0..40)
+            .map(|k| run(10 * k, 100, 8, words[draw.below(words.len())]))
+            .collect();
+        let check = |cell: &Cell| {
+            let text = pairwise::cell_text(cell, &runs);
+            let first = text.trim_start().chars().next();
+            let said = Said {
+                chars: text.trim().chars().count(),
+                lower: first.is_some_and(char::is_lowercase),
+                digit: text.chars().any(|c| c.is_ascii_digit()),
+                number: is_number(text.trim()),
+                text,
+            };
+            assert_eq!(*cell.said(&runs), said);
+        };
+        for _ in 0..400 {
+            let mut cells = empty(&[(0, 10), (20, 30), (40, 50)]);
+            for _ in 0..12 {
+                let (n, m) = (draw.below(cells.len()), draw.below(cells.len()));
+                match draw.below(4) {
+                    0 => cells[n].keep(|&i| i % 3 != m),
+                    1 => cells[n] = cells[m].clone(),
+                    _ => cells[n].add(&[draw.below(runs.len())]),
+                }
+                cells.iter().for_each(check);
+            }
+        }
+    }
+
+    /// **A column reads as it did when its cells' text was set down anew for every question**
+    /// (review): the cells that say nothing left out, and nothing said of a column of none.
+    #[test]
+    fn a_column_reads_as_its_cells_texts_did() {
+        let kinds: [&[&str]; 5] = [
+            &["1", "2", "3", "4", "", " "],
+            &["Total", "net", "1,204", "(3)", ""],
+            &["iv", "v", "12", "13", "xiv"],
+            &["0", "50", "100", "1.5", "150"],
+            &[
+                "ALL SUMS DUE UNDER THIS CLAUSE SHALL BE PAID IN FULL",
+                "AND NO LATER THAN THE 1st DAY OF EACH MONTH",
+                "net",
+                "",
+            ],
+        ];
+        let mut draw = Draw(3);
+        let mut yes = [0; 5];
+        for page in 0..4000 {
+            let words = kinds[page % kinds.len()];
+            let runs: Vec<TrackRun<'static>> = (0..draw.below(6))
+                .map(|k| {
+                    // Half the pages take the words in order: pages rise, and ticks step evenly.
+                    let n = [k, draw.below(words.len())][page / kinds.len() % 2];
+                    run(100, 100 + 12 * k as i64, 20, words[n % words.len()])
+                })
+                .collect();
+            let rows: Vec<Row> = (0..runs.len())
+                .map(|i| Row {
+                    y: runs[i].y,
+                    em: 1000,
+                    cells: vec![Cell::new(10_000, 12_000, vec![i])],
+                })
+                .collect();
+            let texts: Vec<String> = runs
+                .iter()
+                .map(|r| r.text.to_string())
+                .filter(|t| !t.trim().is_empty())
+                .collect();
+            let said = || column(&rows, 0, &runs);
+            let now = [
+                super::numbers(said()),
+                running_text(said()),
+                capitals(said()),
+                evenly_stepped(said()),
+                is_contents(said()),
+            ];
+            let then = [
+                pairwise::numbers(&texts),
+                pairwise::running_text(&texts),
+                pairwise::capitals(&texts),
+                pairwise::evenly_stepped(&texts),
+                pairwise::is_contents(&texts),
+            ];
+            assert_eq!(now, then, "{texts:?}");
+            for (n, said) in yes.iter_mut().zip(now) {
+                *n += usize::from(said);
+            }
+        }
+        assert!(yes.iter().all(|&n| n > 50 && n < 3950), "{yes:?}");
+    }
+
+    /// **One column is no table set beside another** (`-v14`): a column written on its own before
+    /// the rest divides the rows, and two columns on either side are asked of a split.
+    #[test]
+    fn a_column_written_on_its_own_is_no_table_beside_the_rest() {
+        let split = |first: usize| {
+            let mut runs = Vec::new();
+            for columns in [0..first, first..4] {
+                for r in 0..3 {
+                    for c in columns.clone() {
+                        runs.push(run(60 + 60 * c as i64, 100 + 14 * r, 20, "12"));
+                    }
+                }
+            }
+            let (rows, ..) = grow(&lines(&runs), 0, &runs).expect("opens");
+            assert_eq!(written_in_two(&rows), vec![first]);
+            two_tables(&rows, &runs)
+        };
+        assert_eq!([split(1), split(2), split(3)], [None, Some(2), None]);
+    }
+
+    /// **The cuts one reading of the rows finds are those a reading for each cut found** (review),
+    /// over rows with cells left empty, cells of several runs, and runs written row by row, column
+    /// by column, one group of columns after another, or so with two of them swapped.
+    #[test]
+    fn rows_read_once_divide_where_reading_them_for_every_cut_divided_them() {
+        let mut draw = Draw(2);
+        let mut cuts = [0; 3];
+        for page in 0..3000 {
+            let (height, width) = (1 + draw.below(5), 1 + draw.below(6));
+            let group = [width, 1, 1 + draw.below(width)][page % 3];
+            let mut places: Vec<(usize, usize)> = (0..height * width)
+                .map(|k| (k / width, k % width))
+                .collect();
+            places.sort_by_key(|&(r, c)| (c / group, r, c));
+            let mut order: Vec<(usize, usize)> = Vec::new();
+            for place in places {
+                let held = [0, 1, 1, 1, 2][draw.below(5)];
+                order.extend(std::iter::repeat_n(place, held));
+            }
+            if order.len() > 1 && draw.below(2) == 0 {
+                let (a, b) = (draw.below(order.len()), draw.below(order.len()));
+                order.swap(a, b);
+            }
+            let mut rows: Vec<Row> = (0..height)
+                .map(|r| Row {
+                    y: 1200 * r as i64,
+                    em: 1000,
+                    cells: empty(&vec![(0, 0); width]),
+                })
+                .collect();
+            for (i, &(r, c)) in order.iter().enumerate() {
+                rows[r].cells[c].add(&[i]);
+            }
+            assert_eq!(
+                written_row_by_row(&rows, 0..width),
+                pairwise::written_row_by_row(&rows, 0..width),
+                "{order:?}"
+            );
+            let each: Vec<usize> = (1..width)
+                .filter(|&k| {
+                    pairwise::written_row_by_row(&rows, 0..k)
+                        && pairwise::written_row_by_row(&rows, k..width)
+                })
+                .collect();
+            assert_eq!(written_in_two(&rows), each, "{order:?}");
+            cuts[each.len().min(2)] += 1;
+        }
+        assert!(cuts.iter().all(|&n| n > 300), "{cuts:?}");
     }
 }
