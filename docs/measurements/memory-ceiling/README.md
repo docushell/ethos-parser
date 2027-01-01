@@ -1401,3 +1401,60 @@ tenth ParseBench-2 document at four. On each, `extract`, `classify`, `markdown -
   refuse: an `/MCID` past 2^53 left 548 KB on stdout at exit 2, where there are none today.
 - The fallback map built only where a code needs it: 2 of those 160 documents do. At most 2.5 to 3.5
   points more instructions, for a decoded program held as long as its font.
+
+## 24. A release's engine is built by profile
+
+**Run 2027-01-01.** A = the engine as `cargo build --release` makes it at `c8591398`; B = the one
+`ci/release-artifacts.sh --native` packages from the same source, which it builds instrumented, runs,
+and builds again from the counts. Apple M4 Pro, interleaved A/B, the lowest of 4 to 14 runs each.
+
+B writes the same bytes, exit code and stderr as A on §23's 1,222 documents and commands, and
+`overlay` and `tag` on its 476 PDFs.
+
+### Readings
+
+| document | command | threads | wall | instructions | peak RSS |
+| --- | --- | ---: | ---: | ---: | ---: |
+| nist-sp-800-53r5 | extract | 1 | 6.02 → 4.94 s | −18.8% | 1,311 → 1,312 MiB |
+| nist-sp-800-53r5 | extract | 2 | 3.50 → 2.93 s | −18.6% | 1,324 → 1,322 MiB |
+| nist-sp-800-53r5 | extract | 4 | 2.23 → 1.88 s | −18.8% | 1,354 → 1,338 MiB |
+| nist-sp-800-53r5 | extract | 12 | 1.61 → 1.52 s | −18.6% | 1,375 → 1,375 MiB |
+| nist-sp-800-53r5 | markdown --source | 1 | 5.54 → 4.72 s | −14.0% | 1,489 → 1,462 MiB |
+| nist-sp-800-53r5 | markdown --source | 12 | 2.30 → 2.14 s | −14.1% | 1,551 → 1,539 MiB |
+
+At twelve threads the clock is unsteady: `extract` read 1% to 9% faster over four sets of runs, two
+of them of an engine built the same way by hand. The row above is the set of 14 rounds.
+
+No file below was trained on. One thread, all of a set's instructions together:
+
+| files | extract | markdown --source |
+| --- | ---: | ---: |
+| opendataloader-bench, 200 PDFs | −9.0% | −8.0% |
+| a web crawl, 63 PDFs | −15.8% | −12.0% |
+| one large file each of docx, odt, pptx, rtf and xlsx | −6.2% | −1.4% |
+
+Single files vary. Of those 263 PDFs, two cost more in `extract`, and one of them over 1% more: a
+scan, about 6% on 62 million instructions. Of the office files the `.pptx` costs 2.6% more in
+`markdown`.
+
+### What the engine is trained on decides who pays
+
+Code a profile never counted is compiled for size. Trained on the gate corpus alone, which is all
+PDF, the engine read those five office files at 13.1% **more** instructions, the `.rtf` at 31.8%
+more. With the small fixtures added at equal weight it was 4.6% more, since the gate corpus counts
+about 90 times what they do; at a weight of 100, 3.0% more; at 1,000, 5.8% fewer, and the PDFs kept
+their gain. So `train_small` runs every office fixture and every writer, at 1,000.
+
+### What it costs
+
+- The release script builds the engine twice and trains it: 9m54s here for one target, beside other
+  builds.
+- Two builds of one commit are no longer one binary. Plain builds in one directory are bit-identical;
+  two trainings overlap 99.997%, since Rust seeds its hash maps at random.
+- The gate tests the plain engine. The packaged one is held to the instrumented one's fingerprint and
+  to every other runner's.
+
+### Not measured
+
+Linux and Windows. The `x86_64-apple-darwin` engine, trained under Rosetta, gives the same
+fingerprint as the arm64 one; its speed on an Intel machine was not read.

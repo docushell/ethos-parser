@@ -68,6 +68,16 @@
 # (the owner, 2026-11-15). The lane's model runs in a server the user starts, and the
 # recognizer's models are built into its binary.
 #
+# # The engine is built by profile
+#
+# A target this host can run gets its engine built twice: instrumented, which runs the fingerprint's
+# corpus and the small fixtures (`train_small`), and again from the counts those runs left, so the
+# compiler favours the code a document really takes (docs/measurements/memory-ceiling/README.md §24
+# holds the readings). The counts are taken afresh for every build and never committed, so they
+# cannot go stale. The packaged engine must give the instrumented one's fingerprint exactly, or the
+# target fails: a profile may move time and nothing else. A target this host cannot run is built
+# without one, and the script says so.
+#
 # # What this does NOT check
 #
 # The gate. `ci/release-preflight.sh` invokes `ci/gate.sh` and this script refuses to run unless
@@ -390,6 +400,11 @@ for ws in ocr assist; do
   [ "$want" = "$got" ] || fail "$ws/rust-toolchain.toml wants $want; cargo in $ws/ reports $got"
 done
 
+# The tool that merges a profile's counts, from the engine's own compiler: its format is LLVM's and
+# moves with it.
+rustup component add llvm-tools-preview >/dev/null
+PROFDATA="$(rustc --print sysroot)/lib/rustlib/$NATIVE/bin/llvm-profdata"
+
 # The archive's own recognizer, found beside its engine, is the one fingerprinted.
 unset ETHOS_PARSER_OCR
 
@@ -400,6 +415,31 @@ has_target() {
 
 # The highest GLIBC_ symbol version ELF binary $1 references.
 glibc_need() { objdump -T "$1" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/^GLIBC_//' | sort -uV | tail -n 1; }
+
+# The profile's build tree, which each target starts empty: cargo does not see a profile's contents
+# change, so a tree kept from an earlier run would link objects built from that run's counts.
+# `pwd -W` is Git Bash's `D:/...`, which a Windows rustc can open.
+mkdir -p target/pgo
+PGO="$(cd target/pgo && { pwd -W 2>/dev/null || pwd; })"
+
+# The engine for target $1, compiled with the one rustc flag $2, or none. `--target` keeps the flag
+# off build scripts and macros, which are the host's.
+engine() {
+  CARGO_ENCODED_RUSTFLAGS="$2" cargo build --release --locked --target "$1" --target-dir "$PGO" -p ethos-parser-cli
+}
+
+# Runs the instrumented engine $1 through what the gate corpus does not hold: the office formats,
+# `overlay`, `tag` and `elements`. Code a profile never counted is compiled for size, and on the gate
+# corpus alone office files came out 13% costlier. A refusal is a path like any other, so exit codes
+# do not matter here; `fingerprint` is the check.
+train_small() {
+  local doc sub
+  for doc in fixtures/engine/*/*.pdf fixtures/office/*/*; do
+    for sub in extract classify "markdown --source" "elements --source" overlay tag; do
+      LLVM_PROFILE_FILE="$PGO/small/%m.profraw" "$1" $sub "$doc" >/dev/null 2>&1 || true
+    done
+  done
+}
 
 # Can this host EXECUTE a binary for the given target? Conservative by design: a target is
 # runnable only where that is a fact about this machine, never an assumption.
@@ -447,7 +487,10 @@ for target in "${TARGETS[@]}"; do
   # compiler. The compilers' output goes to a log — noise on success locally, the only record of
   # what was built on a runner, and the diagnosis on failure either way.
   log="$OUT/build-$target.log"
-  if ! { cargo build --release --locked --target "$target" -p ethos-parser-cli &&
+  rm -rf "$PGO"
+  profile=""
+  ! runnable "$target" || profile="$PGO/engine.profdata"
+  if ! { engine "$target" "${profile:+-Cprofile-generate=$PGO/gate}" &&
          (cd ocr && cargo build --release --locked --target "$target") &&
          (cd assist && cargo build --release --locked --target "$target"); } >"$log" 2>&1; then
     if [ "$target" = "$NATIVE" ]; then
@@ -462,16 +505,15 @@ for target in "${TARGETS[@]}"; do
   fi
   [ -z "${CI:-}" ] || cat "$log"
 
-  bin="target/$target/release/ethos-parser"
+  bin="$PGO/$target/release/ethos-parser"
   [ -x "$bin" ] || bin="$bin.exe"
-  [ -x "$bin" ] || { note "no binary produced at target/$target/release — skipped"; echo; continue; }
+  [ -x "$bin" ] || { note "no binary produced at target/pgo/$target/release — skipped"; echo; continue; }
   ocr="ocr/target/$target/release/ethos-parser-ocr"
   [ -x "$ocr" ] || ocr="$ocr.exe"
   [ -x "$ocr" ] || { note "no recognizer produced at ocr/target/$target/release — skipped"; echo; continue; }
   assist="assist/target/$target/release/ethos-parser-assist"
   [ -x "$assist" ] || assist="$assist.exe"
   [ -x "$assist" ] || { note "no assist binary produced at assist/target/$target/release — skipped"; echo; continue; }
-  ok "built  $(wc -c < "$bin" | tr -d ' ') bytes, recognizer $(wc -c < "$ocr" | tr -d ' ') bytes, assist $(wc -c < "$assist" | tr -d ' ') bytes"
 
   # Staged before anything runs, so what is fingerprinted is the archive's own binaries, the
   # engine finding the recognizer beside itself as it will wherever the archive is unpacked.
@@ -484,6 +526,26 @@ for target in "${TARGETS[@]}"; do
   bin="$stage/$(basename "$bin")"
   ocr="$stage/$(basename "$ocr")"
   assist="$stage/$(basename "$assist")"
+
+  # One thread: the counters are not atomic, and threads that share one lose counts.
+  if [ -n "$profile" ]; then
+    trained="$(RAYON_NUM_THREADS=1 fingerprint "$bin")"
+    require_produced "$trained" "the instrumented $target"
+    RAYON_NUM_THREADS=1 train_small "$bin"
+    # The gate corpus counts about 90 times what the small fixtures do, so at equal weight office files
+    # still came out costlier; at 1000 they do not (§24).
+    if ! { (cd "$PGO" && "$PROFDATA" merge -o engine.profdata -weighted-input=1,gate -weighted-input=1000,small) &&
+           engine "$target" "-Cprofile-use=$profile"; } >>"$log" 2>&1; then
+      tail -n 40 "$log" >&2
+      fail "the build of $target from its profile failed; the full log is $log"
+    fi
+    # Removed first: macOS kills a binary that is overwritten in place after it has run.
+    rm -f "$bin" "$bin.exe"
+    cp "$PGO/$target/release/$(basename "$bin")" "$stage/"
+  else
+    note "this host cannot execute $target, so its engine is built without a profile"
+  fi
+  ok "built  $(wc -c < "$bin" | tr -d ' ') bytes, recognizer $(wc -c < "$ocr" | tr -d ' ') bytes, assist $(wc -c < "$assist" | tr -d ' ') bytes"
 
   # The glibc floor, so it cannot creep up unnoticed: a gnu binary loads only on a glibc at least
   # as new as every GLIBC_ version it references, weak symbols included (0.65.0's 2.39 came from
@@ -505,6 +567,9 @@ for target in "${TARGETS[@]}"; do
   if runnable "$target"; then
     fp="$(fingerprint "$bin")"
     require_produced "$fp" "$target"
+    [ "$fp" = "$trained" ] || fail "$target's engine, built from its profile, produced DIFFERENT artifacts than the instrumented one." \
+         "A profile may change how fast the engine is and nothing else. Do not release." \
+         "$(diff <(printf '%s\n' "$trained") <(printf '%s\n' "$fp") || true)"
     # Kept beside the tarball: it is what `--assemble` compares across runners, and what a locally
     # built binary is compared against with `--fingerprint-only`.
     printf '%s\n' "$fp" > "$OUT/ethos-parser-$version-$target.fingerprint"
@@ -535,6 +600,7 @@ for target in "${TARGETS[@]}"; do
   echo
 done
 
+rm -rf "$PGO"
 [ ${#built[@]} -gt 0 ] || fail "nothing was built"
 # The native target, where it is asked for, is built first; a run without its archive has no
 # reference to verify against, whichever binary was missing (review). `--target` another skips it.

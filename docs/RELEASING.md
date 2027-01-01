@@ -206,6 +206,16 @@ unchanged, then:
    hayro's built-in fonts and CMaps, and every crate `assist/Cargo.lock` locks, held to that
    lockfile by a test in `assist/`.
 
+   **The engine is built by profile** (amended 2027-01-01). For a target this host can run, the
+   script builds the engine instrumented, runs it over the fingerprint's corpus and the small
+   fixtures on one thread, and builds it again from the counts
+   ([readings](measurements/memory-ceiling/README.md), §24). The packaged engine must give the
+   instrumented one's fingerprint, or the target fails. The script adds the pinned compiler's
+   `llvm-tools-preview` component for the tool that merges the counts. Two things follow. The gate
+   tests an engine compiled from the same source without the profile, so the fingerprint is what
+   speaks for the packaged one. And two builds of one commit no longer give one binary: the counts
+   differ a little from run to run, because Rust seeds its hash maps at random.
+
    **`install.sh` reads these names.** It finds its archive in `SHA256SUMS.txt` by the line
    `<digest>  ./ethos-parser-<version>-<target>.tar.gz`, expects one directory of that name inside,
    and installs whichever of the three binaries it holds. A change to the archive's name, layout or

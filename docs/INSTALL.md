@@ -102,6 +102,9 @@ With the toolchain `rust-toolchain.toml` pins:
 cargo build --release --locked
 ```
 
+It writes the same bytes as a release's engine and takes more time over them: a release builds its
+engine by profile ([`RELEASING.md`](RELEASING.md) §8).
+
 The recognizer builds in `ocr/`, with the toolchain `ocr/rust-toolchain.toml` pins:
 
 ```bash
