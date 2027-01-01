@@ -375,19 +375,45 @@ pub(crate) fn labels(runs: &[TrackRun<'_>]) -> Vec<Label> {
     }
     // A space the page drew as a run of its own, inside a label on its line, is that label's: the
     // tracks rule's cells hold theirs the same way, and the cell's text is then the words it draws.
-    for i in (0..runs.len())
-        .filter(|&i| !runs[i].claimed && runs[i].text.trim().is_empty() && !runs[i].text.is_empty())
-    {
-        if let Some(l) = out.iter_mut().find(|l| {
-            10 * (runs[i].y - l.base).abs() <= 3 * l.h && l.x0 < runs[i].x && runs[i].x < l.x1
-        }) {
-            l.runs.push(i);
-        }
+    for (i, l) in spaces_within(runs, &out) {
+        out[l].runs.push(i);
     }
     for l in &mut out {
         l.text = l.text.split_whitespace().collect::<Vec<_>>().join(" ");
     }
     out
+}
+
+/// Each run that is a space alone and stands in a label on its line, and the first such label.
+///
+/// `labels` are as [`labels`] sets them: line by line downward, each line's left to right with no
+/// two touching. Each line finds its own spaces, where every space read every label (review). A
+/// space is read by few lines: a line starts further below the last one's baseline than that one
+/// reaches, so one line above a space reaches it, and of those below it that do, each stands over
+/// twice as far down as the one before.
+fn spaces_within(runs: &[TrackRun<'_>], labels: &[Label]) -> BTreeMap<usize, usize> {
+    let mut spaces: Vec<usize> = (0..runs.len())
+        .filter(|&i| !runs[i].claimed && runs[i].text.trim().is_empty() && !runs[i].text.is_empty())
+        .collect();
+    spaces.sort_by_key(|&i| runs[i].y);
+    let mut held = BTreeMap::new();
+    let mut first = 0;
+    for line in labels.chunk_by(|a, b| a.base == b.base) {
+        let (base, h) = (line[0].base, line[0].h);
+        let from = spaces.partition_point(|&i| 10 * (runs[i].y - base) < -3 * h);
+        for &i in &spaces[from..] {
+            if 10 * (runs[i].y - base) > 3 * h {
+                break;
+            }
+            let x = runs[i].x;
+            let before = line.partition_point(|l| l.x0 < x);
+            if before > 0 && x < line[before - 1].x1 {
+                held.entry(i).or_insert(first + before - 1);
+            }
+        }
+        first += line.len();
+    }
+    held
 }
 
 /// The rectangles that can be bars: filled in a known colour that is not white, a point or more
@@ -4850,6 +4876,25 @@ mod tests {
             picks
         }
 
+        pub(super) fn spaces_within(
+            runs: &[TrackRun<'_>],
+            labels: &[Label],
+        ) -> BTreeMap<usize, usize> {
+            (0..runs.len())
+                .filter(|&i| {
+                    !runs[i].claimed && runs[i].text.trim().is_empty() && !runs[i].text.is_empty()
+                })
+                .filter_map(|i| {
+                    let l = labels.iter().position(|l| {
+                        10 * (runs[i].y - l.base).abs() <= 3 * l.h
+                            && l.x0 < runs[i].x
+                            && runs[i].x < l.x1
+                    });
+                    l.map(|l| (i, l))
+                })
+                .collect()
+        }
+
         pub(super) fn beside_swatch(s: QuantRect, labels: &[Label]) -> Vec<usize> {
             let sy = (s.y0 + s.y1).div_euclid(2);
             (0..labels.len())
@@ -6651,6 +6696,99 @@ mod tests {
         fn upto(&mut self, n: i64) -> i64 {
             self.next(u64::try_from(n.max(0) + 1).expect("small"))
         }
+    }
+
+    /// **Each space drawn as a run of its own goes to the label reading every label gave it to**
+    /// (review): lines of runs 10 to 320 tall close enough for a space to be on two or more, and
+    /// spaces on a line's reach and a label's edges, and a quantum either side. And as
+    /// [`spaces_within`] counts on: one line above a space at most reaches it, and each below it
+    /// that does stands over twice as far down as the one before.
+    #[test]
+    fn each_space_goes_to_the_label_reading_every_label_gave_it_to() {
+        let mut r = Rng(0x2545_f491_4f6c_dd1d);
+        let (mut held, mut on_two, mut later, mut at_reach, mut most) = (0, 0, 0, 0, 0);
+        for page in 0..3000 {
+            let mut runs: Vec<TrackRun<'static>> = (0..4 + r.index(16))
+                .map(|_| {
+                    let (x, y) = (r.next(600), r.next(500));
+                    let h = *r.pick(&[10, 10, 20, 40, 80, 160, 320]);
+                    TrackRun {
+                        x,
+                        y,
+                        em: None,
+                        rect: Some(QuantRect {
+                            x0: x,
+                            y0: y - 4 * h / 5,
+                            x1: x + 1 + r.next(120),
+                            y1: y + h / 5,
+                        }),
+                        text: ["a", "b ", " c", "12"][r.index(4)],
+                        claimed: r.next(12) == 0,
+                    }
+                })
+                .collect();
+            let ink = labels(&runs);
+            for _ in 0..24 {
+                let (x, y) = if ink.is_empty() {
+                    (r.next(600), r.next(500))
+                } else {
+                    let l = r.pick(&ink);
+                    let reach = 3 * l.h / 10;
+                    let x = *r.pick(&[l.x0, l.x0 + 1, l.cx(), l.x1 - 1, l.x1]);
+                    let dy = *r.pick(&[-reach - 1, -reach, 0, reach, reach + 1]);
+                    (x, l.base + dy)
+                };
+                let at = r.index(runs.len() + 1);
+                let space = TrackRun {
+                    x,
+                    y,
+                    em: None,
+                    rect: None,
+                    text: [" ", " ", "\u{a0}", "\t ", ""][r.index(5)],
+                    claimed: r.next(12) == 0,
+                };
+                runs.insert(at, space);
+            }
+            let read = labels(&runs);
+            let want = pairwise::spaces_within(&runs, &read);
+            assert_eq!(spaces_within(&runs, &read), want, "page {page}");
+            for (k, l) in read.iter().enumerate() {
+                let (ink, spaces): (Vec<usize>, Vec<usize>) = l
+                    .runs
+                    .iter()
+                    .partition(|&&i| !runs[i].text.trim().is_empty());
+                let wanted: Vec<usize> = want
+                    .iter()
+                    .filter(|&(_, &of)| of == k)
+                    .map(|(&i, _)| i)
+                    .collect();
+                assert_eq!(spaces, wanted, "page {page}");
+                assert_eq!(l.runs, [ink, spaces].concat(), "page {page}");
+            }
+            held += want.len();
+            for (i, s) in runs.iter().enumerate().filter(|(_, s)| s.rect.is_none()) {
+                let on = |l: &&Label| 10 * (s.y - l.base).abs() <= 3 * l.h;
+                let mut reached: Vec<i64> = read.iter().filter(on).map(|l| l.base - s.y).collect();
+                reached.dedup();
+                let above = reached.iter().filter(|&&d| d <= 0).count();
+                assert!(above <= 1, "page {page}: {reached:?}");
+                let below = &reached[above..];
+                assert!(below.windows(2).all(|w| w[1] > 2 * w[0]), "{reached:?}");
+                most = most.max(reached.len());
+                if let Some(&k) = want.get(&i) {
+                    let within = |l: &&Label| on(l) && l.x0 < s.x && s.x < l.x1;
+                    on_two += usize::from(read.iter().filter(within).count() > 1);
+                    later += usize::from(reached.first().is_some_and(|&d| d != read[k].base - s.y));
+                    at_reach += usize::from(10 * (s.y - read[k].base).abs() == 3 * read[k].h);
+                }
+            }
+        }
+        // The pages hold what they are for.
+        let seen = [held, on_two, later, at_reach];
+        assert!(
+            seen.iter().all(|&n| n > 500) && most >= 3,
+            "{seen:?} {most}"
+        );
     }
 
     /// **The chart rule groups every page's bars as comparing every pair of them did**: bars whose

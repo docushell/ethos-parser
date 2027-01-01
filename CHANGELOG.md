@@ -274,6 +274,13 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   and no output moves: old build against new, `extract` is byte-identical on 13,878 PDFs, and
   Markdown and `overlay` on 1,200 of them. On 40 real chart pages and the largest files instructions
   are level, and 8,000 names at one edge over a chart take 11% more of them in the same time.
+- **A space a page draws on its own is given to its chart label from the label's line** (review).
+  Each such space read every label on the page for the one it stands in, so time grew with the
+  spaces times the labels. Each line of labels now finds the spaces at its own height, and each
+  space its label by its left edge. 40,000 labels and 40,000 spaces under a chart took 2.4 s, and
+  take 0.54 s. No rule changes and no output moves: old build against new, `extract` is
+  byte-identical on 13,878 PDFs, and Markdown and `overlay` on 1,200 of them. On 40 real chart
+  pages and the largest files instructions are level.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
