@@ -29,7 +29,15 @@ use ethos_parser_core::EngineError;
 
 /// The most mappings one `ToUnicode` CMap may hold, and since review 2026-09-26 the most
 /// every CMap of one document may hold between them. The largest real CMap measured uses 248.
+///
+/// **Each [`TEXT_BYTES_PER_MAPPING`] bytes of a mapping's text count as one mapping more**
+/// (decision #213): a `bfrange` gives each of its codes a copy of its destination, so one
+/// destination of 4,096 characters over 65,536 codes took 506 MB from 1 KB.
 const MAX_MAPPINGS: u64 = 1 << 20;
+
+/// Bytes of a mapping's text, as UTF-8, that count as one mapping more toward [`MAX_MAPPINGS`]:
+/// a map at the ceiling holds at most 64 MB of text beside its mappings.
+const TEXT_BYTES_PER_MAPPING: usize = 64;
 
 /// A parsed `ToUnicode` mapping.
 ///
@@ -41,6 +49,9 @@ pub struct ToUnicode {
     map: BTreeMap<u32, String>,
     /// Byte width of a character code, from the codespace range. Almost always 1 or 2.
     code_bytes: usize,
+    /// Its mappings, each [`TEXT_BYTES_PER_MAPPING`] bytes of their text one more: what
+    /// [`ToUnicodeCache`] charges the document for it (decision #213).
+    weight: u64,
 }
 
 impl ToUnicode {
@@ -54,9 +65,17 @@ impl ToUnicode {
         self.code_bytes
     }
 
-    /// Number of mappings: what [`ToUnicodeCache`] charges the document for this CMap.
+    /// Number of mappings. Test-only since decision #213, when [`ToUnicodeCache`] began charging
+    /// [`Self::weight`] instead.
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.map.len()
+    }
+
+    /// Its mappings, each [`TEXT_BYTES_PER_MAPPING`] bytes of their text counting as one more: what
+    /// [`ToUnicodeCache`] charges the document for this CMap (decision #213).
+    pub fn weight(&self) -> u64 {
+        self.weight
     }
 
     /// Whether the map is empty. Test-only.
@@ -98,12 +117,18 @@ impl ToUnicode {
             mapped = mapped.saturating_add(codes);
             if mapped > MAX_MAPPINGS {
                 return Err(EngineError::ResourceLimit {
-                    limit: "ToUnicode mappings".into(),
+                    limit: format!(
+                        "ToUnicode mappings, each {TEXT_BYTES_PER_MAPPING} bytes of their text \
+                         counting as one more"
+                    ),
                     configured: MAX_MAPPINGS.to_string(),
                 });
             }
             Ok(())
         };
+        // What a mapping's text adds to its count (decision #213).
+        let more =
+            |text: &str| u64::try_from(text.len() / TEXT_BYTES_PER_MAPPING).unwrap_or(u64::MAX);
         let mut i = 0;
 
         while i < tokens.len() {
@@ -130,6 +155,7 @@ impl ToUnicode {
                         let code = hex_to_u32(&src_hex)?;
                         spend(1)?;
                         if let Some(text) = utf16be_hex_to_string(&dst_hex)? {
+                            spend(more(&text))?;
                             map.insert(code, text);
                         }
                         i += 2;
@@ -182,6 +208,7 @@ impl ToUnicode {
                                         ));
                                     };
                                     if let Some(text) = utf16be_hex_to_string(&h)? {
+                                        spend(more(&text))?;
                                         map.insert(code, text);
                                     }
                                     // At most `hi - lo + 1` ≤ 65 537 elements pass the check above.
@@ -199,6 +226,10 @@ impl ToUnicode {
                                 // The destination increments with the code, on its last scalar;
                                 // a code whose destination is no character stays unmapped.
                                 if let Some(base) = utf16be_hex_to_string(&dst_hex)? {
+                                    // Each code's text is the destination's, its last scalar
+                                    // moved, and no more than three bytes longer: counted before
+                                    // any is copied.
+                                    spend((u64::from(hi - lo) + 1).saturating_mul(more(&base)))?;
                                     for (n, code) in (lo..=hi).enumerate() {
                                         if let Some(text) = increment_last_scalar(&base, n as u32)?
                                         {
@@ -216,7 +247,16 @@ impl ToUnicode {
             }
         }
 
-        Ok(Self { map, code_bytes })
+        let weight = map
+            .values()
+            .fold(u64::try_from(map.len()).unwrap_or(u64::MAX), |w, text| {
+                w.saturating_add(more(text))
+            });
+        Ok(Self {
+            map,
+            code_bytes,
+            weight,
+        })
     }
 }
 
@@ -254,7 +294,7 @@ impl ToUnicodeCache {
         }
         Self::within(*mapped)?;
         let map = ToUnicode::parse(&bytes()?)?;
-        *mapped = mapped.saturating_add(u64::try_from(map.len()).unwrap_or(u64::MAX));
+        *mapped = mapped.saturating_add(map.weight());
         Self::within(*mapped)?;
         let map = Arc::new(map);
         parsed.insert(id, Arc::clone(&map));
@@ -275,7 +315,10 @@ impl ToUnicodeCache {
     fn within(mapped: u64) -> Result<(), EngineError> {
         if mapped > MAX_MAPPINGS {
             return Err(EngineError::ResourceLimit {
-                limit: "ToUnicode mappings per document".into(),
+                limit: format!(
+                    "ToUnicode mappings per document, each {TEXT_BYTES_PER_MAPPING} bytes of \
+                     their text counting as one more"
+                ),
                 configured: MAX_MAPPINGS.to_string(),
             });
         }
@@ -515,6 +558,70 @@ end";
         let e = ToUnicode::parse(src.as_bytes()).expect_err("refused at the ceiling");
         assert_eq!(e.code(), "resource_limit", "{e}");
         assert!(e.to_string().contains("ToUnicode mappings"), "{e}");
+    }
+
+    /// 1,048,576 less `less` mappings, each three or four bytes of text: 16 rows of 65,536 codes,
+    /// the last one short.
+    fn plain_rows(less: u32) -> String {
+        (0..16u32)
+            .map(|k| {
+                let last = if k == 15 { 0xFFFF - less } else { 0xFFFF };
+                format!("<{k:04X}0000> <{k:04X}{last:04X}> <E000>\n")
+            })
+            .collect()
+    }
+
+    /// **Each 64 bytes of a mapping's text count as one mapping more** (decision #213), before any
+    /// is copied: a `bfrange` gives each code a copy of its destination, so one of 4,096
+    /// characters over 65,536 codes took 506 MB from 1 KB. Here 64 bytes of text beside the
+    /// ceiling's plain mappings: one `bfchar` is two mappings, a range of two codes four, and an
+    /// array of two destinations four. Each reads where the plain ones leave room for it, and is
+    /// refused one plain mapping later. The failure this catches: a destination's bytes counted
+    /// in none of the three forms, or counted once for a range's every code.
+    #[test]
+    fn a_mappings_text_counts_toward_the_ceiling() {
+        let a64 = "0061".repeat(64);
+        for (entry, weight) in [
+            (format!("beginbfchar\n<00100000> <{a64}>\nendbfchar\n"), 2),
+            (
+                format!("beginbfrange\n<00100000> <00100001> <{a64}>\nendbfrange\n"),
+                4,
+            ),
+            (
+                format!("beginbfrange\n<00100000> <00100001> [<{a64}> <{a64}>]\nendbfrange\n"),
+                4,
+            ),
+        ] {
+            for (less, reads) in [(weight, true), (weight - 1, false)] {
+                let rows = plain_rows(less);
+                let src = format!("begincmap\n{entry}beginbfrange\n{rows}endbfrange\nendcmap");
+                let outcome = ToUnicode::parse(src.as_bytes());
+                assert_eq!(outcome.is_ok(), reads, "{weight} {less}");
+                match outcome {
+                    Ok(m) => assert_eq!(m.weight(), 1 << 20, "{weight}"),
+                    Err(e) => assert!(e.to_string().contains("ToUnicode mappings, each 64"), "{e}"),
+                }
+            }
+        }
+    }
+
+    /// **A document is charged a CMap's text as its mappings** (decision #213): one `bfchar` of
+    /// 64 bytes weighs two, so beside it the document holds 1,048,574 plain mappings, not 1,048,575.
+    /// The failure this catches: the document charged a CMap's mappings alone.
+    #[test]
+    fn a_document_is_charged_a_cmaps_text() {
+        let a64 = "0061".repeat(64);
+        let long = format!("begincmap\nbeginbfchar\n<01> <{a64}>\nendbfchar\nendcmap");
+        for (less, reads) in [(2, true), (1, false)] {
+            let cache = ToUnicodeCache::default();
+            let first = cache.get_or_parse((5, 0), || Ok(long.clone().into_bytes()));
+            assert_eq!(first.expect("64 bytes of text").weight(), 2);
+            let rows = plain_rows(less);
+            let plain = format!("begincmap\nbeginbfrange\n{rows}endbfrange\nendcmap");
+            let outcome = cache.get_or_parse((6, 0), || Ok(plain.into_bytes()));
+            assert_eq!(outcome.is_ok(), reads, "{less}");
+            assert_eq!(cache.refusal().is_ok(), reads, "{less}");
+        }
     }
 
     /// **A stream parses once per document, and a document holds one ceiling of mappings**

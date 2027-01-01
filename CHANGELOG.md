@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207, #208, #209, #210 and #211, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208, #209, #210, #211 and #213, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -196,6 +196,37 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   `overlay` on 312 of them. Instructions on 14 large files move by -0.3% to +0.1% and peak memory by
   noise; one chart page, which its text pushes into the pass that reads pages alone, takes 23% more,
   under 0.1 s.
+- **What a page reads of the text it clips with, and what a document copies for its annotations,
+  image placements and `ToUnicode` ranges, count toward the ceilings #210 and #211 set** (#213).
+  Text drawn to clip (mode 7) stands until a paint touches it, and every paint near it that missed
+  read it again: 60,000 such runs and 20,000 paints, in 2.4 KB, took a minute. An annotation a
+  page's `/Annots` names many times was copied each time: 73 KB took 1.7 GB. An image placement
+  copied the id of every run it holds, and read every run on the page to find them: 2 KB placing
+  one image 10,000 times over 10,000 runs went past 6 GB, and 60,000 placements over 300,000 runs
+  took 15 s. And a `ToUnicode` range gives each of its codes a copy of its destination: 1 KB took
+  506 MB, and 15 ranges went past 6 GB. Each run a paint reads and leaves now costs an eighth of
+  an operation, charged to the page's allowance with its operations, so such a page is refused as
+  `resource_limit`, exit 2, and the refusal's `limit` now ends
+  `, or mode-7 runs read and left / 8`. Each annotation, form field and image placement counts
+  toward what the document's pages keep as a run does, each 64 bytes of the text, names and run
+  ids it carries one more, so the kept refusal's `limit` now begins `text runs, image placements,
+  annotations and form fields`; a
+  placement finds its runs from an index once a page's placements have compared 4,194,304 of them
+  one by one, in the same order. And each 64 bytes of a mapping's text count as one mapping more
+  toward the 1,048,576 a CMap, and a document, may hold. Of 26 such shapes, 21 are refused by name
+  and 5 read, each in at most 1.1 GB and about a second, where on main 5 went past 6 GB, 5 more
+  past 1 GB, and 4 took 15 to 59 s. A million-entry dash array drawn on 32 pages peaks at 3.8 GB,
+  but that is macOS's allocator keeping freed blocks, not the engine growing: with
+  `MallocLargeCache=0` the same file peaks at 150 MB, and one page of it at 122 MB, so nothing
+  changes for it. Of 6,166 PDFs of the corpora and fixtures here, 4 have a mode-7 run a paint
+  reads and leaves, at most 53 on a page, 6 operations of its 1,048,576; annotations and
+  placements take at most 0.24% of what a file may keep; and no mapping's text reaches 64 bytes.
+  What it gives up: a 1.1 KB page of 20,000 clipping runs and 5,000 paints, read in 4.3 s, is
+  refused, and so are a page placing one image 1,000 times over 10,000 runs, read in 940 MB, two
+  pages citing one 64 KB annotation 1,000 times each, in 420 MB, and a range mapping 65,536 codes
+  to 4,096 characters each, in 506 MB. `extract` and Markdown are byte-identical, old build
+  against new, on 8,070 PDFs, apart from the new refusal text on two files both refuse;
+  instructions on 15 large files move by -0.3% to +0.2%, and peak memory by noise.
 - **A stream cut short by its failed check is counted once** (decision #183).
   `content-stream-check-failed-short` counted a stream, and added the bytes it lost, at every
   reading of it, not once: drawn by two pages it was two streams, and on a page dense enough to be

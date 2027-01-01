@@ -61,8 +61,8 @@
 //! — a repair nobody recorded is a document the reader was handed instead of the one they have.
 
 use ethos_parser_core::{
-    quantize, AnnotationAttributes, AnnotationRect, CheckState, CheckStateAbsence, FieldValue,
-    FormFieldAttributes, QRect, QUANTUM_PER_POINT,
+    quantize, AnnotationAttributes, AnnotationRect, CheckState, CheckStateAbsence, EngineError,
+    FieldValue, FormFieldAttributes, QRect, QUANTUM_PER_POINT,
 };
 use lopdf::{Dictionary, Object, ObjectId};
 
@@ -131,6 +131,30 @@ pub enum PageObjectDetail {
     Annotation(AnnotationAttributes),
 }
 
+impl PageObject {
+    /// The bytes of text and names it carries, which count toward what its page keeps
+    /// ([`crate::budget::KEPT_BYTES_PER_RUN`], decision #213).
+    fn carried(&self) -> usize {
+        let of = |s: &Option<String>| s.as_ref().map_or(0, String::len);
+        let own = match &self.detail {
+            PageObjectDetail::Field(a) => {
+                let value = match &a.value {
+                    FieldValue::Text(s) | FieldValue::Name(s) => s.len(),
+                    FieldValue::Choice(items) => items.iter().map(String::len).sum(),
+                    _ => 0,
+                };
+                let state = match &a.state {
+                    Some(CheckState::Checked(s)) => s.len(),
+                    _ => 0,
+                };
+                of(&a.field_name) + of(&a.field_type) + of(&a.label) + value + state
+            }
+            PageObjectDetail::Annotation(a) => a.subtype.len() + of(&a.name) + of(&a.title),
+        };
+        self.text.len().saturating_add(own)
+    }
+}
+
 /// What one page's `/Annots` produced.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PageObjects {
@@ -156,18 +180,32 @@ pub struct PageObjects {
 
 /// Read one page's annotations and widgets.
 ///
-/// Never fails: an annotation this profile cannot make sense of yields a node carrying what it
-/// *does* declare, because refusing a page over one malformed comment would lose the whole page's
-/// markup to fix nothing.
-pub fn read_page_objects(doc: &lopdf::Document, page: &Dictionary) -> PageObjects {
+/// An annotation this profile cannot make sense of yields a node carrying what it *does* declare,
+/// because refusing a page over one malformed comment would lose the whole page's markup to fix
+/// nothing.
+///
+/// # Errors
+///
+/// The document's refusal once what its pages keep passes `kept`'s ceiling (decision #213): each
+/// object counts as a run does, and each [`crate::budget::KEPT_BYTES_PER_RUN`] bytes of the text
+/// and names it carries one more, charged as it is read. **An object is read once for each time
+/// `/Annots` names it**, so one annotation named from a shared array thousands of times copied its
+/// `/Contents` each time: 73 KB took 1.7 GB.
+pub fn read_page_objects(
+    doc: &lopdf::Document,
+    page: &Dictionary,
+    kept: &crate::budget::ContentBudget,
+) -> Result<PageObjects, EngineError> {
     let mut out = PageObjects::default();
 
     let Some(annots) = resolve(doc, page.get(b"Annots").ok()) else {
-        return out;
+        return Ok(out);
     };
     let Object::Array(items) = annots else {
-        return out;
+        return Ok(out);
     };
+    // Bytes carried so far, so short texts count together as a run's do.
+    let mut carried = 0usize;
 
     for item in items {
         // Only a direct reference gives an object id, which is the address this node is published
@@ -183,7 +221,7 @@ pub fn read_page_objects(doc: &lopdf::Document, page: &Dictionary) -> PageObject
         let rect = rect_of(doc, dict);
         let subtype = name_at(doc, dict, b"Subtype").unwrap_or_else(|| "Unknown".into());
 
-        if subtype == "Widget" {
+        let object = if subtype == "Widget" {
             let (attrs, resolved) = field_attributes(doc, dict, *id, &mut out.undecodable_texts);
             if !resolved {
                 out.unresolved_parents += 1;
@@ -191,14 +229,14 @@ pub fn read_page_objects(doc: &lopdf::Document, page: &Dictionary) -> PageObject
             if matches!(attrs.state, Some(CheckState::NotDeterminable(_))) {
                 out.states_not_determinable += 1;
             }
-            out.objects.push(PageObject {
+            PageObject {
                 id: *id,
                 rect,
                 text: attrs.value.as_text(),
                 detail: PageObjectDetail::Field(attrs),
-            });
+            }
         } else {
-            out.objects.push(PageObject {
+            PageObject {
                 id: *id,
                 rect,
                 // `/Contents` is the annotation's own text: the comment, the note, the callout.
@@ -214,11 +252,16 @@ pub fn read_page_objects(doc: &lopdf::Document, page: &Dictionary) -> PageObject
                         ANNOT_FLAGS,
                     ),
                 }),
-            });
-        }
+            }
+        };
+        let per = crate::budget::KEPT_BYTES_PER_RUN;
+        let before = carried / per;
+        carried = carried.saturating_add(object.carried());
+        kept.keep(1 + (carried / per - before))?;
+        out.objects.push(object);
     }
 
-    out
+    Ok(out)
 }
 
 /// Gather a widget's field facts by walking **up** its `/Parent` chain.

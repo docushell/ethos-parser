@@ -568,6 +568,10 @@ struct ClipText {
 /// [`BACKDROP_CELLS_MAX`] cells is listed in `wide`, and an area spanning more is compared with
 /// every record. A list holds the number of a record gone since, passed over and dropped where it
 /// is next read.
+///
+/// **A record read and left standing is counted** (decision #213), since no grid keeps a paint
+/// from records crowded where it lies and missed by it: the page pays for them as it pays for its
+/// operations ([`crate::budget::CLIP_PASSES_PER_OPERATION`]).
 #[derive(Debug, Default)]
 struct ClipTexts {
     records: std::collections::BTreeMap<usize, ClipText>,
@@ -577,6 +581,8 @@ struct ClipTexts {
     armed: usize,
     cells: std::collections::BTreeMap<(i64, i64), Vec<usize>>,
     wide: Vec<usize>,
+    /// How many times a standing record was read and left standing, since the page last paid.
+    passed: usize,
 }
 
 impl ClipTexts {
@@ -608,7 +614,7 @@ impl ClipTexts {
             Some(_) => Vec::new(),
             None => self.records.keys().copied().collect(),
         };
-        let (records, armed) = (&mut self.records, self.armed);
+        let (records, armed, passed) = (&mut self.records, self.armed, &mut self.passed);
         let mut stands = |k: usize| match records.get(&k) {
             Some(c) if k < armed && c.band.touches(area) => {
                 if let Some(run) = shown.get_mut(c.index) {
@@ -617,7 +623,11 @@ impl ClipTexts {
                 records.remove(&k);
                 false
             }
-            other => other.is_some(),
+            Some(_) => {
+                *passed += 1;
+                true
+            }
+            None => false,
         };
         self.wide.retain(|&k| stands(k));
         let Some((i0, j0, i1, j1)) = cells else {
@@ -906,6 +916,9 @@ pub struct Interpreter<'a> {
     /// names their runs carry, and a byte for each space a `TJ` writes
     /// ([`crate::budget::SHOWN_BYTES_PER_OPERATION`]).
     shown_bytes: usize,
+    /// How many times a rendering-mode-7 run still standing was read and left by what the page
+    /// painted and showed ([`crate::budget::CLIP_PASSES_PER_OPERATION`], decision #213).
+    clip_passed: usize,
     /// The document's budget, charged for the text this page keeps as it is shown (decision #211).
     kept: Option<&'a crate::budget::ContentBudget>,
     /// What a reading of this page dropped to be read again alone was charged for its text, which
@@ -996,6 +1009,7 @@ impl<'a> Interpreter<'a> {
             ops_exhausted: false,
             ops_run: 0,
             shown_bytes: 0,
+            clip_passed: 0,
             kept: None,
             kept_credit: 0,
             kept_bytes: 0,
@@ -1341,7 +1355,8 @@ impl<'a> Interpreter<'a> {
                 ),
             });
         }
-        self.dispatch(operator, &op.operands)
+        self.dispatch(operator, &op.operands)?;
+        self.charge_clip_passes()
     }
 
     /// Whether a point lies outside the rectangle the page clips to by more than [`CLIP_SLACK`]
@@ -2685,13 +2700,14 @@ impl<'a> Interpreter<'a> {
         outcome
     }
 
-    /// The page's forms or shown text ran past its operation allowance: recorded, so the page is
-    /// read again alone or refused under the page ceiling (`crate::budget`).
+    /// The page's forms, shown text or mode-7 runs read and left ran past its operation allowance:
+    /// recorded, so the page is read again alone or refused under the page ceiling
+    /// (`crate::budget`).
     fn past_allowance(&mut self) -> EngineError {
         self.ops_exhausted = true;
         EngineError::ResourceLimit {
             limit: "content operations a page runs through its form XObjects, or its shown text \
-                    costs"
+                    or the mode-7 runs it reads and leaves cost"
                 .into(),
             configured: crate::budget::MAX_PAGE_OPERATIONS.to_string(),
         }
@@ -2747,6 +2763,20 @@ impl<'a> Interpreter<'a> {
         let before = self.shown_bytes / per;
         self.shown_bytes = self.shown_bytes.saturating_add(bytes);
         self.charge(self.shown_bytes / per - before)
+    }
+
+    /// Charge the rendering-mode-7 runs the operation just run read and left standing: one
+    /// operation for every [`crate::budget::CLIP_PASSES_PER_OPERATION`] the page has read so,
+    /// counted together (decision #213).
+    fn charge_clip_passes(&mut self) -> Result<(), EngineError> {
+        let passed = std::mem::take(&mut self.clip_text.passed);
+        if passed == 0 {
+            return Ok(());
+        }
+        let per = crate::budget::CLIP_PASSES_PER_OPERATION;
+        let before = self.clip_passed / per;
+        self.clip_passed = self.clip_passed.saturating_add(passed);
+        self.charge(self.clip_passed / per - before)
     }
 
     /// `TJ` — strings interleaved with positioning adjustments.
@@ -3467,6 +3497,46 @@ mod tests {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Decision #213 — what a mode-7 run read and left costs
+    // ---------------------------------------------------------------------------------------
+
+    /// **A mode-7 run a paint reads and leaves costs an eighth of an operation** (decision #213),
+    /// counted together, as the page's allowance pays for its shown text. Two runs share a cell
+    /// with a small paint that misses them, so each such paint reads both: three paints read them
+    /// six times, within an allowance of none, and four, eight times, are one operation past it. A
+    /// paint spanning more cells than a record is listed in reads every run, here three: two such
+    /// paints read, three are past. A run whose glyphs span that many is read by every paint: seven
+    /// read it, eight are past. A paint that touches the two runs takes them, and a hundred read
+    /// nothing after it. The failure this catches: a run read and left charged nothing, each
+    /// paint's reads rounded down alone, or a run taken charged as one left.
+    #[test]
+    fn a_mode_7_run_read_and_left_is_charged() {
+        let fonts = one_font();
+        let two = "BT /F1 10 Tf 7 Tr 1 0 0 1 100 100 Tm (a) Tj 1 0 0 1 100 100 Tm (a) Tj \
+                   1 0 0 1 500 700 Tm (a) Tj ET ";
+        let wide = "BT 7 Tr /F1 800 Tf 1 0 0 1 100 100 Tm (a) Tj \
+                    /F1 10 Tf 1 0 0 1 500 700 Tm (a) Tj ET ";
+        for (runs, paint, paints, reads) in [
+            (two, "120 120 1 1 re f ", 3, true),
+            (two, "120 120 1 1 re f ", 4, false),
+            (two, "150 150 300 300 re f ", 2, true),
+            (two, "150 150 300 300 re f ", 3, false),
+            (wide, "501 661 1 1 re f ", 7, true),
+            (wide, "501 661 1 1 re f ", 8, false),
+            (two, "100 100 10 10 re f ", 100, true),
+        ] {
+            let mut i = Interpreter::new(&fonts).with_forms(&no_form, 0);
+            let outcome = i.run(&ops(&format!("{runs}{}", paint.repeat(paints))));
+            assert_eq!(outcome.is_ok(), reads, "{paint}x{paints}: {outcome:?}");
+            assert_eq!(i.ops_exhausted, !reads, "{paint}x{paints}");
+            if reads {
+                let taken = i.shown.iter().filter(|r| r.clips_paint).count();
+                assert_eq!(taken, usize::from(paint.starts_with("100 ")) * 2, "{paint}");
+            }
+        }
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Decision #211 — what shown text costs
     // ---------------------------------------------------------------------------------------
 
@@ -3643,7 +3713,7 @@ mod tests {
                 let e = outcome.expect_err("refused");
                 assert!(
                     matches!(&e, EngineError::ResourceLimit { limit, .. }
-                        if limit.starts_with("text runs the document's pages keep")),
+                        if limit.starts_with("text runs, image placements, annotations and form fields")),
                     "{e}"
                 );
             }
