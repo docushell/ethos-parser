@@ -820,8 +820,12 @@ fn load_font(
     // 2. Widths.
     let mut widths = load_widths(doc, fd, &subtype, id);
 
-    // 3. Ink metrics.
-    let mut ink = crate::metrics::resolve_font_ink(doc, fd);
+    // 3. Ink metrics. The embedded program they come from is decoded once for every reading of it
+    //    below; a composite font's is its descendant's.
+    let descendant = resolve_array(doc, fd.get(b"DescendantFonts").ok())
+        .and_then(|a| a.first().and_then(|o| resolve_dict(doc, Some(o))));
+    let program = embedded_program(doc, descendant.as_ref().unwrap_or(fd));
+    let mut ink = crate::metrics::resolve_font_ink(doc, fd, program.as_deref());
 
     // 3b. Decision #22: a standard-14 face the document named, whose metrics §9.6.2.2 expects a
     //     reader to hold. The two fallbacks are independent because the gaps are — a font can
@@ -871,18 +875,19 @@ fn load_font(
         _ => None,
     };
 
-    let (bold, italic, weight) = font_style(doc, fd);
-    // A simple TrueType font's embedded program, decoded once for the two readings below. A
-    // composite font's is its descendant's, which `fallback_map` decodes itself.
-    let program = if subtype == "TrueType" {
+    let (bold, italic, weight) = font_style(doc, fd, program.as_deref());
+    // A TrueType font's codes are read by its own program, whatever `/DescendantFonts` it names.
+    let program = if subtype == "TrueType" && descendant.is_some() {
         embedded_program(doc, fd)
     } else {
-        None
+        program
     };
     // Decision #170: a TrueType glyph its own program names `Euro` reads as `€` where the font's
     // `/ToUnicode` declares `¤` ([`euro_named`]).
     let euro = match (&decoder, program.as_deref()) {
-        (Decoder::ToUnicode(map), Some(program)) => euro_named(doc, fd, map, program),
+        (Decoder::ToUnicode(map), Some(program)) if subtype == "TrueType" => {
+            euro_named(doc, fd, map, program)
+        }
         _ => Vec::new(),
     };
     let fallback = Arc::new(fallback_map(doc, fd, &subtype, program.as_deref()));
@@ -904,7 +909,7 @@ fn load_font(
 /// What the font itself states for codes (decision #43): a simple font's declared encoding, then
 /// its embedded TrueType program — a composite font's only under `/Identity-H` or `/Identity-V`,
 /// where the code is the CID, and a simple font's only where the program is TrueType. The encoding
-/// answers first where both do. `program` is a simple TrueType font's, decoded by the caller.
+/// answers first where both do. `program` is the font's or its descendant's, decoded by the caller.
 fn fallback_map(
     doc: &lopdf::Document,
     fd: &lopdf::Dictionary,
@@ -930,12 +935,7 @@ fn fallback_map(
     } else {
         fd.clone()
     };
-    let descendant = if composite {
-        embedded_program(doc, &holder)
-    } else {
-        None
-    };
-    let Some(bytes) = descendant.as_deref().or(program) else {
+    let Some(bytes) = program else {
         return map;
     };
     let cid_to_gid = match resolve_object(doc, holder.get(b"CIDToGIDMap").ok()) {
@@ -969,8 +969,16 @@ fn fallback_map(
     map
 }
 
-/// The program `holder`'s descriptor embeds, `/FontFile2` else `/FontFile3`, decoded.
-fn embedded_program(doc: &lopdf::Document, holder: &lopdf::Dictionary) -> Option<Vec<u8>> {
+/// The program `holder`'s descriptor embeds, decoded: `/FontFile2`, TrueType, else `/FontFile3`,
+/// which may hold OpenType. `/FontFile` is Type 1, which `skrifa` does not read.
+///
+/// A filter that does not decode leaves the raw bytes, which are not the program: there is none
+/// then, and the descriptor answers instead, as it does for a program `skrifa` cannot parse — and
+/// for one decoding past the ceiling, which no real program does (review 2026-09-25).
+pub(crate) fn embedded_program(
+    doc: &lopdf::Document,
+    holder: &lopdf::Dictionary,
+) -> Option<Vec<u8>> {
     let descriptor = resolve_dict(doc, holder.get(b"FontDescriptor").ok())?;
     let program = resolve_stream(doc, descriptor.get(b"FontFile2").ok())
         .or_else(|| resolve_stream(doc, descriptor.get(b"FontFile3").ok()))?;
@@ -1058,7 +1066,13 @@ const ITALIC_NAMES: [&str; 2] = ["Italic", "Oblique"];
 /// weight class, else the class the font's words state — a weight word in the `/BaseFont`'s style,
 /// else its program's weight name: what the heading rule reads where a heading is set a weight
 /// heavier than its text yet lighter than bold.
-fn font_style(doc: &lopdf::Document, fd: &lopdf::Dictionary) -> (bool, bool, Option<u32>) {
+///
+/// `program` is what the descriptor embeds, decoded ([`embedded_program`]).
+fn font_style(
+    doc: &lopdf::Document,
+    fd: &lopdf::Dictionary,
+    program: Option<&[u8]>,
+) -> (bool, bool, Option<u32>) {
     // Type 0 fonts hold their descriptor, and their real name, on the descendant.
     let descendant = resolve_array(doc, fd.get(b"DescendantFonts").ok())
         .and_then(|arr| arr.first().and_then(|o| resolve_dict(doc, Some(o))));
@@ -1081,15 +1095,7 @@ fn font_style(doc: &lopdf::Document, fd: &lopdf::Dictionary) -> (bool, bool, Opt
         .filter_map(base_font_name)
         .collect();
     let named = |words: &[&str]| names.iter().any(|n| words.iter().any(|w| n.contains(w)));
-    let program = descriptor.as_ref().and_then(|d| {
-        resolve_stream(doc, d.get(b"FontFile2").ok())
-            .or_else(|| resolve_stream(doc, d.get(b"FontFile3").ok()))
-    });
-    // A program whose filters do not decode states nothing, as for its ink metrics.
-    let decode =
-        |s: lopdf::Stream| crate::budget::decoded(&s, crate::budget::MAX_DECODED_BYTES).ok();
-    let decoded = program.and_then(decode);
-    let stated = decoded.as_deref().and_then(program_style);
+    let stated = program.and_then(program_style);
     // The class the font's words state (decision #93): a weight word in its name's style, else the
     // weight a program `skrifa` does not open names — but not under a style naming a slant alone,
     // the text weight's, for where the two disagree the program is as often the one wrong:
@@ -1098,12 +1104,13 @@ fn font_style(doc: &lopdf::Document, fd: &lopdf::Dictionary) -> (bool, bool, Opt
         if names.iter().any(|n| slanted(n)) {
             return None;
         }
-        decoded
-            .as_deref()
+        program
             .and_then(cff_weight)
             .or_else(|| {
-                let type1 = descriptor.as_ref()?.get(b"FontFile").ok();
-                type1_weight(&decode(resolve_stream(doc, type1)?)?)
+                // One whose filters do not decode states nothing, as for [`embedded_program`].
+                use crate::budget::{decoded, MAX_DECODED_BYTES};
+                let type1 = resolve_stream(doc, descriptor.as_ref()?.get(b"FontFile").ok())?;
+                type1_weight(&decoded(&type1, MAX_DECODED_BYTES).ok()?)
             })
             .and_then(|word| stated_class(&word, &names))
     });
@@ -1117,7 +1124,7 @@ fn font_style(doc: &lopdf::Document, fd: &lopdf::Dictionary) -> (bool, bool, Opt
     let weight = number(b"FontWeight")
         .filter(|w| (1.0..=1000.0).contains(w))
         .map(|w| w as u32)
-        .or_else(|| decoded.as_deref().and_then(program_weight))
+        .or_else(|| program.and_then(program_weight))
         .or(worded);
     (bold, italic, weight)
 }
@@ -1756,7 +1763,7 @@ mod tests {
         font.set("Type", lopdf::Object::Name(b"Font".to_vec()));
         font.set("BaseFont", lopdf::Object::Name(b"AAAAAA+Face".to_vec()));
         font.set("FontDescriptor", lopdf::Object::Reference(desc));
-        let (bold, italic, _) = font_style(&doc, &font);
+        let (bold, italic, _) = font_style(&doc, &font, embedded_program(&doc, &font).as_deref());
         (bold, italic)
     }
 
@@ -1818,7 +1825,7 @@ mod tests {
             font.set("Type", lopdf::Object::Name(b"Font".to_vec()));
             font.set("BaseFont", lopdf::Object::Name(name.as_bytes().to_vec()));
             font.set("FontDescriptor", lopdf::Object::Reference(desc));
-            font_style(&doc, &font).2
+            font_style(&doc, &font, embedded_program(&doc, &font).as_deref()).2
         };
         let medium = sfnt(&[(b"OS/2", os2(500, 0))]);
         assert_eq!(
@@ -1976,7 +1983,7 @@ mod tests {
             font.set("Type", lopdf::Object::Name(b"Font".to_vec()));
             font.set("BaseFont", lopdf::Object::Name(name.as_bytes().to_vec()));
             font.set("FontDescriptor", lopdf::Object::Reference(desc));
-            font_style(&doc, &font)
+            font_style(&doc, &font, embedded_program(&doc, &font).as_deref())
         };
         let named = |sid: u16| cff(&weight_entry(sid), &[]);
         let type1 = b"%!PS-AdobeFont-1.0: Face\n/Weight (Heavy) readonly def\ncurrentfile eexec\n";
@@ -2862,9 +2869,11 @@ mod tests {
             descendant.set("CIDToGIDMap", cid_to_gid);
             let mut fd = Dictionary::new();
             fd.set("Encoding", Object::Name(b"Identity-H".to_vec()));
+            let doc = lopdf::Document::new();
+            let program = embedded_program(&doc, &descendant);
             let descendants = vec![Object::Dictionary(descendant)];
             fd.set("DescendantFonts", Object::Array(descendants));
-            fallback_map(&lopdf::Document::new(), &fd, "Type0", None)
+            fallback_map(&doc, &fd, "Type0", program.as_deref())
                 .get(&1)
                 .cloned()
         };
@@ -2988,6 +2997,11 @@ mod tests {
             euro,
             "a symbolic font's code goes through (1,0) where no (3,0) comes first, whatever (3,1) says"
         );
+        // A simple font names no `/DescendantFonts`; one that does is still read by its own program.
+        let mut stray = mapped_dict("TrueType", 0x21, &declared, mac(0x21));
+        let descendant = lopdf::Object::Dictionary(lopdf::Dictionary::new());
+        stray.set("DescendantFonts", vec![descendant]);
+        assert_eq!(read(&stray, 0x21), euro, "its own program");
         let standing = ["¤", "¤", "A", "¤", "¤"];
         for (fd, why) in [
             (

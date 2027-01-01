@@ -37,13 +37,19 @@
 
 use ethos_parser_core::GeometryAbsence;
 
-use crate::fonts::{resolve_array, resolve_dict, resolve_stream, FontInk};
+use crate::fonts::{resolve_array, resolve_dict, FontInk};
 
 /// Resolve a font's ink extent.
 ///
 /// Never fails: absence is a value. A run without metrics is still evidence, and its origin is
 /// still exact.
-pub fn resolve_font_ink(doc: &lopdf::Document, font_dict: &lopdf::Dictionary) -> FontInk {
+///
+/// `program` is the font program the descriptor embeds, decoded ([`crate::fonts::embedded_program`]).
+pub fn resolve_font_ink(
+    doc: &lopdf::Document,
+    font_dict: &lopdf::Dictionary,
+    program: Option<&[u8]>,
+) -> FontInk {
     // Type 0 fonts hold their descriptor on the descendant.
     let descriptor_holder = resolve_array(doc, font_dict.get(b"DescendantFonts").ok())
         .and_then(|arr| arr.first().and_then(|o| resolve_dict(doc, Some(o))))
@@ -52,7 +58,7 @@ pub fn resolve_font_ink(doc: &lopdf::Document, font_dict: &lopdf::Dictionary) ->
     let descriptor = resolve_dict(doc, descriptor_holder.get(b"FontDescriptor").ok());
 
     if let Some(desc) = &descriptor {
-        if let Some(ink) = from_embedded_program(doc, desc) {
+        if let Some(ink) = program.and_then(from_embedded_program) {
             return ink;
         }
         if let Some(ink) = from_descriptor(doc, desc) {
@@ -64,21 +70,11 @@ pub fn resolve_font_ink(doc: &lopdf::Document, font_dict: &lopdf::Dictionary) ->
 }
 
 /// Read ascent and descent from the embedded font program.
-fn from_embedded_program(doc: &lopdf::Document, descriptor: &lopdf::Dictionary) -> Option<FontInk> {
-    // /FontFile2 is TrueType; /FontFile3 may hold OpenType. /FontFile is Type1, which `skrifa`
-    // does not read — that case falls through to the descriptor.
-    let stream = resolve_stream(doc, descriptor.get(b"FontFile2").ok())
-        .or_else(|| resolve_stream(doc, descriptor.get(b"FontFile3").ok()))?;
-
-    // A filter that does not decode leaves the raw bytes, which are not the program: the
-    // descriptor answers instead, as it does for a program `skrifa` cannot parse — and for one
-    // decoding past the ceiling, which no real program does (review 2026-09-25).
-    let bytes = crate::budget::decoded(&stream, crate::budget::MAX_DECODED_BYTES).ok()?;
-
+fn from_embedded_program(bytes: &[u8]) -> Option<FontInk> {
     // `skrifa`, not `ttf-parser`: RUSTSEC-2026-0192 records that ttf-parser's author has
     // declared it unmaintained with no safe upgrade, and names skrifa (Google Fonts' fontations
     // project) as the maintained successor. Swapping beats ignoring the advisory.
-    let face = skrifa::FontRef::new(&bytes).ok()?;
+    let face = skrifa::FontRef::new(bytes).ok()?;
     let m = skrifa::MetadataProvider::metrics(
         &face,
         skrifa::instance::Size::unscaled(),
@@ -160,6 +156,12 @@ mod tests {
 
     fn doc() -> lopdf::Document {
         lopdf::Document::new()
+    }
+
+    /// The ink of a simple font, its program decoded as `load_font` decodes it.
+    fn resolve_font_ink(doc: &lopdf::Document, fd: &Dictionary) -> FontInk {
+        let program = crate::fonts::embedded_program(doc, fd);
+        super::resolve_font_ink(doc, fd, program.as_deref())
     }
 
     #[test]
