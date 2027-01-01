@@ -74,7 +74,7 @@
 
 use ethos_parser_core::{CheckStatus, EngineError, IdAllocator, IdKind, LocatorCheck};
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::latest::Latest;
 use crate::tables::{DetectedCell, DetectedTable, QuantRect};
@@ -1150,14 +1150,8 @@ fn reading(
             Some(palette) => {
                 let names: Vec<usize> =
                     palette.into_iter().filter_map(|f| name(f, reach)).collect();
-                let mut texts: Vec<usize> = names
-                    .iter()
-                    .map(|&k| reach.chains.name(k, labels, ink))
-                    .collect();
-                texts.sort_unstable();
-                texts.dedup();
-                if texts.len() == 1 {
-                    vec![names[0]]
+                if reach.chains.alike(names.iter().copied(), labels, ink) {
+                    names.into_iter().take(1).collect()
                 } else {
                     Vec::new()
                 }
@@ -1562,6 +1556,8 @@ impl Reach {
         if let Some(&(key, _)) = reach.squares.last() {
             reach.steps.insert(key, (from, reach.squares.len()));
         }
+        reach.chains.most = KEPT * labels.len();
+        reach.chains.most_text = KEPT * labels.iter().map(|l| l.text.len() + 1).sum::<usize>();
         reach.colours = (0..ink.len()).filter(|&i| ink[i].fill.count != 0).collect();
         reach.colours.sort_by_key(|&i| (ink[i].fill, i));
         reach
@@ -1613,10 +1609,77 @@ impl Near {
     }
 }
 
+/// Left edges, from `lo` to `hi`, both included.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Edges {
+    lo: i64,
+    hi: i64,
+}
+
+impl Edges {
+    /// Every left edge.
+    const ALL: Edges = Edges {
+        lo: i64::MIN,
+        hi: i64::MAX,
+    };
+
+    /// The left edges of the names `l` may be a line of: its own give or take half its height.
+    fn of(l: &Label) -> Edges {
+        Edges {
+            lo: l.x0 - l.h.div_euclid(2),
+            hi: l.x0 + l.h.div_euclid(2),
+        }
+    }
+
+    fn has(self, x0: i64) -> bool {
+        self.lo <= x0 && x0 <= self.hi
+    }
+
+    /// The edges in both.
+    fn and(self, other: Edges) -> Edges {
+        Edges {
+            lo: self.lo.max(other.lo),
+            hi: self.hi.min(other.hi),
+        }
+    }
+}
+
+/// Answers about a line or a step from it, each kept with the left edges it holds under: by what
+/// was asked and the least of the edges, the greatest of them and the answer.
+#[derive(Debug)]
+struct Spans<K, V>(BTreeMap<(K, i64), (i64, V)>);
+
+impl<K, V> Default for Spans<K, V> {
+    fn default() -> Self {
+        Spans(BTreeMap::new())
+    }
+}
+
+impl<K: Copy + Ord, V> Spans<K, V> {
+    /// The answer to `k` under the left edge `x0`, if kept, and the edges it was kept with.
+    fn get(&self, k: K, x0: i64) -> Option<(&V, Edges)> {
+        let (&(at, lo), (hi, v)) = self.0.range(..=(k, x0)).next_back()?;
+        (at == k && x0 <= *hi).then_some((v, Edges { lo, hi: *hi }))
+    }
+
+    /// Keeps the answer `v` to `k` under `edges`, dropping every other once there are `most`: an
+    /// answer dropped is read again.
+    fn keep(&mut self, k: K, (v, edges): (V, Edges), most: usize) {
+        if self.0.len() >= most {
+            self.0.clear();
+        }
+        self.0.insert((k, edges.lo), (edges.hi, v));
+    }
+}
+
 /// A legend's names, each a line and the lines it wraps onto: the same left edge, under a line
 /// apart, no swatch before them. **Each line's next is read once** under a left edge, and a name's
 /// text and lines are asked of those (review), where reading a name's lines again for each swatch
 /// near it, and every bar for each line, took time in the cube of a column of names.
+///
+/// **What is read is kept with every left edge it holds under** ([`Edges`]; review), where a line
+/// read on, and kept, for each name's own edge took time and memory in the names of a column
+/// times their edges.
 #[derive(Debug, Default)]
 struct Chains {
     /// Every label, where it is the next line of a name: its left edge give or take half its
@@ -1625,86 +1688,149 @@ struct Chains {
     /// Every rectangle that can be a bar, at its right edge and its middle's height: one just left
     /// of a line, level with it, is the swatch of another name.
     before: Near,
-    /// Each line's next, by the line and its name's left edge, once read; `None` at a last line.
-    next: HashMap<(usize, i64), Option<usize>>,
-    /// Each line's line before it, by the line and the left edge: the first read on to it.
-    prev: HashMap<(usize, i64), usize>,
-    /// The left edges under which two lines read on to one, once read.
-    merged: HashSet<i64>,
-    /// Each line's last line, by the line and the left edge, once asked.
-    ends: HashMap<(usize, i64), usize>,
-    /// Each line's line `2^j` lines on, by the line, the left edge and `j` from 1, once asked.
-    jumps: HashMap<(usize, i64, u32), Option<usize>>,
-    /// The name each line begins, to its last line, by the line and the left edge: a node of
-    /// `text`.
-    names: HashMap<(usize, i64), usize>,
+    /// Each line's line `2^j` lines on, by the line and `j`, once asked; `None` past a last line.
+    steps: Spans<(usize, u32), Option<usize>>,
+    /// The name each line begins, to its last line: a node of `text`.
+    names: Spans<usize, usize>,
     /// The names' text read backward, from the last character, as a trie whose root is 0: two
     /// names read alike where they end at one node.
     text: HashMap<(usize, char), usize>,
+    /// How many answers `steps` and `names` each keep: [`KEPT`] for each label.
+    most: usize,
+    /// How long `text` may be before names are read anew: [`KEPT`] for each of the labels'
+    /// characters.
+    most_text: usize,
 }
+
+/// How many steps are kept for each label: more than the doublings of any page's labels, so the
+/// steps from every line of one column are all kept.
+const KEPT: usize = 32;
+
+/// How many labels are read around a line's next for the left edges it is next under: over a row
+/// of small labels with a name's edge in each gap, reading the row for each grew with its square.
+const AROUND: usize = 64;
 
 impl Chains {
     /// The line after `prev` in a name whose first line's left edge is `x0`: the one label at that
     /// edge give or take half its height, its top from 3/10 of its height above `prev`'s foot to
     /// 3/5 of it below and below `prev`'s top, with no bar just left of it level with its middle.
-    /// `None` where none or more than one stands there.
+    /// `None` where none or more than one stands there. With it, left edges from `x0` each way
+    /// under which the same is so: as far as the labels that stand there do under each, and up to
+    /// the first under which another does, or `x0` alone past [`AROUND`] labels around.
     ///
     /// Each line's top lies below the last's, so a name never reads a line twice.
-    fn next(&mut self, prev: usize, x0: i64, labels: &[Label], ink: &[Bar]) -> Option<usize> {
-        if let Some(&next) = self.next.get(&(prev, x0)) {
-            return next;
-        }
+    fn next(
+        &mut self,
+        prev: usize,
+        x0: i64,
+        labels: &[Label],
+        ink: &[Bar],
+    ) -> (Option<usize>, Edges) {
         let p = &labels[prev];
-        let under = QuantRect {
-            x0,
+        let Chains { wraps, before, .. } = self;
+        let under = |edges: Edges| QuantRect {
+            x0: edges.lo,
             y0: p.y1,
-            x1: x0,
+            x1: edges.hi,
             y1: p.y1,
         };
-        let Chains { wraps, before, .. } = self;
-        let found: Vec<usize> = wraps
-            .touching(under)
-            .into_iter()
-            .filter(|&k| {
-                let l = &labels[k];
-                2 * (l.x0 - x0).abs() <= l.h
-                    && -3 * l.h <= 10 * (l.y0 - p.y1)
-                    && 5 * (l.y0 - p.y1) <= 3 * l.h
-                    && l.y0 > p.y0
-                    && !Self::swatch_before(l, ink, before)
-            })
-            .collect();
-        let next = match found[..] {
-            [k] => Some(k),
-            _ => None,
+        let mut follows = |l: &Label| {
+            -3 * l.h <= 10 * (l.y0 - p.y1)
+                && 5 * (l.y0 - p.y1) <= 3 * l.h
+                && l.y0 > p.y0
+                && !Self::swatch_before(l, ink, before)
         };
-        self.next.insert((prev, x0), next);
-        if let Some(k) = next {
-            if *self.prev.entry((k, x0)).or_insert(prev) != prev {
-                self.merged.insert(x0);
+        let (mut next, mut edges) = (None, Edges::of(p));
+        if wraps.any_touching(under(Edges { lo: x0, hi: x0 }), |k| {
+            let of = Edges::of(&labels[k]);
+            if !of.has(x0) || !follows(&labels[k]) {
+                return false;
             }
+            let second = next.is_some();
+            edges = if second { edges.and(of) } else { of };
+            next = Some(k);
+            second
+        }) {
+            return (None, edges); // both stand there under these
         }
-        next
+        // Up to the nearest edge under which another stands there, each way.
+        let (around, mut left) = (edges, AROUND);
+        if wraps.any_touching(under(around), |k| {
+            if left == 0 {
+                return true;
+            }
+            left -= 1;
+            let of = Edges::of(&labels[k]);
+            if Some(k) != next && follows(&labels[k]) {
+                if of.lo > x0 {
+                    edges.hi = edges.hi.min(of.lo - 1);
+                } else {
+                    edges.lo = edges.lo.max(of.hi + 1);
+                }
+            }
+            false
+        }) {
+            edges = Edges { lo: x0, hi: x0 };
+        }
+        (next, edges)
     }
 
-    /// The last line of the name whose first line is `first`, under the left edge `x0`.
-    fn end(&mut self, first: usize, x0: i64, labels: &[Label], ink: &[Bar]) -> usize {
-        let mut unread = Vec::new();
-        let mut at = first;
-        let end = loop {
-            if let Some(&end) = self.ends.get(&(at, x0)) {
-                break end;
-            }
-            unread.push(at);
-            match self.next(at, x0, labels, ink) {
-                Some(k) => at = k,
-                None => break at,
+    /// The line `2^j` lines after `u` in a name whose left edge is `x0`, and left edges under
+    /// which the lines read on to it, or to the name's last, are the same.
+    fn step(
+        &mut self,
+        u: usize,
+        x0: i64,
+        j: u32,
+        labels: &[Label],
+        ink: &[Bar],
+    ) -> (Option<usize>, Edges) {
+        if let Some((&to, edges)) = self.steps.get((u, j), x0) {
+            return (to, edges);
+        }
+        let read = if j == 0 {
+            self.next(u, x0, labels, ink)
+        } else {
+            match self.step(u, x0, j - 1, labels, ink) {
+                (Some(w), edges) => {
+                    let (to, rest) = self.step(w, x0, j - 1, labels, ink);
+                    (to, edges.and(rest))
+                }
+                none => none,
             }
         };
-        for k in unread {
-            self.ends.insert((k, x0), end);
+        self.steps.keep((u, j), read, self.most);
+        read
+    }
+
+    /// The last line whose top is not below `top` in the name whose left edge is `x0`, from its
+    /// line `from` on, and left edges under which the lines read on to it are the same: `2^j`
+    /// lines at a time, each step twice the last while it lands there, then each half.
+    fn last(
+        &mut self,
+        from: usize,
+        x0: i64,
+        top: i64,
+        labels: &[Label],
+        ink: &[Bar],
+    ) -> (usize, Edges) {
+        let (mut at, mut edges) = (from, Edges::ALL);
+        let mut on = |j: u32| match self.step(at, x0, j, labels, ink) {
+            (Some(w), of) if labels[w].y0 <= top => {
+                (at, edges) = (w, edges.and(of));
+                true
+            }
+            _ => false,
+        };
+        let mut j = 0;
+        while on(j) {
+            j += 1;
         }
-        end
+        // That line is fewer than `2^j` lines on.
+        for j in (0..j).rev() {
+            on(j);
+        }
+        (at, edges)
     }
 
     /// Whether a bar ends just left of `l`, from on its left edge to twice its height left of it,
@@ -1726,56 +1852,33 @@ impl Chains {
         })
     }
 
-    /// The line `2^j` lines after `u` in a name whose left edge is `x0`.
-    fn jump(&mut self, u: usize, x0: i64, j: u32, labels: &[Label], ink: &[Bar]) -> Option<usize> {
-        if j == 0 {
-            return self.next(u, x0, labels, ink);
-        }
-        if let Some(&to) = self.jumps.get(&(u, x0, j)) {
-            return to;
-        }
-        let to = self
-            .jump(u, x0, j - 1, labels, ink)
-            .and_then(|w| self.jump(w, x0, j - 1, labels, ink));
-        self.jumps.insert((u, x0, j), to);
-        to
-    }
-
     /// Whether `o` is a line of the name whose first line is `first`. Each line's top lies below
-    /// the last's, so a line of it has its top from `first`'s to its last line's, and no label
-    /// elsewhere has its own lines read (review). Where no two lines read on to one under its left
-    /// edge, the lines that end where `first`'s name ends are one name's, and `o` is a line of it
-    /// where it ends there too: one look-up for each label, where jumps for each took longer
-    /// than reading the name's lines whole did (review). Where two do, the last line whose top
-    /// is not below `o`'s, reached `2^j` lines at a time, is `o` where it is one; the jumps climb
-    /// only while they land there.
+    /// the last's, so it is where it is the last whose top is not below its own. A label whose
+    /// left edge is too far from the name's for any line is none of its lines with nothing read,
+    /// and no label has its own lines read (review).
     fn holds(&mut self, first: usize, o: usize, labels: &[Label], ink: &[Bar]) -> bool {
         let x0 = labels[first].x0;
-        let end = self.end(first, x0, labels, ink);
-        let top = labels[o].y0;
-        if top < labels[first].y0 || top > labels[end].y0 || self.end(o, x0, labels, ink) != end {
-            return false;
+        o == first
+            || (Edges::of(&labels[o]).has(x0)
+                && self.last(first, x0, labels[o].y0, labels, ink).0 == o)
+    }
+
+    /// Whether the names whose first lines are `firsts` read alike, read up to the first that does
+    /// not. Names alike are read into the same `text`, so it grows by no more than two names', and
+    /// is begun again once it is long (review), where a page's names by many ways each kept theirs.
+    fn alike(
+        &mut self,
+        firsts: impl Iterator<Item = usize>,
+        labels: &[Label],
+        ink: &[Bar],
+    ) -> bool {
+        if self.text.len() > self.most_text {
+            self.text.clear();
+            self.names = Spans::default();
         }
-        if !self.merged.contains(&x0) {
-            return true;
-        }
-        let within = |chains: &mut Self, u: usize, j: u32| {
-            chains
-                .jump(u, x0, j, labels, ink)
-                .filter(|&w| labels[w].y0 <= labels[o].y0)
-        };
-        let mut u = first;
-        let mut j = 0;
-        while within(self, u, j).is_some() {
-            j += 1;
-        }
-        // That line is fewer than `2^j` lines on.
-        for j in (0..j).rev() {
-            if let Some(w) = within(self, u, j) {
-                u = w;
-            }
-        }
-        u == o
+        let mut names = firsts.map(|k| self.name(k, labels, ink));
+        let first = names.next();
+        names.all(|name| Some(name) == first)
     }
 
     /// The name whose first line is `first`, its lines' text joined by spaces, as a node of
@@ -1784,23 +1887,27 @@ impl Chains {
         let x0 = labels[first].x0;
         let mut unnamed = Vec::new();
         let mut at = Some(first);
+        // What the lines from the last one unnamed on are named, and the edges they are under.
+        let (mut rest, mut edges) = (None, Edges::ALL);
         while let Some(k) = at {
-            if self.names.contains_key(&(k, x0)) {
+            if let Some((&node, of)) = self.names.get(k, x0) {
+                (rest, edges) = (Some(node), of);
                 break;
             }
-            unnamed.push(k);
-            at = self.next(k, x0, labels, ink);
+            let (next, of) = self.step(k, x0, 0, labels, ink);
+            unnamed.push((k, of));
+            at = next;
         }
-        let mut rest = at.map(|k| self.names[&(k, x0)]);
-        for &k in unnamed.iter().rev() {
+        for &(k, of) in unnamed.iter().rev() {
             let mut node = rest.map_or(0, |n| self.read(n, ' '));
             for c in labels[k].text.chars().rev() {
                 node = self.read(node, c);
             }
-            self.names.insert((k, x0), node);
+            edges = edges.and(of);
+            self.names.keep(k, (node, edges), self.most);
             rest = Some(node);
         }
-        self.names[&(first, x0)]
+        rest.expect("the first line is named")
     }
 
     /// The trie node one character `c` on from `node`.
@@ -2419,22 +2526,21 @@ fn on_ink(l: &Label, ink: &[Bar], bars: QuantRect, reach: &mut Reach) -> bool {
 struct Below {
     /// The last label found standing between a swatch and the bars.
     stood: Option<usize>,
-    /// By a name's left edge, then its last line, the last swatch found clear over a line of its
-    /// name: nothing under it but its name's lines and the labels level with it.
-    clear: HashMap<i64, HashMap<usize, Clear>>,
-    /// The labels the swatches in `clear` keep level with them, counted: never more than the
-    /// page has labels.
+    /// The last swatches found clear over a line of their names, each with left edges under which
+    /// the topmost line of its name read there reads on to the lowest by the same lines.
+    clear: Spans<(), Clear>,
+    /// How many labels `clear` keeps level with its swatches.
     kept: usize,
 }
 
-/// A swatch with nothing between it and the bars but its name's lines and the labels level with
+/// A swatch with nothing between it and the bars but lines of its name and the labels level with
 /// it.
 #[derive(Debug)]
 struct Clear {
     /// The swatch's foot: under it, the labels read.
     foot: i64,
-    /// Its name's first line.
-    first: usize,
+    /// The topmost line of its name read there, and the lowest.
+    lines: (usize, usize),
     /// The labels level with it, under its foot: any may stand between a swatch above and the
     /// bars.
     level: Vec<usize>,
@@ -2448,12 +2554,12 @@ struct Clear {
 /// where reading every label, and its number, for each swatch was quadratic in a page's labels.
 /// **And a swatch is lent what was read under the swatches below it** (review), where each of a
 /// column of swatches over the chart read every name line under it again: the last label found
-/// standing is asked first, and where a swatch was found clear over a line of its name and its
-/// name's first line is a line of this name, the lines under its foot are this name's too, so
-/// only the labels down to it are read, and those it found level with it. Asked from the bars
-/// up, as [`legend`] asks, a column's labels are read once. **No more labels are kept level
-/// with swatches than the page has** (review), where names in a row reading on to one line,
-/// with labels level with every swatch, kept the product of the two.
+/// standing is asked first, and where the last swatch found clear has lines of its name under it
+/// that are lines of this name too, only the labels down to its foot are read, and those it found
+/// level with it. They are where the topmost is and reads on to the lowest by the same lines under
+/// this name's left edge. Asked from the bars up, as [`legend`] asks, a column's labels are read
+/// once. **No more labels are kept level with swatches than the page has** (review), where names
+/// in a row, with labels level with every swatch, kept the product of the two.
 fn between(
     s: QuantRect,
     bars: QuantRect,
@@ -2485,34 +2591,46 @@ fn between(
     }
     let x0 = labels[first].x0;
     let mut flats = Vec::new();
-    let mut to = bars.y0 - 1;
-    let mut lent = false;
-    if let Some(clear) = below.clear.get(&x0) {
-        let end = chains.end(first, x0, labels, ink);
-        if let Some(c) = clear
-            .get(&end)
-            .filter(|c| chains.holds(first, c.first, labels, ink))
-        {
-            for &o in &c.level {
-                if stands(o, chains) {
-                    below.stood = Some(o);
-                    return true;
-                }
-                if flat(o) {
-                    flats.push(o);
-                }
+    // The topmost and lowest lines of the name read under the swatch.
+    let mut own: Option<(usize, usize)> = None;
+    let and = |own: Option<(usize, usize)>, o: usize| {
+        let (top, low) = own.unwrap_or((o, o));
+        Some((
+            if labels[o].y0 < labels[top].y0 {
+                o
+            } else {
+                top
+            },
+            if labels[o].y0 > labels[low].y0 {
+                o
+            } else {
+                low
+            },
+        ))
+    };
+    let lent =
+        (below.clear.get((), x0)).filter(|(c, _)| chains.holds(first, c.lines.0, labels, ink));
+    if let Some((c, _)) = lent {
+        own = Some(c.lines);
+        for &o in &c.level {
+            if flat(o) {
+                flats.push(o);
+            } else if stands(o, chains) {
+                below.stood = Some(o);
+                return true;
+            } else if s.y1 < labels[o].cy() {
+                own = and(own, o);
             }
-            to = c.foot;
-            lent = true;
         }
     }
+    let to = lent.map_or(bars.y0 - 1, |(c, _)| c.foot);
     let band = QuantRect {
         x0: bars.x0 + 1,
         y0: s.y1 + 1,
         x1: bars.x1 - 1,
         y1: to,
     };
-    let (mut stood, mut own) = (None, false);
+    let mut stood = None;
     level.any_touching(band, |o| {
         let cy = labels[o].cy();
         if !may(o) || cy <= s.y1 || cy > to {
@@ -2523,7 +2641,7 @@ fn between(
             return false;
         }
         if chains.holds(first, o, labels, ink) {
-            own = true;
+            own = and(own, o);
             return false;
         }
         stood = Some(o);
@@ -2533,24 +2651,26 @@ fn between(
         below.stood = stood;
         return true;
     }
-    // Lent only where a line of the name was read past, or was lent: elsewhere a swatch above
-    // reads little more for want of it, and its name's last line is not asked.
-    if lent || own {
-        let end = chains.end(first, x0, labels, ink);
-        let at = below.clear.entry(x0).or_default();
-        let kept = below.kept - at.get(&end).map_or(0, |c| c.level.len()) + flats.len();
-        // No more labels kept than the page has, where every swatch keeping every label level
-        // with it grew with the two's product: past that, a swatch above reads its labels again.
+    // Lent only where a line of the name was read past: elsewhere a swatch above reads little more
+    // for want of it.
+    if let Some(lines) = own {
+        let (upto, edges) = match lent {
+            // Down to the lines lent, whose edges are known.
+            Some((c, edges)) if c.lines.1 == lines.1 => (c.lines.0, edges),
+            _ => (lines.1, Edges::ALL),
+        };
+        let edges = edges.and(chains.last(lines.0, x0, labels[upto].y0, labels, ink).1);
+        // No more labels kept than the page has: past that, a swatch above reads its own again.
+        let last = (below.clear.0.get(&((), edges.lo))).map_or(0, |(_, c)| c.level.len());
+        let kept = below.kept - last + flats.len();
         if kept <= labels.len() {
             below.kept = kept;
-            at.insert(
-                end,
-                Clear {
-                    foot: s.y1,
-                    first,
-                    level: flats,
-                },
-            );
+            let clear = Clear {
+                foot: s.y1,
+                lines,
+                level: flats,
+            };
+            below.clear.keep((), (clear, edges), usize::MAX);
         }
     }
     false
@@ -2697,22 +2817,19 @@ fn legend(
     }
     found.sort_unstable();
     let &(d, k) = found.first()?;
-    let name = reach.chains.name(k, labels, ink);
-    for &(od, ok) in &found {
-        if od < 2 * d + 500 && reach.chains.name(ok, labels, ink) != name {
-            return None;
-        }
-    }
-    Some(k)
+    let near = found.iter().filter(|&&(od, _)| od < 2 * d + 500);
+    (reach.chains)
+        .alike(near.map(|&(_, ok)| ok), labels, ink)
+        .then_some(k)
 }
 
-/// A legend name and the lines it wraps onto ([`Chains::next`]), for a test to read whole.
+/// A legend name and the lines it wraps onto ([`Chains::step`]), for a test to read whole.
 #[cfg(test)]
 fn wrapped_name(labels: &[Label], first: usize, ink: &[Bar], reach: &mut Reach) -> Vec<usize> {
     let mut out = vec![first];
-    while let Some(k) = reach
+    while let (Some(k), _) = reach
         .chains
-        .next(out[out.len() - 1], labels[first].x0, labels, ink)
+        .step(out[out.len() - 1], labels[first].x0, 0, labels, ink)
     {
         out.push(k);
     }
@@ -4743,30 +4860,34 @@ mod tests {
                 .collect()
         }
 
+        pub(super) fn next(prev: &Label, x0: i64, labels: &[Label], ink: &[Bar]) -> Option<usize> {
+            let next: Vec<usize> = (0..labels.len())
+                .filter(|&k| {
+                    let l = &labels[k];
+                    2 * (l.x0 - x0).abs() <= l.h
+                        && -3 * l.h <= 10 * (l.y0 - prev.y1)
+                        && 5 * (l.y0 - prev.y1) <= 3 * l.h
+                        && l.y0 > prev.y0
+                        && !ink.iter().any(|b| {
+                            5 * ((b.rect.y0 + b.rect.y1).div_euclid(2) - l.cy()).abs() <= 3 * l.h
+                                && 0 <= l.x0 - b.rect.x1
+                                && l.x0 - b.rect.x1 <= 2 * l.h
+                        })
+                })
+                .collect();
+            match next[..] {
+                [k] => Some(k),
+                _ => None,
+            }
+        }
+
         pub(super) fn wrapped_name(labels: &[Label], first: usize, ink: &[Bar]) -> Vec<usize> {
             let mut out = vec![first];
-            loop {
-                let prev = &labels[*out.last().expect("a name")];
-                let next: Vec<usize> = (0..labels.len())
-                    .filter(|&k| {
-                        let l = &labels[k];
-                        2 * (l.x0 - labels[first].x0).abs() <= l.h
-                            && -3 * l.h <= 10 * (l.y0 - prev.y1)
-                            && 5 * (l.y0 - prev.y1) <= 3 * l.h
-                            && l.y0 > prev.y0
-                            && !ink.iter().any(|b| {
-                                5 * ((b.rect.y0 + b.rect.y1).div_euclid(2) - l.cy()).abs()
-                                    <= 3 * l.h
-                                    && 0 <= l.x0 - b.rect.x1
-                                    && l.x0 - b.rect.x1 <= 2 * l.h
-                            })
-                    })
-                    .collect();
-                match next[..] {
-                    [k] if !out.contains(&k) => out.push(k),
-                    _ => return out,
-                }
+            while let Some(k) = next(&labels[out[out.len() - 1]], labels[first].x0, labels, ink) {
+                assert!(!out.contains(&k));
+                out.push(k);
             }
+            out
         }
 
         pub(super) fn between(
@@ -4996,8 +5117,8 @@ mod tests {
     }
 
     /// Swatches asked whether text stands between them and `bars`, from the bars up with one
-    /// [`Below`], and again from the top down with another, each as reading every label for it
-    /// alone did.
+    /// [`Below`], and again from the top down with another, and with next to no step kept, each as
+    /// reading every label for it alone did.
     fn ask_from_the_bars_up(
         swatches: &[(QuantRect, usize)],
         bars: QuantRect,
@@ -5013,8 +5134,9 @@ mod tests {
         up.sort_by_key(|&j| (std::cmp::Reverse(swatches[j].0.y1), swatches[j].1));
         let down: Vec<usize> = up.iter().rev().copied().collect();
         let mut out = vec![false; swatches.len()];
-        for order in [down, up] {
+        for (order, most) in [(down, None), (up.clone(), Some(3)), (up, None)] {
             let mut reach = Reach::of(labels, ink, &[], &[]);
+            reach.chains.most = most.unwrap_or(reach.chains.most);
             let mut below = Below::default();
             for j in order {
                 let (s, first) = swatches[j];
@@ -5022,9 +5144,31 @@ mod tests {
                 let lines = pairwise::wrapped_name(labels, first, ink);
                 let alone = pairwise::between(s, bars, labels, held, &lines);
                 assert_eq!(out[j], alone, "swatch {j} {s:?} name {first}");
+                assert!(reach.chains.steps.0.len() <= reach.chains.most);
             }
         }
         out
+    }
+
+    /// Every two labels' names read alike where the two's lines, each read from every label, have
+    /// one text, and the names' text is no longer than it may be and two names more.
+    fn names_read_alike(labels: &[Label], ink: &[Bar], reach: &mut Reach) {
+        let texts: Vec<String> = (0..labels.len())
+            .map(|first| {
+                let read = pairwise::wrapped_name(labels, first, ink);
+                let text: Vec<&str> = read.iter().map(|&k| &labels[k].text[..]).collect();
+                text.join(" ")
+            })
+            .collect();
+        let long = texts.iter().map(String::len).max().unwrap_or(0);
+        for first in (0..labels.len()).rev() {
+            for other in 0..labels.len() {
+                let alike = reach.chains.alike([first, other].into_iter(), labels, ink);
+                assert_eq!(alike, texts[first] == texts[other], "{first} {other}");
+                let most = reach.chains.most_text + 2 * long;
+                assert!(reach.chains.text.len() <= most, "{first} {other}");
+            }
+        }
     }
 
     /// A line of a name, or a label, of height 100 from `y0`, `x0` to `x1`.
@@ -5108,7 +5252,7 @@ mod tests {
 
     /// **No more labels are kept level with swatches than the page has** (review): a row of names
     /// reading on to one tall line under them, with tall labels level with every swatch, each
-    /// swatch beside its name and clear, keeps at most one label a label, and each answers as
+    /// swatch beside its name and clear, keeps the labels level with one, and each answers as
     /// reading every label for it alone did.
     #[test]
     fn swatches_keep_no_more_labels_level_with_them_than_the_page_has() {
@@ -5118,11 +5262,15 @@ mod tests {
             x1: 4000,
             y1: 8000,
         };
-        let s = QuantRect {
-            x0: 800,
-            y0: 2030,
-            x1: 860,
-            y1: 2070,
+        // Each ten swatches a quantum above the last ten.
+        let swatch = |first: usize| {
+            let up = i64::try_from(first / 10).expect("small");
+            QuantRect {
+                x0: 800,
+                y0: 2030 - up,
+                x1: 860,
+                y1: 2070 - up,
+            }
         };
         let held = Held {
             own: &[],
@@ -5146,6 +5294,7 @@ mod tests {
             let mut reach = Reach::of(&labels, &ink, &[], &[]);
             let mut below = Below::default();
             for first in 0..names {
+                let s = swatch(first);
                 assert!(!between(
                     s,
                     bars,
@@ -5158,10 +5307,324 @@ mod tests {
                 let lines = pairwise::wrapped_name(&labels, first, &ink);
                 assert!(!pairwise::between(s, bars, &labels, &[], &lines));
             }
-            let kept: usize = (below.clear.values().flat_map(|m| m.values()))
-                .map(|c| c.level.len())
-                .sum();
+            let kept: usize = below.clear.0.values().map(|(_, c)| c.level.len()).sum();
             assert_eq!((kept, below.kept), (level, level));
+            let foot = below.clear.get((), 1000).map(|(c, _)| c.foot);
+            assert_eq!(foot, Some(swatch(names - 1).y1), "the last swatch's");
+        }
+    }
+
+    /// **A column of names at as many left edges is read once** (review): 300 lines, each a name
+    /// beside its swatch, its left edge one of 50 a quantum apart or one of 300 on a slant, so a
+    /// name ends where a line stands half its height off. Each swatch answers as reading every
+    /// label for it alone did, and no more steps and names are kept than a few for each line,
+    /// where one kept for each edge was 7,500 and more.
+    #[test]
+    fn a_column_of_names_at_many_left_edges_is_read_once() {
+        let bars = QuantRect {
+            x0: 0,
+            y0: 40_000,
+            x1: 4000,
+            y1: 80_000,
+        };
+        let held = Held {
+            own: &[],
+            taken: &[],
+        };
+        for (slant, clear) in [(false, 300), (true, 51)] {
+            let labels: Vec<Label> = (0..300)
+                .map(|i| line_at(1000 + if slant { i } else { 7 * i % 50 }, 100 * i, 1400))
+                .collect();
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            let mut below = Below::default();
+            let mut count = 0;
+            for first in (0..labels.len()).rev() {
+                let l = &labels[first];
+                let s = QuantRect {
+                    x0: l.x0 - 100,
+                    y0: l.y0 + 30,
+                    x1: l.x0 - 40,
+                    y1: l.y0 + 70,
+                };
+                let lines = pairwise::wrapped_name(&labels, first, &[]);
+                let stands = between(s, bars, &labels, held, (first, &[]), &mut reach, &mut below);
+                assert_eq!(
+                    stands,
+                    pairwise::between(s, bars, &labels, &[], &lines),
+                    "{first}"
+                );
+                count += usize::from(!stands);
+                reach.chains.name(first, &labels, &[]);
+            }
+            assert_eq!(count, clear);
+            let kept = (reach.chains.steps.0.len(), reach.chains.names.0.len());
+            assert!(kept.0 <= 1500, "{slant} {kept:?}");
+            assert!(slant || kept.1 == 300, "{kept:?}");
+        }
+    }
+
+    /// **What is read on from a line holds under every left edge it is kept with** (review): lines
+    /// from 1 to 20 quanta tall, set a few quanta apart each way, so several or none follow a line
+    /// and a quantum of left edge tells them apart, some with a bar just left; on some pages past
+    /// `2^53`. From every line, under every left edge a name through it may have, 1, 2 and 4 lines
+    /// on are the lines reading every label finds, and so they are, by the same lines, under each
+    /// edge the answer is kept with; the next line is another just past the least and greatest.
+    /// Every name asked of the same records, as many or only five kept, is its own lines' text.
+    /// The failures this catches: an answer kept under an edge where another line stands, or where
+    /// the line read does not.
+    #[test]
+    fn a_line_reads_on_alike_under_every_left_edge_kept() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            i64::try_from(seed % u64::try_from(bound).expect("positive")).expect("small")
+        };
+        let (mut one, mut none, mut cut) = (0, 0, 0);
+        for round in 0..150 {
+            let at = if round % 4 == 3 { (1 << 53) + 2 } else { 0 };
+            let heights = [1, 2, 3, 7, 12, 20];
+            let labels: Vec<Label> = (0..8 + next(25))
+                .map(|_| {
+                    let h = heights[usize::try_from(next(6)).expect("small")];
+                    let mut l = line_at(at + next(16), at + next(70), at + 40);
+                    l.y1 = l.y0 + h;
+                    l.h = h;
+                    l.text = ["a", "b"][usize::try_from(next(2)).expect("small")].to_string();
+                    l
+                })
+                .collect();
+            let ink: Vec<Bar> = (0..next(4))
+                .map(|_| {
+                    let (x1, y0) = (at + next(16), at + next(80));
+                    Bar {
+                        rect: QuantRect {
+                            x0: x1 - 5,
+                            y0,
+                            x1,
+                            y1: y0 + 4,
+                        },
+                        fill: Fill::BLACK,
+                        rounded: false,
+                    }
+                })
+                .collect();
+            let on = |u: usize, x0: i64, lines: usize| {
+                let mut read = vec![u];
+                while read.len() <= lines {
+                    match pairwise::next(&labels[read[read.len() - 1]], x0, &labels, &ink) {
+                        Some(k) => read.push(k),
+                        None => break,
+                    }
+                }
+                read
+            };
+            let mut reach = Reach::of(&labels, &ink, &[], &[]);
+            if round % 2 == 1 {
+                (reach.chains.most, reach.chains.most_text) = (5, 8);
+            }
+            names_read_alike(&labels, &ink, &mut reach);
+            for u in 0..labels.len() {
+                let of = Edges::of(&labels[u]);
+                for x0 in of.lo..=of.hi {
+                    for j in 0..3 {
+                        let (to, edges) = reach.chains.step(u, x0, j, &labels, &ink);
+                        let read = on(u, x0, 1 << j);
+                        let last = (read.len() > 1 << j).then(|| read[read.len() - 1]);
+                        assert_eq!(to, last, "{u} {x0} {j}");
+                        assert!(edges.has(x0));
+                        for x in edges.lo..=edges.hi {
+                            assert_eq!(on(u, x, 1 << j), read, "{u} {x0} {j} {edges:?} {x}");
+                        }
+                        if j == 0 && to.is_some() {
+                            for x in [edges.lo - 1, edges.hi + 1] {
+                                assert_ne!(on(u, x, 1), read, "{u} {x0} {edges:?}");
+                            }
+                            let whole = Edges::of(&labels[read[1]]);
+                            cut += usize::from(edges != whole);
+                            one += 1;
+                        }
+                        none += usize::from(j == 0 && to.is_none());
+                    }
+                }
+            }
+        }
+        assert!(one > 2000 && none > 2000 && cut > 500, "{one} {none} {cut}");
+    }
+
+    /// A label of height `h` from `y0`, its left edge at `x0`.
+    fn of_height(x0: i64, y0: i64, h: i64, text: &str) -> Label {
+        let mut l = line_at(x0, y0, x0 + 400);
+        (l.y1, l.h, l.text) = (y0 + h, h, text.to_string());
+        l
+    }
+
+    /// **A column whose names read on by two ways is read once for each** (review): 24 names a
+    /// quantum apart by turns, the last six after two lines half a line apart, one that only the
+    /// names at the lesser edge read on to and one that only the others do, and both to the line
+    /// under them. Where the two are numbers every swatch is clear, and the last of each way's is
+    /// lent to the next; where one is a word it stands between the bars and every swatch above it
+    /// whose name reads on by the other. Each name's text is its own way's. The failures this
+    /// catches: what was read by one way dropped at each name of the other, or lent to it.
+    #[test]
+    fn a_column_read_on_by_two_ways_is_read_once_for_each() {
+        let bars = QuantRect {
+            x0: 0,
+            y0: 5000,
+            x1: 4000,
+            y1: 8000,
+        };
+        for (text, stand) in [("7", 0), ("w", 9)] {
+            let line = |i: i64, y: i64| of_height(1000 + i % 2, y + 100 * i, 100, "w");
+            let mut labels: Vec<Label> = (0..18).map(|i| line(i, 0)).collect();
+            labels.extend((18..24).map(|i| line(i, 125)));
+            labels.push(of_height(950, 1800, 100, text));
+            labels.push(of_height(1051, 1850, 100, "8"));
+            let swatches: Vec<(QuantRect, usize)> = (0..24)
+                .map(|k| {
+                    let l = &labels[k];
+                    let s = QuantRect {
+                        x0: 800,
+                        y0: l.y0 + 30,
+                        x1: 860,
+                        y1: l.y0 + 70,
+                    };
+                    (s, k)
+                })
+                .collect();
+            let out = ask_from_the_bars_up(&swatches, bars, &labels, &[], &[]);
+            let stood: Vec<usize> = (0..24).filter(|&k| out[k]).collect();
+            let others: Vec<usize> = (0..18).filter(|k| stand > 0 && k % 2 == 1).collect();
+            assert_eq!((stood.len(), &stood), (stand, &others));
+            let held = Held {
+                own: &[],
+                taken: &[],
+            };
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            let mut below = Below::default();
+            for &(s, first) in swatches.iter().rev() {
+                between(s, bars, &labels, held, (first, &[]), &mut reach, &mut below);
+            }
+            let lent = |x0: i64| below.clear.get((), x0).map(|(c, _)| c.foot);
+            assert_eq!(lent(1000), Some(70), "the top name's");
+            assert_eq!(lent(1001).is_some_and(|foot| foot == 170), stand == 0);
+            names_read_alike(&labels, &[], &mut reach);
+        }
+    }
+
+    /// **A line of a name level with the swatch below is one of the lines lent on** (review): three
+    /// names read on to one line, the lowest from a word level with its swatch, the next by that
+    /// word and the topmost past it, by a number. The word stands between the topmost swatch and
+    /// the bars, and is lent to it once it is under the swatch between them.
+    #[test]
+    fn a_line_level_with_a_swatch_is_lent_on() {
+        let bars = QuantRect {
+            x0: 0,
+            y0: 5000,
+            x1: 4000,
+            y1: 8000,
+        };
+        let labels = [
+            of_height(1001, 1000, 100, "w"),
+            of_height(1000, 1100, 100, "12"),
+            of_height(950, 1200, 100, "w"),
+            of_height(1051, 1250, 100, "13"),
+            of_height(1000, 1325, 100, "w"),
+        ];
+        let beside = |y0: i64, y1: i64| QuantRect {
+            x0: 800,
+            y0,
+            x1: 860,
+            y1,
+        };
+        for (k, lines) in [(0, vec![0, 1, 3, 4]), (1, vec![1, 2, 4]), (2, vec![2, 4])] {
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            // A number is a line of the name all the same.
+            let read = pairwise::wrapped_name(&labels, k, &[]);
+            assert_eq!(wrapped_name(&labels, k, &[], &mut reach), read);
+            assert_eq!(read, lines);
+        }
+        let swatches = [
+            (beside(1030, 1070), 0),
+            (beside(1130, 1170), 1),
+            (beside(1205, 1240), 2),
+        ];
+        assert_eq!(
+            ask_from_the_bars_up(&swatches, bars, &labels, &[], &[]),
+            [true, false, false]
+        );
+    }
+
+    /// **Names read on by many ways keep no more labels level with their swatches than the page
+    /// has** (review): 20 names in a row reading on to one tall line, each by a number of its own
+    /// to another, with ten tall labels level with every swatch. Each swatch is clear, as reading
+    /// every label for it alone finds, and the labels kept stop at the page's. The names, each by
+    /// its own number, are begun again once their text is long.
+    #[test]
+    fn names_read_on_by_many_ways_keep_no_more_labels_than_the_page_has() {
+        let bars = QuantRect {
+            x0: 0,
+            y0: 5000,
+            x1: 4000,
+            y1: 8000,
+        };
+        let held = Held {
+            own: &[],
+            taken: &[],
+        };
+        let mut labels: Vec<Label> = (0..20)
+            .map(|i| of_height(1000 + 10 * i, 2000, 100, "w"))
+            .collect();
+        labels.push(of_height(1000, 2110, 400, "w"));
+        labels.extend((0..20).map(|i| of_height(1000 + 10 * i, 2510, 9, &(10 + i).to_string())));
+        labels.push(of_height(1000, 2755, 400, "w"));
+        labels.extend((0..10).map(|_| of_height(3000, 1950, 400, "w")));
+        let s = QuantRect {
+            x0: 800,
+            y0: 2030,
+            x1: 860,
+            y1: 2070,
+        };
+        let mut reach = Reach::of(&labels, &[], &[], &[]);
+        let mut below = Below::default();
+        for k in 0..20 {
+            let lines = pairwise::wrapped_name(&labels, k, &[]);
+            assert_eq!(lines, [k, 20, 21 + k, 41]);
+            assert!(!pairwise::between(s, bars, &labels, &[], &lines));
+            let stands = between(s, bars, &labels, held, (k, &[]), &mut reach, &mut below);
+            assert!(!stands, "{k}");
+        }
+        let kept: usize = below.clear.0.values().map(|(_, c)| c.level.len()).sum();
+        assert_eq!((kept, below.kept, labels.len()), (50, 50, 52));
+        reach.chains.most_text = 20;
+        names_read_alike(&labels, &[], &mut reach);
+    }
+
+    /// **No more than [`AROUND`] labels are read around a line's next** (review): a line 400 tall
+    /// over a row of numbers 2 tall, six quanta apart. Under a left edge between two of them none
+    /// is next: over as many as are read, that is kept with every edge between the two; over one
+    /// more, with that edge alone.
+    #[test]
+    fn a_row_of_many_labels_under_a_line_is_read_no_further_than_the_most() {
+        for (row, all) in [(AROUND, true), (AROUND + 1, false)] {
+            let mut labels = vec![of_height(1000, 0, 400, "w")];
+            let row = i64::try_from(row).expect("small");
+            labels.extend((0..row).map(|i| of_height(805 + 6 * i, 400, 2, "7")));
+            let mut reach = Reach::of(&labels, &[], &[], &[]);
+            for i in 0..row - 1 {
+                let between = 807 + 6 * i;
+                for x0 in between..between + 3 {
+                    assert_eq!(pairwise::next(&labels[0], x0, &labels, &[]), None);
+                    let (to, of) = reach.chains.step(0, x0, 0, &labels, &[]);
+                    let edges = if all {
+                        (between, between + 2)
+                    } else {
+                        (x0, x0)
+                    };
+                    assert_eq!((to, of.lo, of.hi), (None, edges.0, edges.1));
+                }
+            }
         }
     }
 
@@ -5209,9 +5672,9 @@ mod tests {
     }
 
     /// **Swatches asked from the bars up read as each alone** (review): columns of lines at a few
-    /// left edges, some a quantum apart, of three heights, set over the last, flush under it or
-    /// a gap past it, some with a bar just left, so names wrap, break, and two lines read on to
-    /// one; labels anywhere, some numbers, some held; swatches beside lines and anywhere above the
+    /// left edges, some a quantum apart or spread past half a line's height, of three heights, set
+    /// over the last, flush under it or a gap past it, some with a bar just left, so names wrap,
+    /// break, and two lines read on to one; labels anywhere, some numbers, some held; swatches beside lines and anywhere above the
     /// bars, and labels level with some, under their feet. Asked from the bars up with one
     /// [`Below`], each answers as reading every label for it alone did.
     #[test]
@@ -5251,9 +5714,10 @@ mod tests {
             for _ in 0..1 + next(4) {
                 let x0 = [500, 501, 1500, -300][pick(&mut next, 4)];
                 let mut y0 = 1000 + 10 * next(200);
+                let spread = [1, 1, 20, 35][pick(&mut next, 4)];
                 for _ in 0..next(30) {
                     let h = [100, 100, 100, 60, 200][pick(&mut next, 5)];
-                    let x = x0 + next(3) - 1;
+                    let x = x0 + next(2 * spread + 1) - spread;
                     let text = ["w", "North", "12"][pick(&mut next, 3)];
                     labels.push(label(x, y0, h, 200 + 100 * next(10), text));
                     if next(8) == 0 {
@@ -5336,12 +5800,13 @@ mod tests {
             text: "w".to_string(),
         };
         let labels = vec![line(0), line(1000), line(1100)];
+        let read = |reach: &Reach, k: usize| reach.chains.steps.0.keys().any(|&((u, _), _)| u == k);
         let mut reach = Reach::of(&labels, &[], &[], &[]);
         assert!(!reach.chains.holds(0, 1, &labels, &[]));
-        assert!(!reach.chains.ends.contains_key(&(1, 0)), "below");
+        assert!(!read(&reach, 1), "below");
         let mut reach = Reach::of(&labels, &[], &[], &[]);
         assert!(!reach.chains.holds(1, 0, &labels, &[]));
-        assert!(!reach.chains.ends.contains_key(&(0, 0)), "above");
+        assert!(!read(&reach, 0), "above");
         assert!(reach.chains.holds(1, 2, &labels, &[]));
     }
 
@@ -5382,7 +5847,6 @@ mod tests {
                 assert!(reach.chains.holds(0, 69, &labels, &[]));
                 assert!(!reach.chains.holds(0, 70, &labels, &[]));
                 assert!(!reach.chains.holds(70, 0, &labels, &[]));
-                assert!(reach.chains.merged.contains(&0), "the jumps answer");
             }
             for o in 0..70 {
                 assert!(reach.chains.holds(0, o, &labels, &[]), "{beside} {o}");

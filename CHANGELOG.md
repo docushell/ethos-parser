@@ -263,6 +263,17 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   one, instructions are within noise and peak memory within 3 MB. No more labels are kept level
   with swatches than the page has, where names in a row reading on to one line, with labels
   level with every swatch, kept the two's product (review).
+- **A legend's names at many left edges are read as one column** (review). A name's lines are those
+  at its own left edge, give or take half a line's height, and the whole column was read, and what
+  was read kept, again for each left edge, so time and memory grew with the names times their edges.
+  What is read on from a line is now kept with every left edge it holds under: as far as the next
+  line's own reach, and up to the first edge under which another line stands there. So is what a
+  swatch is lent. No more is kept than a fixed number for each label, and of the names' text for
+  each of its characters, and what is dropped is read again. 4,000 names over a chart, each at its
+  own left edge, took 9.7 s and 2.7 GB, and take 0.11 s and 43 MB, as at one edge. No rule changes
+  and no output moves: old build against new, `extract` is byte-identical on 13,878 PDFs, and
+  Markdown and `overlay` on 1,200 of them. On 40 real chart pages and the largest files instructions
+  are level, and 8,000 names at one edge over a chart take 11% more of them in the same time.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
