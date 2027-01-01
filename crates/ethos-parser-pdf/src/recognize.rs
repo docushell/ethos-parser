@@ -3144,6 +3144,49 @@ mod tests {
         }
     }
 
+    /// **A page read again for recognized text is charged for both readings** (decision #211): its
+    /// first reading is held while the second is read, so crediting the second with the first's
+    /// text would let one page hold two readings charged as one. Ten runs of 23 characters in `F1`
+    /// keep 17, and the page, its lost text drawn and read, is read twice: 34. Five thousand runs
+    /// of 200 characters keep 36,406 a reading, and their text pushes the page out of the parallel
+    /// pass: its reading alone takes what the dropped one was charged, and the page, read alone
+    /// and then for its words, holds the last two, 72,812.
+    ///
+    /// The failure this catches: a page read again for its words charged as if its first reading
+    /// were gone, or as if the reading the parallel pass dropped were.
+    #[test]
+    fn a_page_read_again_for_recognized_text_is_charged_for_both_readings() {
+        let sentence = "(A made-up line of text.) Tj ".repeat(10);
+        let dense = format!("({}) Tj ", "x".repeat(200)).repeat(5_000);
+        for (runs, once, twice) in [(sentence, 17, 34), (dense, 36_406, 72_812)] {
+            let pdf = with_lost_font(&format!(
+                "BT /F1 11 Tf 72 700 Td {runs}ET BT /F2 11 Tf 72 680 Td <c8c9ca> Tj ET"
+            ));
+            let plain = Profile::default();
+            let doc = Document::open_bytes(&pdf, &plain).expect("opens");
+            let budget = crate::budget::ContentBudget::for_file(pdf.len());
+            crate::extract::extract_counted(&doc, &plain, &budget, None, None, None)
+                .expect("extracts");
+            assert_eq!(budget.kept_so_far(), once, "read once");
+
+            let profile = Profile::ocr_rendered_v0();
+            let doc = Document::open_bytes(&pdf, &profile).expect("opens");
+            let budget = crate::budget::ContentBudget::for_file(pdf.len());
+            let mut fake = Fake::new();
+            crate::extract::extract_counted(
+                &doc,
+                &profile,
+                &budget,
+                Some(&mut fake),
+                Some(&mut FakeRenderer),
+                None,
+            )
+            .expect("extracts");
+            assert_eq!(fake.requests.len(), 1, "the lost page is drawn and read");
+            assert_eq!(budget.kept_so_far(), twice, "read for its words too");
+        }
+    }
+
     /// **A page read turned is drawn and asked by its quarter turns, not its degrees** (decision
     /// #199, PR 83's review). Its text runs up the page, or down it, on five lines, one of them
     /// in glyphs its font names no character for: the page reads a quarter turn round, or three,

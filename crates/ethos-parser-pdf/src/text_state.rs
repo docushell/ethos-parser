@@ -305,8 +305,9 @@ pub const NEAR_COLOUR: i32 = 5;
 /// Text state, per PDF 32000-1 Table 105, restricted to what affects position.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TextState {
-    /// Current font resource name, set by `Tf`.
-    pub font_id: Option<String>,
+    /// Current font resource name, set by `Tf`. Shared, so a `q` that saves the state copies no
+    /// name, however long (decision #211).
+    pub font_id: Option<std::sync::Arc<str>>,
     /// Font size in text-space units, set by `Tf`.
     pub font_size: f64,
     /// `Tc` — character spacing, unscaled text units.

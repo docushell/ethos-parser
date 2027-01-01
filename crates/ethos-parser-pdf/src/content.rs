@@ -705,8 +705,10 @@ pub struct Interpreter<'a> {
     /// draws it. The gap after it is written onto the last run kept, as before, because
     /// suppressing it would fuse two words across text the reader lost.
     text_drawn_since_placement: bool,
-    /// Codes the decoder could not map, as a typed diagnostic rather than a silent drop.
-    pub undecodable: Vec<String>,
+    /// The first code the decoder could not map, as a typed diagnostic rather than a silent drop.
+    /// The first alone, the one read: a page of dropped runs keeps no message for each (decision
+    /// #211).
+    pub undecodable: Option<String>,
     /// Axis-aligned rectangles this page painted, in user space (v1-S1).
     ///
     /// Only **painted** subpaths land here. A path built and then discarded with `n`, or used
@@ -891,12 +893,31 @@ pub struct Interpreter<'a> {
     form_stack: Vec<(lopdf::ObjectId, Arc<Form>, String)>,
     /// What each form in [`Self::form_stack`] popped of the stacks it found, beside it.
     floors: Vec<Floor>,
-    /// Operations forms may still run on this page: what is left of the page's allowance.
-    form_ops_left: usize,
-    /// Whether a form passed that allowance, so the page is read again alone or refused.
-    pub(crate) form_ops_exhausted: bool,
-    /// Operations run inside forms, a form drawn twice counted twice, for the document's budget.
-    pub(crate) form_ops_run: usize,
+    /// Operations forms and shown text may still cost on this page: what is left of the page's
+    /// allowance.
+    ops_left: usize,
+    /// Whether a form or shown text passed that allowance, so the page is read again alone or
+    /// refused.
+    pub(crate) ops_exhausted: bool,
+    /// What forms and shown text cost on this page, a form drawn twice counted twice, for the
+    /// document's budget.
+    pub(crate) ops_run: usize,
+    /// Bytes of text this page has shown, its strings, what they decode to past them, the font
+    /// names their runs carry, and a byte for each space a `TJ` writes
+    /// ([`crate::budget::SHOWN_BYTES_PER_OPERATION`]).
+    shown_bytes: usize,
+    /// The document's budget, charged for the text this page keeps as it is shown (decision #211).
+    kept: Option<&'a crate::budget::ContentBudget>,
+    /// What a reading of this page dropped to be read again alone was charged for its text, which
+    /// this one is not charged again ([`crate::budget::ContentBudget::take_kept`]).
+    kept_credit: usize,
+    /// Bytes of codes, text and font names the runs this page keeps carry
+    /// ([`crate::budget::KEPT_BYTES_PER_RUN`]).
+    kept_bytes: usize,
+    /// What this page keeps and has not yet settled with the budget ([`crate::budget::KEPT_CHUNK`]).
+    kept_owed: usize,
+    /// What this page keeps, as far as it has settled with the budget, its credit included.
+    pub(crate) kept_settled: usize,
     /// `/MCID`s on marked-content sequences opened inside a form, which bind nothing (§7).
     pub(crate) form_mcids: u32,
     /// The index in [`Self::shown`] of the last run this content stream showed: the page's, or the
@@ -922,7 +943,7 @@ impl<'a> Interpreter<'a> {
             mc_stack: Vec::new(),
             shown: Vec::new(),
             text_drawn_since_placement: false,
-            undecodable: Vec::new(),
+            undecodable: None,
             rects: Vec::new(),
             white: Vec::new(),
             faint: Vec::new(),
@@ -970,9 +991,16 @@ impl<'a> Interpreter<'a> {
             forms: None,
             form_stack: Vec::new(),
             floors: Vec::new(),
-            form_ops_left: 0,
-            form_ops_exhausted: false,
-            form_ops_run: 0,
+            // A caller that supplies no allowance ([`Self::with_forms`]) has the page ceiling.
+            ops_left: crate::budget::MAX_PAGE_OPERATIONS,
+            ops_exhausted: false,
+            ops_run: 0,
+            shown_bytes: 0,
+            kept: None,
+            kept_credit: 0,
+            kept_bytes: 0,
+            kept_owed: 0,
+            kept_settled: 0,
             form_mcids: 0,
             last_run: None,
             last_run_chars: None,
@@ -1020,11 +1048,25 @@ impl<'a> Interpreter<'a> {
         self
     }
 
-    /// Supply what resolves the forms a page draws, and how many operations they may run between
-    /// them (`docs/30-FORM-XOBJECTS-SCOPE.md` §5). Without it no form is entered.
+    /// Supply what resolves the forms a page draws, and how many operations they and the text the
+    /// page shows may cost between them (`docs/30-FORM-XOBJECTS-SCOPE.md` §5; decision #211).
+    /// Without it no form is entered.
     pub(crate) fn with_forms(mut self, forms: &'a FormResolver<'a>, ops_left: usize) -> Self {
         self.forms = Some(forms);
-        self.form_ops_left = ops_left;
+        self.ops_left = ops_left;
+        self
+    }
+
+    /// Charge the text this page keeps to `budget`, the document's, as it is shown, past the
+    /// `credit` an earlier reading of the page was charged (decision #211). Without it nothing is
+    /// charged.
+    pub(crate) fn with_kept(
+        mut self,
+        budget: &'a crate::budget::ContentBudget,
+        credit: usize,
+    ) -> Self {
+        self.kept = Some(budget);
+        self.kept_credit = credit;
         self
     }
 
@@ -1250,7 +1292,7 @@ impl<'a> Interpreter<'a> {
                 // caller could read and mistake for a complete parse of a document this
                 // interpreter refused.
                 self.shown.clear();
-                self.undecodable.clear();
+                self.undecodable = None;
                 self.rects.clear();
                 self.white.clear();
                 self.inset.clear();
@@ -1279,7 +1321,7 @@ impl<'a> Interpreter<'a> {
             self.op_index = index;
             self.step(op)?;
         }
-        Ok(())
+        self.settle()
     }
 
     /// One operation: refused outside Table A.1 or given too many operands, dispatched otherwise.
@@ -1493,7 +1535,7 @@ impl<'a> Interpreter<'a> {
             SelectFont => {
                 let name = name_operand(operands, 0)?;
                 self.ts.font_size = num(operands, 1)?;
-                self.ts.font_id = Some(name);
+                self.ts.font_id = Some(name.into());
             }
 
             // --- text positioning ---
@@ -2092,9 +2134,9 @@ impl<'a> Interpreter<'a> {
         // that reaches it (`docs/30-FORM-XOBJECTS-SCOPE.md` §5).
         let (fonts, reported) = match self.form_stack.last() {
             Some((_, form, path)) => (&form.fonts, format!("{path}/{font_id}")),
-            None => (self.fonts, font_id.clone()),
+            None => (self.fonts, font_id.to_string()),
         };
-        let Some(font) = fonts.get(&font_id).cloned() else {
+        let Some(font) = fonts.get(&*font_id).cloned() else {
             return Err(EngineError::MissingPart {
                 part: format!("font resource /{reported} referenced by Tf"),
             });
@@ -2104,6 +2146,21 @@ impl<'a> Interpreter<'a> {
         // with it, and not where the page lists it.
         if let Some(refusal) = font.refusal() {
             return Err(refusal);
+        }
+        // Decision #102: spacing of an em or more sets this string's glyphs apart, and each is a
+        // run of its own ([`Self::push_glyphs`]): where it is drawn from, and its own travel.
+        let spread = self.ts.font_size != 0.0 && self.ts.char_spacing >= self.ts.font_size.abs();
+        // Decision #211: charged before a code is split from it, the string's bytes and the name
+        // each run it makes carries, and a run for each glyph set apart. Text a code decodes to
+        // past the string's bytes is charged below.
+        let runs = if spread { bytes.len() } else { 1 };
+        self.charge_text(
+            bytes
+                .len()
+                .saturating_add(runs.saturating_mul(reported.len())),
+        )?;
+        if spread {
+            self.charge(runs)?;
         }
         let (codes, partial) = font.split_codes(bytes);
         if codes.is_empty() {
@@ -2130,9 +2187,6 @@ impl<'a> Interpreter<'a> {
 
         let trm = self.ts.rendering_matrix(self.gs.ctm);
         let origin = (trm.e, trm.f);
-        // Decision #102: spacing of an em or more sets this string's glyphs apart, and each is a
-        // run of its own ([`Self::push_glyphs`]): where it is drawn from, and its own travel.
-        let spread = self.ts.font_size != 0.0 && self.ts.char_spacing >= self.ts.font_size.abs();
         let mut glyphs = Vec::new();
 
         let mut text = String::new();
@@ -2154,6 +2208,12 @@ impl<'a> Interpreter<'a> {
         let mut dropped = false;
         let mut from_font = false;
         let mut code_chars = Vec::with_capacity(codes.len());
+        // Decision #211: one code may decode to many characters, so the text stops growing once
+        // it passes what is left of the allowance, before it is charged.
+        let most = bytes.len().saturating_add(
+            self.ops_left
+                .saturating_mul(crate::budget::SHOWN_BYTES_PER_OPERATION),
+        );
 
         for code in codes {
             if !dropped {
@@ -2162,6 +2222,9 @@ impl<'a> Interpreter<'a> {
                         text.push_str(&s);
                         kept_codes.push(code);
                         code_chars.push(s.chars().count());
+                        if text.len() > most {
+                            return Err(self.past_allowance());
+                        }
                     }
                     // Decision #43: a code the declared map leaves unmapped, where the font itself
                     // states its characters — its declared encoding, a glyph name by rule, or its
@@ -2171,6 +2234,9 @@ impl<'a> Interpreter<'a> {
                         kept_codes.push(code);
                         code_chars.push(font.fallback[&code].chars().count());
                         from_font = true;
+                        if text.len() > most {
+                            return Err(self.past_allowance());
+                        }
                     }
                     Err(e) => {
                         // **v0.1: drop this run, keep the page.** Through v0 this returned `Err`
@@ -2191,7 +2257,7 @@ impl<'a> Interpreter<'a> {
                         // document that decodes *nothing* is still refused outright. Decoding
                         // stops at the first failure, so one string is one dropped run however
                         // many of its codes this font cannot name.
-                        self.undecodable.push(e.to_string());
+                        self.undecodable.get_or_insert_with(|| e.to_string());
                         self.dropped_runs = self.dropped_runs.saturating_add(1);
                         dropped = true;
                     }
@@ -2219,6 +2285,7 @@ impl<'a> Interpreter<'a> {
             }
         }
 
+        self.charge_text(text.len().saturating_sub(bytes.len()))?;
         // The pen has travelled; the run itself is not evidence and is not pushed.
         if dropped {
             return Ok(());
@@ -2335,6 +2402,14 @@ impl<'a> Interpreter<'a> {
                 y1: a.y1.max(b.y1),
             });
         }
+        // Decision #211: owed to the document's budget before it is kept, a run for each glyph set
+        // apart, each carrying the font's name.
+        let runs = if spread { glyphs.len() } else { 1 };
+        let carried = run.codes.len().saturating_add(run.text.len());
+        self.keep(
+            runs,
+            carried.saturating_add(runs.saturating_mul(run.font_id.len())),
+        )?;
         if spread {
             self.push_glyphs(run, glyphs, &matches, scale);
         } else {
@@ -2462,7 +2537,7 @@ impl<'a> Interpreter<'a> {
         if let (Some(resolve), true) = (self.forms, enterable) {
             match resolve(object)? {
                 Lookup::Form(form) => return self.draw_form(object, form, &name),
-                Lookup::PastLimit => return Err(self.past_form_allowance()),
+                Lookup::PastLimit => return Err(self.past_allowance()),
                 Lookup::NotRun => {}
             }
         }
@@ -2559,15 +2634,15 @@ impl<'a> Interpreter<'a> {
         // operations cover are charged before it runs, and each operation as it runs. A run that
         // cannot pay for its operands has nothing left for its first operation, and stops there.
         let operands = form.cost - form.operations.len();
-        self.form_ops_left = self.form_ops_left.saturating_sub(operands);
-        self.form_ops_run = self.form_ops_run.saturating_add(operands);
+        self.ops_left = self.ops_left.saturating_sub(operands);
+        self.ops_run = self.ops_run.saturating_add(operands);
         for op in &form.operations {
-            if self.form_ops_left == 0 {
-                outcome = Err(self.past_form_allowance());
+            if self.ops_left == 0 {
+                outcome = Err(self.past_allowance());
                 break;
             }
-            self.form_ops_left -= 1;
-            self.form_ops_run = self.form_ops_run.saturating_add(1);
+            self.ops_left -= 1;
+            self.ops_run = self.ops_run.saturating_add(1);
             outcome = self.step(op);
             if outcome.is_err() {
                 break;
@@ -2607,14 +2682,68 @@ impl<'a> Interpreter<'a> {
         outcome
     }
 
-    /// The page's forms ran past its operation allowance: recorded, so the page is read again alone
-    /// or refused under the page ceiling (`crate::budget`).
-    fn past_form_allowance(&mut self) -> EngineError {
-        self.form_ops_exhausted = true;
+    /// The page's forms or shown text ran past its operation allowance: recorded, so the page is
+    /// read again alone or refused under the page ceiling (`crate::budget`).
+    fn past_allowance(&mut self) -> EngineError {
+        self.ops_exhausted = true;
         EngineError::ResourceLimit {
-            limit: "content operations a page runs through its form XObjects".into(),
+            limit: "content operations a page runs through its form XObjects, or its shown text \
+                    costs"
+                .into(),
             configured: crate::budget::MAX_PAGE_OPERATIONS.to_string(),
         }
+    }
+
+    /// Charge `ops` operations to what is left of the page's allowance (decision #211).
+    fn charge(&mut self, ops: usize) -> Result<(), EngineError> {
+        if ops > self.ops_left {
+            return Err(self.past_allowance());
+        }
+        self.ops_left -= ops;
+        self.ops_run = self.ops_run.saturating_add(ops);
+        Ok(())
+    }
+
+    /// Owe the document's budget for `runs` about to be kept and the `bytes` of codes, text and
+    /// font names they carry ([`crate::budget::KEPT_BYTES_PER_RUN`]), and settle once
+    /// [`crate::budget::KEPT_CHUNK`] is owed (decision #211).
+    fn keep(&mut self, runs: usize, bytes: usize) -> Result<(), EngineError> {
+        if self.kept.is_none() {
+            return Ok(());
+        }
+        let per = crate::budget::KEPT_BYTES_PER_RUN;
+        let before = self.kept_bytes / per;
+        self.kept_bytes = self.kept_bytes.saturating_add(bytes);
+        let owed = runs.saturating_add(self.kept_bytes / per - before);
+        self.kept_owed = self.kept_owed.saturating_add(owed);
+        if self.kept_owed >= crate::budget::KEPT_CHUNK {
+            return self.settle();
+        }
+        Ok(())
+    }
+
+    /// Settle with the document's budget what this page owes it for the text it keeps: charged what
+    /// it keeps past the credit an earlier reading was charged, and refused once the budget is
+    /// spent, whichever page spent it.
+    fn settle(&mut self) -> Result<(), EngineError> {
+        let Some(budget) = self.kept else {
+            return Ok(());
+        };
+        let before = self.kept_settled.saturating_sub(self.kept_credit);
+        self.kept_settled = self
+            .kept_settled
+            .saturating_add(std::mem::take(&mut self.kept_owed));
+        budget.keep(self.kept_settled.saturating_sub(self.kept_credit) - before)
+    }
+
+    /// Charge `bytes` more of shown text: one operation for every
+    /// [`crate::budget::SHOWN_BYTES_PER_OPERATION`] the page has shown, counted together, so short
+    /// strings pay as a long one does.
+    fn charge_text(&mut self, bytes: usize) -> Result<(), EngineError> {
+        let per = crate::budget::SHOWN_BYTES_PER_OPERATION;
+        let before = self.shown_bytes / per;
+        self.shown_bytes = self.shown_bytes.saturating_add(bytes);
+        self.charge(self.shown_bytes / per - before)
     }
 
     /// `TJ` — strings interleaved with positioning adjustments.
@@ -2637,6 +2766,7 @@ impl<'a> Interpreter<'a> {
                         lopdf::Object::Real(r) => f64::from(*r),
                         _ => unreachable!(),
                     };
+                    let mut synthesized = false;
                     if amount <= TJ_SPACE_GAP_THOUSANDTHS && self.text_drawn_since_placement {
                         // Attach the synthesized space to the run that just ended, so the flag
                         // sits with the character rather than being reconstructed later. Only
@@ -2657,7 +2787,14 @@ impl<'a> Interpreter<'a> {
                             last.text.push(' ');
                             last.synthesized_indices.push(idx as u32);
                             self.last_run_chars = Some((i, last.text.len(), idx + 1));
+                            synthesized = true;
                         }
+                    }
+                    // Decision #211: a space grows a run already kept, so it is charged as it is
+                    // written, to the page as text it shows and to what the page keeps.
+                    if synthesized {
+                        self.charge_text(1)?;
+                        self.keep(0, crate::budget::SYNTHESIZED_SPACE_BYTES)?;
                     }
                     self.ts.adjust(amount);
                 }
@@ -3215,9 +3352,9 @@ mod tests {
                 .with_forms(&resolve, 250);
             let outcome = i.run(&ops("/Fm Do /Fm Do /Fm Do"));
             assert_eq!(outcome.is_ok(), reads, "{cost}: {outcome:?}");
-            assert_eq!(i.form_ops_exhausted, !reads, "{cost}");
+            assert_eq!(i.ops_exhausted, !reads, "{cost}");
             if reads {
-                assert_eq!(i.form_ops_run, 3 * cost, "what the document is charged");
+                assert_eq!(i.ops_run, 3 * cost, "what the document is charged");
             }
         }
     }
@@ -3324,6 +3461,274 @@ mod tests {
             }),
         );
         m
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Decision #211 — what shown text costs
+    // ---------------------------------------------------------------------------------------
+
+    /// What resolves forms for an interpreter given an allowance, and draws none.
+    fn no_form(_: lopdf::ObjectId) -> Result<crate::form_xobjects::Lookup, EngineError> {
+        Ok(crate::form_xobjects::Lookup::NotRun)
+    }
+
+    /// `one_font`'s font under the resource name `name`.
+    fn one_font_named(name: &str) -> BTreeMap<String, std::sync::Arc<Font>> {
+        let font = one_font().remove("F1").expect("one_font holds F1");
+        BTreeMap::from([(name.to_string(), font)])
+    }
+
+    /// **A page's strings are charged to its allowance, 16 bytes an operation** (decision #211).
+    /// A string is one operand however long, so its operand count says nothing of it. Charged
+    /// before a code is split from it, the font name its run carries included: at an allowance of
+    /// 10, 173 bytes and `F1` are 175, ten operations, and read; 174 and `F1` are eleven.
+    ///
+    /// The failure this catches: a string charged nothing, or its font's name left out.
+    #[test]
+    fn a_pages_strings_are_charged_to_its_allowance() {
+        let fonts = one_font();
+        for (bytes, reads) in [(173, true), (174, false)] {
+            let mut i = Interpreter::new(&fonts).with_forms(&no_form, 10);
+            let content = format!("BT /F1 10 Tf ({}) Tj ET", "a".repeat(bytes));
+            let outcome = i.run(&ops(&content));
+            assert_eq!(outcome.is_ok(), reads, "{bytes}: {outcome:?}");
+            assert_eq!(i.ops_exhausted, !reads, "{bytes}");
+            if reads {
+                assert_eq!(i.ops_run, 10, "what the document is charged");
+            } else {
+                assert_eq!(
+                    i.shown_bytes, 176,
+                    "the string's 174 bytes and F1, charged whole"
+                );
+            }
+        }
+    }
+
+    /// **A string set a glyph a run costs an operation for each of its bytes** (decision #211), as
+    /// many as the runs it can make, each a run as a `Tj` is and each carrying the font's name.
+    /// Ten bytes under `Tc` of an em are ten runs, and with their bytes and names eleven
+    /// operations, past an allowance of 10; at ordinary spacing the same string is one run, and
+    /// its 12 bytes cost nothing.
+    ///
+    /// The failure this catches: a glyph set apart charged as a byte of one run.
+    #[test]
+    fn a_string_set_a_glyph_a_run_is_charged_each_byte() {
+        let fonts = one_font();
+        for (spacing, reads) in [(0, true), (10, false)] {
+            let mut i = Interpreter::new(&fonts).with_forms(&no_form, 10);
+            let content = format!("BT /F1 10 Tf {spacing} Tc (aaaaaaaaaa) Tj ET");
+            let outcome = i.run(&ops(&content));
+            assert_eq!(outcome.is_ok(), reads, "Tc {spacing}: {outcome:?}");
+            assert_eq!(i.ops_exhausted, !reads, "Tc {spacing}");
+        }
+    }
+
+    /// **Each run is charged the font name it carries** (decision #211): a run copies its font's
+    /// resource name, and a document makes a name as long as it likes. One byte shown in a font
+    /// named with 159 bytes is 160 bytes, ten operations: one run reads within an allowance of
+    /// 15, and a second is past it.
+    ///
+    /// The failure this catches: a name charged once for the page, or not at all.
+    #[test]
+    fn each_run_is_charged_the_font_name_it_carries() {
+        let name = "N".repeat(159);
+        let fonts = one_font_named(&name);
+        for (runs, reads) in [(1, true), (2, false)] {
+            let mut i = Interpreter::new(&fonts).with_forms(&no_form, 15);
+            let content = format!("BT /{name} 10 Tf {} ET", "(a) Tj ".repeat(runs));
+            let outcome = i.run(&ops(&content));
+            assert_eq!(outcome.is_ok(), reads, "{runs}: {outcome:?}");
+        }
+    }
+
+    /// A `ToUnicode` CMap mapping the one-byte code `A` to `n` characters.
+    fn expanding(n: usize) -> Vec<u8> {
+        format!(
+            "1 begincodespacerange <00> <FF> endcodespacerange \
+             1 beginbfchar <41> <{}> endbfchar",
+            "0041".repeat(n)
+        )
+        .into_bytes()
+    }
+
+    /// **Text a code decodes to past its string's bytes is charged too** (decision #211): a
+    /// `ToUnicode` destination is as long as a document makes it. One byte read as 100
+    /// characters, with `F1`, is 102 bytes shown: six operations.
+    ///
+    /// The failure this catches: a page charged its strings and not what they decode to.
+    #[test]
+    fn text_a_code_decodes_to_is_charged_past_its_strings_bytes() {
+        let fonts = one_composite_font(&expanding(100));
+        let mut i = Interpreter::new(&fonts).with_forms(&no_form, 10);
+        i.run(&ops("BT /F1 10 Tf (A) Tj ET"))
+            .expect("within the allowance");
+        assert_eq!(i.shown.len(), 1);
+        assert_eq!(i.shown[0].text, "A".repeat(100));
+        assert_eq!(i.ops_run, 6, "102 bytes, 16 an operation");
+    }
+
+    /// **A code's text stops growing where the page's allowance ends** (decision #211), before it
+    /// is charged: a destination of 32,000 characters read for each of a string's codes would
+    /// build a string thousands of times the file. At an allowance of 5, a code read as 100
+    /// characters is past the 81 bytes it may still show, and is refused as it is decoded, charged
+    /// only its string's byte and its font's name.
+    ///
+    /// The failure this catches: text built whole and only then charged.
+    #[test]
+    fn a_codes_text_stops_growing_where_the_allowance_ends() {
+        let fonts = one_composite_font(&expanding(100));
+        let mut i = Interpreter::new(&fonts).with_forms(&no_form, 5);
+        let e = i
+            .run(&ops("BT /F1 10 Tf (A) Tj ET"))
+            .expect_err("past the allowance");
+        assert!(i.ops_exhausted, "{e}");
+        assert_eq!(
+            i.shown_bytes, 3,
+            "what was charged before the code was decoded"
+        );
+    }
+
+    /// **The text a page keeps is charged to the document's budget as it is shown** (decision
+    /// #211): each run one, and one for each 64 bytes of the codes, text and font name runs carry,
+    /// so one page never keeps more than the document may. A run of one byte in a font named with
+    /// 640 bytes is 642 bytes: 5,900 such runs are 65,084, within what a document of no bytes may
+    /// keep, and 6,000 are 66,187, past it.
+    ///
+    /// The failure this catches: runs, or the bytes they carry, left uncounted, or what is owed
+    /// at the page's end never charged.
+    #[test]
+    fn the_text_a_page_keeps_is_charged_as_it_is_shown() {
+        let name = "N".repeat(640);
+        let fonts = one_font_named(&name);
+        for (runs, reads) in [(5_900, true), (6_000, false)] {
+            let budget = crate::budget::ContentBudget::for_file(0);
+            let mut i = Interpreter::new(&fonts).with_kept(&budget, 0);
+            let content = format!("BT /{name} 10 Tf {} ET", "(a) Tj ".repeat(runs));
+            let outcome = i.run(&ops(&content));
+            assert_eq!(outcome.is_ok(), reads, "{runs}: {outcome:?}");
+            if reads {
+                assert_eq!(budget.kept_so_far(), 65_084);
+                assert_eq!(
+                    i.kept_settled, 65_084,
+                    "what reading the page again is not charged again"
+                );
+            } else {
+                let e = outcome.expect_err("refused");
+                assert!(
+                    matches!(&e, EngineError::ResourceLimit { limit, .. }
+                        if limit.starts_with("text runs the document's pages keep")),
+                    "{e}"
+                );
+            }
+        }
+    }
+
+    /// **Short strings are charged together, 16 bytes an operation** (decision #211): a string of
+    /// one byte in a font named `F` is two bytes, nothing on its own, and 24 of them are 48 bytes,
+    /// three operations.
+    ///
+    /// The failure this catches: each string's bytes rounded down on their own, so a page of short
+    /// strings costs nothing however many it shows.
+    #[test]
+    fn short_strings_are_charged_together() {
+        let fonts = one_font_named("F");
+        let mut i = Interpreter::new(&fonts).with_forms(&no_form, 10);
+        let content = format!("BT /F 10 Tf {} ET", "(a) Tj ".repeat(24));
+        i.run(&ops(&content)).expect("within the allowance");
+        assert_eq!(i.ops_run, 3, "48 bytes together");
+    }
+
+    /// **A font's own text for a code stops growing where the page's allowance ends** (decisions
+    /// #43 and #211), as a declared map's does: a glyph name by rule may be as long as a document
+    /// makes it. At an allowance of 5, a code the font's map leaves unmapped and the font names 100
+    /// characters is past the 81 bytes it may still show, and is refused as it is decoded.
+    ///
+    /// The failure this catches: the font's own text built whole and only then charged.
+    #[test]
+    fn a_fonts_own_text_for_a_code_stops_growing_where_the_allowance_ends() {
+        let unmapped = b"1 begincodespacerange <00> <FF> endcodespacerange \
+                         1 beginbfchar <42> <0042> endbfchar";
+        let mut font = (*one_composite_font(unmapped)["F1"]).clone();
+        font.fallback = std::sync::Arc::new(BTreeMap::from([(0x41, "A".repeat(100))]));
+        let fonts = BTreeMap::from([("F1".to_string(), std::sync::Arc::new(font))]);
+
+        let mut read = Interpreter::new(&fonts).with_forms(&no_form, 10);
+        read.run(&ops("BT /F1 10 Tf (A) Tj ET"))
+            .expect("within an allowance of 10");
+        assert_eq!(read.shown[0].text, "A".repeat(100), "the font's own text");
+
+        let mut i = Interpreter::new(&fonts).with_forms(&no_form, 5);
+        let e = i
+            .run(&ops("BT /F1 10 Tf (A) Tj ET"))
+            .expect_err("past the allowance");
+        assert!(i.ops_exhausted, "{e}");
+        assert_eq!(
+            i.shown_bytes, 3,
+            "what was charged before the code was decoded"
+        );
+    }
+
+    /// **A string set a glyph a run keeps each glyph a run** (decision #211), each carrying the
+    /// font's name. Ten glyphs under `Tc` of an em, in a font named with 640 bytes, are ten runs
+    /// and 6,420 bytes of codes, text and names: 110.
+    ///
+    /// The failure this catches: the runs a string is set into kept as one, or their names once.
+    #[test]
+    fn a_string_set_a_glyph_a_run_keeps_each_glyph() {
+        let name = "N".repeat(640);
+        let fonts = one_font_named(&name);
+        let budget = crate::budget::ContentBudget::for_file(0);
+        let mut i = Interpreter::new(&fonts).with_kept(&budget, 0);
+        i.run(&ops(&format!("BT /{name} 10 Tf 10 Tc (aaaaaaaaaa) Tj ET")))
+            .expect("reads");
+        assert_eq!(budget.kept_so_far(), 110);
+    }
+
+    /// **What a page keeps is charged before its end** (decision #211), each time it owes 4,096,
+    /// so one page stops near the ceiling instead of holding all it shows first. 70,000 runs of
+    /// one byte in `F1` would keep 74,375, past the 65,536 a file of no bytes may keep: the page
+    /// is refused having been charged no more than the ceiling and what it owed.
+    ///
+    /// The failure this catches: what a page owes charged only at its end.
+    #[test]
+    fn what_a_page_keeps_is_charged_before_its_end() {
+        let fonts = one_font();
+        let budget = crate::budget::ContentBudget::for_file(0);
+        let mut i = Interpreter::new(&fonts).with_kept(&budget, 0);
+        let content = format!("BT /F1 10 Tf {} ET", "(a) Tj ".repeat(70_000));
+        i.run(&ops(&content)).expect_err("past what it may keep");
+        let (free, chunk) = (
+            crate::budget::FREE_KEPT_TEXT,
+            crate::budget::KEPT_CHUNK as u64,
+        );
+        let charged = budget.kept_so_far();
+        assert!((free..=free + chunk + 2).contains(&charged), "{charged}");
+    }
+
+    /// **A space a `TJ` writes between its strings is charged as text it shows and keeps**
+    /// (decision #211): it grows a run already counted, and a number costs an eighth of an
+    /// operation. `(a)` in `F1` is three bytes shown, and with 172 spaces 175, ten operations,
+    /// within an allowance of 10; 173 are past it. Kept, each space is eight bytes of a run's: 800
+    /// and the run's four bytes are 100, and the run one.
+    ///
+    /// The failure this catches: spaces charged nothing, so one string and a long array of
+    /// numbers keep text the file does not bound.
+    #[test]
+    fn a_space_a_tj_writes_is_charged_as_text_shown_and_kept() {
+        let fonts = one_font();
+        let array = |spaces: usize| format!("BT /F1 10 Tf [(a){}] TJ ET", " -999".repeat(spaces));
+        for (spaces, reads) in [(172, true), (173, false)] {
+            let mut i = Interpreter::new(&fonts).with_forms(&no_form, 10);
+            let outcome = i.run(&ops(&array(spaces)));
+            assert_eq!(outcome.is_ok(), reads, "{spaces}: {outcome:?}");
+            assert_eq!(i.ops_exhausted, !reads, "{spaces}");
+        }
+
+        let budget = crate::budget::ContentBudget::for_file(0);
+        let mut i = Interpreter::new(&fonts).with_kept(&budget, 0);
+        i.run(&ops(&array(800))).expect("reads");
+        assert_eq!(i.shown[0].text.len(), 801, "the spaces are written");
+        assert_eq!(budget.kept_so_far(), 101);
     }
 
     // ---------------------------------------------------------------------------------------
