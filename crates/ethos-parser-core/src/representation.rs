@@ -2904,16 +2904,8 @@ impl DocumentRepresentation {
         // time, and keeping its 526 MiB of bytes cost about 500 MiB of peak. The hash and the
         // structure check read the same record and neither writes it, so they run side by side; a
         // payload that will not canonicalize is still the error reported first.
-        let fingerprint = |p: &RepresentationPayload| {
-            let mut sink = crate::c14n::Sha256Sink::parallel();
-            p.write_canonical(&mut sink)?;
-            Ok::<_, EngineError>(
-                Sha256Hex::from_hex(&sink.finish())
-                    .expect("sha256 hex is always 64 lowercase hex digits"),
-            )
-        };
         let (fingerprint, checked) =
-            rayon::join(|| fingerprint(&d.representation), || d.check_structure());
+            rayon::join(|| d.representation.fingerprint(), || d.check_structure());
         d.representation_c14n_sha256 = fingerprint?;
         checked?;
         d.minted = Minted::Streams;

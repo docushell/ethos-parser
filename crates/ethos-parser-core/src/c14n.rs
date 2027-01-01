@@ -296,10 +296,6 @@ struct Member {
 /// Hashing as a stream is the same digest without the copy.
 pub(crate) struct Sha256Sink {
     hasher: Sha256,
-    /// Whether long arrays are canonicalized on the thread pool. Off for a record read back,
-    /// whose process has woken no pool: each thread it wakes holds allocator space of its own,
-    /// about 2.6 MiB a thread measured, on the path where a large document peaks highest.
-    parallel: bool,
     /// Bytes written but not yet hashed. Never the whole payload: it is drained whenever it fills.
     buf: Vec<u8>,
     work: Work,
@@ -517,15 +513,6 @@ impl CanonicalWriter for Sha256Sink {
     }
 
     fn elements<T: serde::Serialize + Sync>(&mut self, items: &[T]) -> Result<(), C14nError> {
-        if !self.parallel {
-            for (i, item) in items.iter().enumerate() {
-                if i > 0 {
-                    self.push(b",");
-                }
-                self.canonical(item)?;
-            }
-            return Ok(());
-        }
         self.hasher.update(&self.buf);
         self.buf.clear();
         par_elements(items, |part| {
@@ -539,20 +526,8 @@ impl Sha256Sink {
     pub(crate) fn new() -> Self {
         Self {
             hasher: Sha256::new(),
-            parallel: false,
             buf: Vec::with_capacity(SINK_BLOCK * 2),
             work: Work::default(),
-        }
-    }
-
-    /// A sink that canonicalizes long arrays on the thread pool: for `seal`, whose process has
-    /// usually woken it to extract pages (an office reader or a re-seal wakes it here, at about
-    /// 2.6 MiB a thread, against a large payload's bytes not kept).
-    /// The digest is the same.
-    pub(crate) fn parallel() -> Self {
-        Self {
-            parallel: true,
-            ..Self::new()
         }
     }
 
@@ -1264,12 +1239,11 @@ mod tests {
             sink.push(b"]");
             sink.finish().unwrap();
             assert_eq!(streamed, whole, "{n} elements");
-            for mut hashed in [Sha256Sink::new(), Sha256Sink::parallel()] {
-                hashed.push(b"[");
-                hashed.elements(&items).unwrap();
-                hashed.push(b"]");
-                assert_eq!(hashed.finish(), sha256_hex_bytes(&whole), "{n} elements");
-            }
+            let mut hashed = Sha256Sink::new();
+            hashed.push(b"[");
+            hashed.elements(&items).unwrap();
+            hashed.push(b"]");
+            assert_eq!(hashed.finish(), sha256_hex_bytes(&whole), "{n} elements");
         }
     }
 
