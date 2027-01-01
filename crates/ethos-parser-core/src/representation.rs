@@ -3107,14 +3107,24 @@ impl DocumentRepresentation {
             Self::check_page_less_shape(p)?;
         }
 
-        // A B-tree, not a hash set: on nist-sp-800-53r5 a hash set's one table of 1.15 M ids ran
+        // This engine numbers each kind of node upwards, and ids that only rise within each first
+        // byte are distinct, so a set of them is kept only for a record numbered another way. A
+        // B-tree, not a hash set: on nist-sp-800-53r5 a hash set's one table of 1.15 M ids ran
         // about 2 G fewer instructions but peaked 13-19 MiB higher on load, and in one-thread
         // extract anywhere from 55 MiB lower to 215 MiB higher across six runs.
+        let mut last = [""; 256];
+        let rising = p.nodes.iter().all(|node| {
+            let id = node.id.as_str();
+            id.bytes().next().is_some_and(|kind| {
+                let before = std::mem::replace(&mut last[usize::from(kind)], id);
+                (before.len(), before) < (id.len(), id)
+            })
+        });
         let mut seen_nodes = std::collections::BTreeSet::new();
         let mut ordinal_by_parent: std::collections::HashMap<&str, u32> = Default::default();
 
         for (i, node) in p.nodes.iter().enumerate() {
-            if !seen_nodes.insert(node.id.as_str()) {
+            if !rising && !seen_nodes.insert(node.id.as_str()) {
                 return Err(Self::malformed(format!("duplicate node id `{}`", node.id)));
             }
             if self.geometry[i].node != node.id {
@@ -3183,7 +3193,7 @@ impl DocumentRepresentation {
 
         self.check_assist(&pages_by_id)?;
         self.check_geometry_matches_its_declaration()?;
-        self.check_cell_runs_are_declared_nodes(&seen_nodes)?;
+        self.check_cell_runs_are_declared_nodes()?;
         self.check_attributes_agree_with_kind()?;
         self.check_read_beside_names_a_run()?;
         self.check_drawn_boxes()?;
@@ -3585,14 +3595,21 @@ impl DocumentRepresentation {
     ///
     /// Checked here rather than in the projection because it is a property of the **record**, and
     /// a record that cannot satisfy it should never be sealed.
-    fn check_cell_runs_are_declared_nodes(
-        &self,
-        seen_nodes: &std::collections::BTreeSet<&str>,
-    ) -> Result<(), EngineError> {
-        for table in &self.representation.tables {
+    fn check_cell_runs_are_declared_nodes(&self) -> Result<(), EngineError> {
+        let p = &self.representation;
+        let cells = p.tables.iter().flat_map(|table| &table.cells);
+        let mut undeclared: std::collections::HashSet<&NodeId> =
+            cells.flat_map(|cell| &cell.node_ids).collect();
+        if undeclared.is_empty() {
+            return Ok(());
+        }
+        for node in &p.nodes {
+            undeclared.remove(&node.id);
+        }
+        for table in &p.tables {
             for cell in &table.cells {
                 for id in &cell.node_ids {
-                    if !seen_nodes.contains(id.as_str()) {
+                    if undeclared.contains(id) {
                         return Err(Self::malformed(format!(
                             "cell `{}` of table `{}` names run `{id}`, which is not a declared \
                              node. A cell whose text cannot be traced to evidence is worse than a \
@@ -4229,6 +4246,17 @@ mod tests {
         };
         let read_cell = table(&over);
         let drawn_cell = table(&drawn);
+        let unknown_cell = table(&Node {
+            id: NodeId::from_parts(IdKind::Span, 99),
+            ..over.clone()
+        });
+        let e = tabled(
+            vec![over.clone(), drawn.clone()],
+            recognized,
+            vec![unknown_cell],
+        )
+        .expect_err("a table naming a run the record does not hold");
+        assert!(e.to_string().contains("not a declared node"), "{e}");
         tabled(
             vec![over.clone(), drawn.clone()],
             recognized,
@@ -5299,6 +5327,35 @@ mod tests {
             presence: GeometryPresence::Absent(GeometryAbsence::NotReportedByReader),
         };
         assert!(seal(vec![n], vec![p], vec![wrong]).is_err());
+    }
+
+    /// Ids that rise are distinct without being compared; any other order is compared, never
+    /// refused for the order itself.
+    #[test]
+    fn a_repeated_node_id_is_refused_and_an_unordered_one_is_not() {
+        let mut alloc = IdAllocator::new(Profile::default().profile_sha256().unwrap());
+        let p = page(&mut alloc, 1);
+        let first = node(&mut alloc, &p.id, 1, 1);
+        let numbered = |ids: &[u64]| {
+            let nodes: Vec<Node> = (1..)
+                .zip(ids)
+                .map(|(ordinal, &n)| Node {
+                    id: NodeId::from_parts(IdKind::Span, n),
+                    ordinal,
+                    ..first.clone()
+                })
+                .collect();
+            let absent = GeometryPresence::Absent(GeometryAbsence::NotReportedByReader);
+            let geometry = nodes.iter().map(|n| geom(n, absent)).collect();
+            seal(nodes, vec![p.clone()], geometry)
+        };
+        for distinct in [&[1, 2, 10][..], &[9, 10, 11], &[10, 2, 1], &[1, 3, 2]] {
+            numbered(distinct).unwrap_or_else(|e| panic!("{distinct:?}: {e}"));
+        }
+        for repeated in [&[1, 1][..], &[1, 2, 1], &[9, 10, 9], &[2, 1, 2]] {
+            let e = numbered(repeated).expect_err("a repeated id").to_string();
+            assert!(e.contains("duplicate node id `s"), "{repeated:?}: {e}");
+        }
     }
 
     #[test]
