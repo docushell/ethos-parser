@@ -71,18 +71,20 @@
 # # The engine is built by profile
 #
 # A target this host can run gets its engine built twice: instrumented, which runs the fingerprint's
-# corpus and the small fixtures (`train_small`), and again from the counts those runs left, so the
-# compiler favours the code a document really takes (docs/measurements/memory-ceiling/README.md §24
-# holds the readings). The counts are taken afresh for every build and never committed, so they
-# cannot go stale. The packaged engine must give the instrumented one's fingerprint exactly, or the
-# target fails: a profile may move time and nothing else. A target this host cannot run is built
+# corpus and the small fixtures (`small_fingerprint`), and again from the counts those runs left, so
+# the compiler favours the code a document really takes (docs/measurements/memory-ceiling/README.md
+# §24 holds the readings). The counts are taken afresh for every build and never committed, so they
+# cannot go stale. The packaged engine must give every digest the instrumented one gave over both, or
+# the target fails: a profile may move time and nothing else. A target this host cannot run is built
 # without one, and the script says so.
 #
 # # What this does NOT check
 #
 # The gate. `ci/release-preflight.sh` invokes `ci/gate.sh` and this script refuses to run unless
-# the tree is clean, so the thing packaged is the thing the gate saw. Re-implementing a gate check
-# here would be the defect this repository keeps finding — a second copy that goes stale.
+# the tree is clean, so what is packaged is built from the source the gate saw. It is not the binary
+# the gate ran, whose engine has no profile; the digests above are what speak for this one.
+# Re-implementing a gate check here would be the defect this repository keeps finding — a second copy
+# that goes stale.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -380,7 +382,7 @@ fi
 
 if [ "$ALLOW_DIRTY" -eq 0 ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
   fail "the working tree has uncommitted changes." \
-       "The thing packaged would not be the thing the gate tested." \
+       "What is packaged would not be built from the source the gate tested." \
        "Commit first, or pass --allow-dirty to try the script out."
 fi
 
@@ -424,19 +426,21 @@ PGO="$(cd target/pgo && { pwd -W 2>/dev/null || pwd; })"
 
 # The engine for target $1, compiled with the one rustc flag $2, or none. `--target` keeps the flag
 # off build scripts and macros, which are the host's.
-engine() {
+build_engine() {
   CARGO_ENCODED_RUSTFLAGS="$2" cargo build --release --locked --target "$1" --target-dir "$PGO" -p ethos-parser-cli
 }
 
-# Runs the instrumented engine $1 through what the gate corpus does not hold: the office formats,
-# `overlay`, `tag` and `elements`. Code a profile never counted is compiled for size, and on the gate
-# corpus alone office files came out 13% costlier. A refusal is a path like any other, so exit codes
-# do not matter here; `fingerprint` is the check.
-train_small() {
+# Digests, as `fingerprint` makes them, of what engine $1 writes where the gate corpus does not reach:
+# the office formats, `overlay`, `tag` and `elements`. It is also the instrumented engine's training on
+# them: code a profile never counted is compiled for size, and on the gate corpus alone office files
+# came out 13% costlier. A refusal is a path like any other, and its row is the empty digest.
+small_fingerprint() {
   local doc sub
   for doc in fixtures/engine/*/*.pdf fixtures/office/*/*; do
+    [ -f "$doc" ] || fail "no file matches $doc, so the engine cannot be trained or compared on it."
     for sub in extract classify "markdown --source" "elements --source" overlay tag; do
-      LLVM_PROFILE_FILE="$PGO/small/%m.profraw" "$1" $sub "$doc" >/dev/null 2>&1 || true
+      printf '%s %s ' "$doc" "$sub"
+      LLVM_PROFILE_FILE="$PGO/small/%m.profraw" "$1" $sub "$doc" 2>/dev/null | sha256 || true
     done
   done
 }
@@ -488,9 +492,10 @@ for target in "${TARGETS[@]}"; do
   # what was built on a runner, and the diagnosis on failure either way.
   log="$OUT/build-$target.log"
   rm -rf "$PGO"
+  # Set only where this host can run the target, and everything below asks it rather than `runnable`.
   profile=""
   ! runnable "$target" || profile="$PGO/engine.profdata"
-  if ! { engine "$target" "${profile:+-Cprofile-generate=$PGO/gate}" &&
+  if ! { build_engine "$target" "${profile:+-Cprofile-generate=$PGO/gate}" &&
          (cd ocr && cargo build --release --locked --target "$target") &&
          (cd assist && cargo build --release --locked --target "$target"); } >"$log" 2>&1; then
     if [ "$target" = "$NATIVE" ]; then
@@ -529,21 +534,21 @@ for target in "${TARGETS[@]}"; do
 
   # One thread: the counters are not atomic, and threads that share one lose counts.
   if [ -n "$profile" ]; then
-    trained="$(RAYON_NUM_THREADS=1 fingerprint "$bin")"
-    require_produced "$trained" "the instrumented $target"
-    RAYON_NUM_THREADS=1 train_small "$bin"
+    instrumented_fp="$(RAYON_NUM_THREADS=1 fingerprint "$bin")"
+    require_produced "$instrumented_fp" "the instrumented $target"
+    instrumented_small="$(RAYON_NUM_THREADS=1 small_fingerprint "$bin")"
     # The gate corpus counts about 90 times what the small fixtures do, so at equal weight office files
     # still came out costlier; at 1000 they do not (§24).
+    log="$OUT/build-$target-profile.log"
     if ! { (cd "$PGO" && "$PROFDATA" merge -o engine.profdata -weighted-input=1,gate -weighted-input=1000,small) &&
-           engine "$target" "-Cprofile-use=$profile"; } >>"$log" 2>&1; then
+           build_engine "$target" "-Cprofile-use=$profile"; } >"$log" 2>&1; then
       tail -n 40 "$log" >&2
       fail "the build of $target from its profile failed; the full log is $log"
     fi
+    [ -z "${CI:-}" ] || cat "$log"
     # Removed first: macOS kills a binary that is overwritten in place after it has run.
     rm -f "$bin" "$bin.exe"
     cp "$PGO/$target/release/$(basename "$bin")" "$stage/"
-  else
-    note "this host cannot execute $target, so its engine is built without a profile"
   fi
   ok "built  $(wc -c < "$bin" | tr -d ' ') bytes, recognizer $(wc -c < "$ocr" | tr -d ' ') bytes, assist $(wc -c < "$assist" | tr -d ' ') bytes"
 
@@ -564,12 +569,13 @@ for target in "${TARGETS[@]}"; do
   esac
 
   state="compiled"
-  if runnable "$target"; then
+  if [ -n "$profile" ]; then
     fp="$(fingerprint "$bin")"
     require_produced "$fp" "$target"
-    [ "$fp" = "$trained" ] || fail "$target's engine, built from its profile, produced DIFFERENT artifacts than the instrumented one." \
+    small="$(small_fingerprint "$bin")"
+    [ "$fp $small" = "$instrumented_fp $instrumented_small" ] || fail "$target's engine, built from its profile, produced DIFFERENT artifacts than the instrumented one." \
          "A profile may change how fast the engine is and nothing else. Do not release." \
-         "$(diff <(printf '%s\n' "$trained") <(printf '%s\n' "$fp") || true)"
+         "$(diff <(printf '%s\n' "$instrumented_fp" "$instrumented_small") <(printf '%s\n' "$fp" "$small") || true)"
     # Kept beside the tarball: it is what `--assemble` compares across runners, and what a locally
     # built binary is compared against with `--fingerprint-only`.
     printf '%s\n' "$fp" > "$OUT/ethos-parser-$version-$target.fingerprint"
@@ -586,7 +592,7 @@ for target in "${TARGETS[@]}"; do
            "Do not release. Diff the fingerprints and find out why."
     fi
   else
-    note "this host cannot execute $target — packaged as 'compiled', not 'verified'"
+    note "this host cannot execute $target — built without a profile, packaged as 'compiled', not 'verified'"
   fi
 
   archive_holds_only "$stage" "$(basename "$bin")" "$(basename "$ocr")" "$(basename "$assist")" \

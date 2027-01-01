@@ -137,9 +137,9 @@ jobs:
     name: ${{ matrix.target }}
     needs: plan
     runs-on: ${{ matrix.os }}
-    # Not a measurement: no runner has built this yet. Locally the release build takes 1m08s on
-    # 14 cores and the fingerprint over all eight gate documents a few minutes more; the smallest
-    # runner here has 3 cores.
+    # Measured 2027-01-01 (run 53137330330), the engine built twice, trained and fingerprinted twice:
+    # Linux 8m00, Apple silicon 14m21, Windows 15m22 and Intel macOS 26m23. The limit leaves the
+    # slowest about twice its time.
     timeout-minutes: 60
     strategy:
       # One leg failing still leaves the others' output uploaded to read.

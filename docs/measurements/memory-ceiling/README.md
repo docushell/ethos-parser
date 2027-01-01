@@ -1433,9 +1433,16 @@ No file below was trained on. One thread, all of a set's instructions together:
 | a web crawl, 63 PDFs | −15.8% | −12.0% |
 | one large file each of docx, odt, pptx, rtf and xlsx | −6.2% | −1.4% |
 
+The 63 are every sixteenth of §23's 1,000, by name from the third. The office files are fixtures
+refilled with the text of `nist-sp-800-171r3`, and an `.rtf` written from it.
+
 Single files vary. Of those 263 PDFs, two cost more in `extract`, and one of them over 1% more: a
 scan, about 6% on 62 million instructions. Of the office files the `.pptx` costs 2.6% more in
 `markdown`.
+
+`locate`, `grounding-check` and `mcp` are in no training run. On what `nist-sp-800-37r2` gives them,
+`locate` costs 21.7% fewer instructions, `grounding-check` 0.6% fewer and 200 `tools/list` requests to
+`mcp` 0.5% fewer. `verify` hands its work to a separate program.
 
 ### What the engine is trained on decides who pays
 
@@ -1443,7 +1450,9 @@ Code a profile never counted is compiled for size. Trained on the gate corpus al
 PDF, the engine read those five office files at 13.1% **more** instructions, the `.rtf` at 31.8%
 more. With the small fixtures added at equal weight it was 4.6% more, since the gate corpus counts
 about 90 times what they do; at a weight of 100, 3.0% more; at 1,000, 5.8% fewer, and the PDFs kept
-their gain. So `train_small` runs every office fixture and every writer, at 1,000.
+their gain. So the script runs every small fixture through every writer, at 1,000. These four engines
+were built by hand to choose the weight. The table's 6.2% is the packaged engine: the last one's
+recipe, trained again.
 
 ### What it costs
 
@@ -1451,10 +1460,11 @@ their gain. So `train_small` runs every office fixture and every writer, at 1,00
   builds.
 - Two builds of one commit are no longer one binary. Plain builds in one directory are bit-identical;
   two trainings overlap 99.997%, since Rust seeds its hash maps at random.
-- The gate tests the plain engine. The packaged one is held to the instrumented one's fingerprint and
-  to every other runner's.
+- The gate tests the plain engine. The packaged one is held to every digest the instrumented one gave,
+  over the gate corpus and the small fixtures, and its fingerprint to every other runner's.
 
 ### Not measured
 
-Linux and Windows. The `x86_64-apple-darwin` engine, trained under Rosetta, gives the same
-fingerprint as the arm64 one; its speed on an Intel machine was not read.
+Speed on Linux, on Windows and on an Intel Mac. The engines themselves were built, trained and run
+there: in a trial of the release workflow on 2027-01-01 (run 53137330330) all four runners packaged
+theirs and gave one fingerprint.

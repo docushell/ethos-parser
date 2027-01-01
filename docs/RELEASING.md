@@ -209,11 +209,11 @@ unchanged, then:
    **The engine is built by profile** (amended 2027-01-01). For a target this host can run, the
    script builds the engine instrumented, runs it over the fingerprint's corpus and the small
    fixtures on one thread, and builds it again from the counts
-   ([readings](measurements/memory-ceiling/README.md), §24). The packaged engine must give the
-   instrumented one's fingerprint, or the target fails. The script adds the pinned compiler's
-   `llvm-tools-preview` component for the tool that merges the counts. Two things follow. The gate
-   tests an engine compiled from the same source without the profile, so the fingerprint is what
-   speaks for the packaged one. And two builds of one commit no longer give one binary: the counts
+   ([readings](measurements/memory-ceiling/README.md), §24). The packaged engine must give every
+   digest the instrumented one gave over both, or the target fails. The script adds the pinned
+   compiler's `llvm-tools-preview` component for the tool that merges the counts. Two things follow.
+   The gate tests an engine compiled from the same source without the profile, so those digests are
+   what speaks for the packaged one. And two builds of one commit no longer give one binary: the counts
    differ a little from run to run, because Rust seeds its hash maps at random.
 
    **`install.sh` reads these names.** It finds its archive in `SHA256SUMS.txt` by the line
@@ -290,9 +290,11 @@ release, so that is a fact about the workflow rather than a promise in it.
   asserts it is the machine its matrix entry names, then runs
   `ci/release-artifacts.sh --native --tag v0.58.0` — the script from step 1, restricted to the
   runner's own target. That installs the recognizer's and the assist binary's 1.98.0 and asserts
-  both pins too, builds the engine, the recognizer and the assist binary, stages them side by
-  side, EXECUTES them over all eight gate documents, one scan read with `--ocr` and the assist
-  binary's `identity`, writes its `.fingerprint`, refuses if any of those was refused, packages the
+  both pins too, adds 1.88.0's `llvm-tools-preview`, builds the engine instrumented, the recognizer
+  and the assist binary, stages them side by side, EXECUTES them over all eight gate documents, one
+  scan read with `--ocr` and the assist binary's `identity`, runs the engine over the small fixtures
+  too, builds it again from the counts, EXECUTES the same again with that engine, refuses if any
+  digest moved or any of the fingerprint's was a refusal, writes its `.fingerprint`, packages the
   tarball with `LICENSE`, `NOTICE` and `README.md` and nothing else, and uploads it as
   `built-<target>`. `--tag` refuses a tag that does not name Cargo.toml's version. Four runners,
   each native: `ubuntu-22.04` → `x86_64-unknown-linux-gnu`, `windows-latest` →
