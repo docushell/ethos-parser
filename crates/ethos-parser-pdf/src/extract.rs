@@ -1031,11 +1031,17 @@ fn extract_page(
         let mut interp = Interpreter::new(&fonts)
             .with_xobjects(xobjects)
             .with_forms(&resolve, allowance)
+            .with_kept(content, content.take_kept(page_number))
             .with_layers(layers)
             .with_plain_states(plain)
             .with_colour_spaces(spaces);
         let outcome = interp.run(&operations);
-        if outcome.is_err() && interp.form_ops_exhausted {
+        if outcome.is_err() && interp.ops_exhausted {
+            // Decision #211: what its text was charged, which its reading alone takes and is
+            // charged only past. Only here, where this reading is dropped: a page read again for
+            // recognized text holds both readings while the second is read, and is charged for
+            // both.
+            content.kept_read(page_number, interp.kept_settled);
             // Its own bytes held apart beside its forms', as `content_operations` holds a page's,
             // where it is read again; at the page ceiling it is refused, and read no more.
             if again {
@@ -1049,7 +1055,7 @@ fn extract_page(
         content.release(forms.held());
         content.charge(
             bytes.saturating_add(forms.held()),
-            cost.saturating_add(interp.form_ops_run),
+            cost.saturating_add(interp.ops_run),
         )?;
         outcome?;
         for form in forms.drawn() {
@@ -1068,7 +1074,7 @@ fn extract_page(
         encoding_dropped_runs = encoding_dropped_runs.saturating_add(interp.dropped_runs);
         font_read_runs = font_read_runs.saturating_add(interp.fallback_runs);
         if interp.dropped_runs > 0 {
-            if let Some(first) = interp.undecodable.first() {
+            if let Some(first) = &interp.undecodable {
                 if encoding_detail.is_empty() {
                     encoding_detail = format!("page {page_number}: {first}");
                 }
@@ -2889,7 +2895,7 @@ pub fn extract_recognized(
     extract_counted(
         doc,
         profile,
-        &crate::budget::ContentBudget::default(),
+        &crate::budget::ContentBudget::for_file(doc.byte_len()),
         Some(recognizer),
         None,
         None,
@@ -2917,7 +2923,7 @@ pub fn extract_rendered(
     extract_counted(
         doc,
         profile,
-        &crate::budget::ContentBudget::default(),
+        &crate::budget::ContentBudget::for_file(doc.byte_len()),
         Some(recognizer),
         Some(renderer),
         None,
@@ -2927,7 +2933,7 @@ pub fn extract_rendered(
 
 /// An image file's one page, read before the page existed: what [`extract_counted`] sets on it
 /// and states as its source.
-struct ImageFile {
+pub(crate) struct ImageFile {
     media_type: &'static str,
     sha256: Sha256Hex,
     words: Vec<crate::recognize::PageWord>,
@@ -3028,7 +3034,7 @@ pub fn extract_image(
     extract_counted(
         &doc,
         profile,
-        &crate::budget::ContentBudget::default(),
+        &crate::budget::ContentBudget::for_file(doc.byte_len()),
         Some(recognizer),
         None,
         Some(file),
@@ -3140,10 +3146,21 @@ pub(crate) fn extract_with_positions(
     doc: &Document,
     profile: &Profile,
 ) -> Result<(ExtractArtifact, RunPositions), EngineError> {
+    extract_with_positions_as(doc, profile, doc.byte_len())
+}
+
+/// [`extract_with_positions`], its pages keeping the text a file of `file_bytes` bytes may keep
+/// ([`crate::budget::KEPT_TEXT_PER_FILE_BYTE`]): `tag` reads its own output so, which may be
+/// smaller than the source it was read from (decision #211).
+pub(crate) fn extract_with_positions_as(
+    doc: &Document,
+    profile: &Profile,
+    file_bytes: usize,
+) -> Result<(ExtractArtifact, RunPositions), EngineError> {
     extract_counted(
         doc,
         profile,
-        &crate::budget::ContentBudget::default(),
+        &crate::budget::ContentBudget::for_file(file_bytes),
         None,
         None,
         None,
@@ -3152,7 +3169,7 @@ pub(crate) fn extract_with_positions(
 
 /// [`extract_with_positions`], charging `content` for the pages it reads: one budget per reading,
 /// which a test can hand in already spent. `image_file` is set by [`extract_image`] alone.
-fn extract_counted(
+pub(crate) fn extract_counted(
     doc: &Document,
     profile: &Profile,
     content: &crate::budget::ContentBudget,
@@ -4459,7 +4476,7 @@ pub(crate) fn per_page_table_diagnostics(
             .with_xobjects(xobjects)
             .with_forms(&resolve, allowance);
         match interp.run(&operations) {
-            Err(_) if interp.form_ops_exhausted => {
+            Err(_) if interp.ops_exhausted => {
                 return Err(crate::budget::page_operations_past_ceiling(page_number))
             }
             outcome => outcome?,
@@ -6829,6 +6846,89 @@ mod tests {
         let mut bytes = Vec::new();
         doc.save_to(&mut bytes).expect("saves");
         bytes
+    }
+
+    /// `pages` pages sharing one deflated stream of `runs` one-byte runs, each in a font named with
+    /// 62 bytes, so a run keeps two (decision #211), and `pad` bytes of a stream nothing reads.
+    fn pages_sharing_runs(pages: usize, runs: usize, pad: usize) -> Vec<u8> {
+        use lopdf::{dictionary, Object, Stream};
+        let name = "N".repeat(62);
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
+        });
+        let text = format!("BT /{name} 10 Tf 72 720 Td {}ET", "(x)Tj ".repeat(runs));
+        let mut stream = Stream::new(dictionary! {}, text.into_bytes());
+        stream.compress().expect("deflates");
+        let content = doc.add_object(stream);
+        doc.add_object(Stream::new(dictionary! {}, vec![b'%'; pad]).with_compression(false));
+        let kids: Vec<Object> = (0..pages)
+            .map(|_| {
+                Object::Reference(doc.add_object(dictionary! {
+                    "Type" => "Page",
+                    "Parent" => pages_id,
+                    "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                    "Resources" => dictionary! {
+                        "Font" => dictionary! { name.as_bytes().to_vec() => font }
+                    },
+                    "Contents" => content,
+                }))
+            })
+            .collect();
+        let count = i64::try_from(pages).expect("few pages");
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => count }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        bytes
+    }
+
+    /// **A page its shown text pushes out of the parallel read is charged the text it keeps once**
+    /// (decision #211).
+    ///
+    /// 20,000 runs are 20,004 operations of the page's own, within what a page read in parallel
+    /// may run, and their bytes and names 78,750 more: the page is left part-way, charged what it
+    /// had kept, and read again alone, charged only past that. Read whole it keeps 40,000. The
+    /// failure this catches: what the parallel read charged charged again by the read alone.
+    #[test]
+    fn a_page_read_again_alone_is_charged_the_text_it_keeps_once() {
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&pages_sharing_runs(1, 20_000, 0), &profile).expect("opens");
+        let budget = crate::budget::ContentBudget::default();
+        extract_counted(&doc, &profile, &budget, None, None, None).expect("reads alone");
+        assert_eq!(budget.kept_so_far(), 40_000);
+    }
+
+    /// **The text a document's pages keep is bounded by the size of its file** (decision #211).
+    ///
+    /// Pages sharing one stream keep its text each time it is read, and a file's size bounds
+    /// none of that. Here each page keeps 24,000, and the file allows between three pages and
+    /// four: three read, and four are refused by the document, whichever page crossed. The
+    /// failure this catches: a reading whose ceiling does not know the file's size.
+    #[test]
+    fn the_text_a_documents_pages_keep_is_bounded_by_its_files_size() {
+        let profile = Profile::default();
+        for (pages, reads) in [(3, true), (4, false)] {
+            let bytes = pages_sharing_runs(pages, 12_000, 3_000);
+            let ceiling = 65_536 + 4 * bytes.len();
+            assert!((72_000..96_000).contains(&ceiling), "{ceiling}");
+            let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+            let outcome = extract_with_positions(&doc, &profile);
+            assert_eq!(outcome.is_ok(), reads, "{pages}");
+            if let Err(e) = outcome {
+                assert!(
+                    matches!(&e, EngineError::ResourceLimit { limit, configured }
+                        if limit.starts_with("text runs the document's pages keep")
+                            && *configured == ceiling.to_string()),
+                    "{e}"
+                );
+            }
+        }
     }
 
     /// **A spent content budget is the document's refusal, ahead of any page's own error**

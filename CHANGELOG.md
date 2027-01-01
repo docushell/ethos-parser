@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207, #208, #209, #210, #214 and #215, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208, #209, #210, #211, #214 and #215, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -172,6 +172,28 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   the page ceiling for 16 s; both are refused in under 1 s. A file refused either way may now name
   another ceiling than it did. A form that page read whole before another pushed it into that pass
   is charged once, when the page is read alone, not also as it is left.
+- **The text a page shows costs operations, and what a document's pages keep is bounded by its
+  file's size** (#211). A string is one operand however long, so #210's count saw nothing of what a
+  page shows, and each run copies its font's name: one string of 3 MB set a glyph a run took 4 GB,
+  and 100,000 runs each carrying a font name of 64 KB, a code whose `ToUnicode` entry is 32,000
+  characters shown 100,000 times, or a 4 MB string a form draws 100 times each went past 6 GB, from
+  files of 1 to 67 KB. Shown text now costs an operation for every 16 bytes its strings hold, decode
+  to past that, and carry as their runs' font names, a space a `TJ` writes counting a byte, and one
+  more for each byte of a string set a glyph a run, charged as it is shown. A page its text takes
+  past 1,048,576 is refused as `resource_limit`, exit 2, and the refusal now ends
+  `, or shown text bytes / 16`. And what a document's pages keep until its artifact is built may be
+  65,536 runs and 4 for each byte of the file, 64 bytes of codes, text and font names counting as a
+  run: pages sharing one stream keep text a file's size does not bound, and 32 of them sharing a
+  stream of 250,000 one-letter strings, 7.6 KB, are refused in 290 MB where they went past 6 GB.
+  Each of 34 such shapes is refused by name in at most about 620 MB. Of 6,222 PDFs of the corpora
+  and fixtures here, the most text one page shows costs 13,101 operations, and the densest document
+  keeps a quarter of what its file allows. What it gives up: a 4.7 KB file showing one 4 MB string,
+  read in 200 MB, is refused; what a file may keep grows with its size, so what one of 250 KB keeps
+  may still take 1.3 to 1.6 GB; and a page copied onto pages that share its stream is refused past a
+  number of copies, 13 of a dense table keeping 49,437 runs. `extract` and Markdown are
+  byte-identical, old build against new, on 7,657 PDFs, and `overlay` on 312 of them. Instructions
+  on 14 large files move by -0.3% to +0.1% and peak memory by noise; one chart page, which its text
+  pushes into the pass that reads pages alone, takes 23% more, under 0.1 s.
 - **A stream cut short by its failed check is counted once** (decision #183).
   `content-stream-check-failed-short` counted a stream, and added the bytes it lost, at every
   reading of it, not once: drawn by two pages it was two streams, and on a page dense enough to be
