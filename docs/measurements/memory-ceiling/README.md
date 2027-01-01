@@ -1354,3 +1354,50 @@ Instructions vary by 0.06% between A and A′. Peak RSS does not rise on any of 
 - No check at all on a struct's field names, which are literals: 1.0 to 1.6 points more off the
   clock at one thread and on saved artifacts, but 27 MiB more peak RSS at one thread, and a
   `#[serde(rename)]` holding a quote would then print a broken artifact.
+
+## 23. A record read back is hashed on the pool, and three smaller costs go
+
+**Run 2027-01-01.** A = `main` at `4e87c316`; B = A with the changes below. Release builds on an
+Apple M4 Pro, interleaved A/B, the lowest of two to four runs each, because another session kept
+the machine busy (one-minute load average 7 to 15). Instructions are the steadier column.
+
+B writes the same bytes, exit code and stderr as A on 1,222 documents: the fixtures,
+opendataloader-bench's 200 and every second of 1,000 PDFs of a web crawl at one thread, and every
+tenth ParseBench-2 document at four. On each, `extract`, `classify`, `markdown --source` and
+`elements --source`, and `markdown`, `html`, `ground` and `elements` on what `extract` wrote.
+`overlay` and `tag` write the same on 476 PDFs.
+
+### What changed
+
+- A record read back checks its fingerprint on the thread pool, as `seal` computes it. §18 left it on
+  one thread for the memory, and gave no time for it. This is that trade taken the other way: about a
+  quarter of the clock for 2.6 MiB a thread. A record of 1,024 nodes or fewer still wakes no pool.
+- `load_font` decodes a font's embedded program once. Its ink metrics, its style and its fallback map
+  each decoded it, so a TrueType program was inflated three times.
+- `check_structure` keeps a set of node ids only where they do not rise. The engine numbers each kind
+  of node upwards, and ids that only rise are distinct. The table check that read that set now looks
+  up the ids its cells name instead.
+- `extract` leaves its record for the exit to free, as `markdown` does.
+
+### Readings
+
+| document | command | wall | instructions | peak RSS |
+| --- | --- | ---: | ---: | ---: |
+| nist-sp-800-53r5 | extract | 1.89 → 1.80 s | −4.6% | 1,422 → 1,375 MiB |
+| nist-sp-800-53r5 | extract, one thread | 6.53 → 6.22 s | −4.5% | 1,372 → 1,334 MiB |
+| nist-sp-800-37r2 | markdown --source, one thread | 2.12 → 2.04 s | −3.3% | 576 → 552 MiB |
+| nist-sp-800-37r2 | markdown artifact.json, two threads | 1.83 → 1.41 s | −3.2% | 651 → 658 MiB |
+| nist-sp-800-37r2 | markdown artifact.json | 1.83 → 1.27 s | −2.6% | **653 → 683 MiB** |
+| nist-sp-800-37r2 | ground artifact.json | 1.94 → 1.39 s | −2.4% | **784 → 814 MiB** |
+
+160 of opendataloader-bench's 200, one thread, all together: `extract` 8.1% fewer instructions,
+`markdown --source` 6.9%, `classify` 8.7%.
+
+### Not done
+
+- One canonical walk in `extract`, hashed as it prints, in place of `seal`'s and the print's: 27%
+  fewer instructions, and 27 to 30% less time at one and two threads, but level to 10% slower at
+  twelve, where the hash no longer runs beside `check_structure`. It also prints before it can
+  refuse: an `/MCID` past 2^53 left 548 KB on stdout at exit 2, where there are none today.
+- The fallback map built only where a code needs it: 2 of those 160 documents do. At most 2.5 to 3.5
+  points more instructions, for a decoded program held as long as its font.

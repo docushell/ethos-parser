@@ -1452,7 +1452,11 @@ fn emit_representation(
                     .map_err(EngineError::from)
             });
             match written {
-                Ok(()) => ExitCode::from(EXTRACTED as u8),
+                Ok(()) => {
+                    // Not freed node by node: the process exits next, as in `run_markdown`.
+                    std::mem::forget(artifact);
+                    ExitCode::from(EXTRACTED as u8)
+                }
                 // `write_stdout`'s words: the library does not know its writer is stdout.
                 Err(EngineError::Io { detail }) => fail(&EngineError::Io {
                     detail: format!("writing to stdout: {detail}"),

@@ -266,6 +266,16 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
+- **A saved artifact is read back in about a quarter less time, and a PDF costs 3 to 9% fewer
+  instructions.** Every command that takes an `extract` artifact checks its fingerprint first, and
+  did so on one thread; it now uses them all. `markdown` on `nist-sp-800-37r2`'s artifact goes from
+  1.83 s to 1.41 s at two threads and 1.27 s at twelve, **for 30 MiB more peak memory at twelve**
+  (653 to 683 MiB) and 7 MiB more at two. Reading a PDF decodes each embedded font program once,
+  where it was decoded up to three times; proves node ids distinct by their order, where it kept a
+  set of them; and `extract` leaves its record for the exit to free. `nist-sp-800-53r5` peaks 38 to
+  47 MiB lower in `extract`. No output moves: `extract`, `classify` and the projections are
+  byte-identical, old build against new, on 1,222 documents, and `overlay` and `tag` on 476.
+  `docs/measurements/memory-ceiling/` §23.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 
