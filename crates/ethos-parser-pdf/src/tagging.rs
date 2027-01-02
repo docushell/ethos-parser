@@ -376,29 +376,32 @@ fn inflate_to_end(input: &[u8], max_output: usize) -> Result<(Vec<u8>, u64), Str
     Ok((out, inflater.total_in()))
 }
 
-/// The most output [`inflated_once`] returns; it holds at most one byte more. A stream that
-/// inflates past it is read both ways, as before, and a bomb is refused from
+/// The most output [`inflated_once`] returns, for a stream of 2 MiB or more. A shorter one's cap is
+/// eight times its own bytes, and never under 256 KiB. One byte past its cap is the most it holds.
+/// A stream that inflates past it is read both ways, and a bomb is refused from
 /// [`deflate_reaches_its_end`]'s 64 KiB scratch.
 ///
-/// Small, because a bomb's try is never charged: its page is refused, and the document's budget
+/// Capped, because a bomb's try is never charged: its page is refused, and the document's budget
 /// counts only the pages it keeps. Tried up to the page's 64 MiB budget, 48 pages sharing one bomb
 /// peaked at 3 GB on one thread, a buffer grown that far by doubling staying in macOS's footprint
-/// once freed. With 12 pages read at once, a 4 MiB cap still peaked about 60 MiB above reading
-/// both ways, a 1 MiB one about 20 MiB, and this one 2-3 MiB. Every such stream of
-/// nist-sp-800-53r5 fits (the largest inflates to 117,500 bytes), as do 5,786 of the 5,802 that
-/// reach their end in 638 benchmark PDFs; the other 16 are read both ways, as before.
+/// once freed. In step with the stream, because a drawing's content is large and inflates about
+/// four times: of 201 content streams past 256 KiB in 1,218 PDFs, 153 fit, and their files run up
+/// to 25% fewer instructions than under a flat 256 KiB. The price is 16 MiB for each page read at
+/// once: 48 pages sharing a 2.2 MB bomb peak at 25 MiB on one thread and 204 MiB on twelve, where
+/// a flat 256 KiB gives 10 and 14 (`docs/measurements/memory-ceiling/` §26).
 ///
 /// A stream the try does not settle costs more than reading both ways alone: the try, up to this
 /// much inflated, is thrown away. For a stream that reaches its end, past the cap or failing only
-/// its check, that is at most half again the two reads: a benchmark page of eight streams of about
-/// 510 KiB runs about 6% more instructions, and 200 pages sharing one 255 KiB stream with a failed
-/// check about 15% more. A cut or corrupt stream, which the raw check refuses after one read,
-/// costs up to twice that read: 200 pages sharing a cut 255 KiB stream run 64-66% more.
-const MAX_INFLATED_ONCE: usize = 256 << 10;
+/// its check, that is at most half again the two reads: 48 pages sharing one that inflates to 15 MiB
+/// and fails its check run 14-17% more instructions. A cut or corrupt stream, which the raw check
+/// refuses after one read, costs about twice that read at most: the same 48 pages, their stream cut
+/// near its end, run 94-103% more, and peak as a bomb's do.
+const MAX_INFLATED_ONCE: usize = 16 << 20;
 
 /// A content stream's bytes from one inflate, where that one settles both of the reader's reads
 /// in `extract::content_operations`: a lone `/FlateDecode` with no `/DecodeParms`, whose zlib
-/// data reaches its end, its check passing, within `max_output` bytes and [`MAX_INFLATED_ONCE`].
+/// data reaches its end, its check passing, within `max_output` bytes and its cap
+/// ([`MAX_INFLATED_ONCE`]).
 ///
 /// Then raw deflate from the same data, two header bytes in, reaches the same end within the same
 /// bytes ([`deflate_reaches_its_end`] finds [`Inflation::Ends`]), and `lopdf`, whose zlib reader is
@@ -413,7 +416,8 @@ pub(crate) fn inflated_once(
     if !matches!(filters, [f] if *f == b"FlateDecode") || stream.dict.get(b"DecodeParms").is_ok() {
         return None;
     }
-    inflate_to_end(&stream.content, max_output.min(MAX_INFLATED_ONCE))
+    let cap = (stream.content.len().saturating_mul(8)).clamp(256 << 10, MAX_INFLATED_ONCE);
+    inflate_to_end(&stream.content, max_output.min(cap))
         .ok()
         .map(|(bytes, _)| bytes)
 }
@@ -4650,15 +4654,16 @@ mod tests {
     fn one_inflate_stands_for_both_reads_only_where_both_agree() {
         let limit = crate::budget::MAX_DECODED_BYTES;
         let whole = deflated(PAGE);
-        // Past the zlib reader's 32 KiB input buffer and the raw check's 64 KiB scratch.
+        // Past the zlib reader's 32 KiB input buffer, the raw check's 64 KiB scratch and the
+        // smallest cap.
         let mut seed = 1u32;
-        let noise: Vec<u8> = (0..200_000)
+        let noise: Vec<u8> = (0..1_000_000)
             .map(|_| {
                 seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
                 (seed >> 16) as u8
             })
             .collect();
-        // 212,000 bytes: past the scratch several times over, within `MAX_INFLATED_ONCE`.
+        // 212,000 bytes: past the scratch several times over, within the smallest cap.
         let repeated = PAGE.repeat(4_000);
         let with = |content: Vec<u8>, key: &str, value: Object| {
             let mut stream = flate_stream(content);
@@ -4781,13 +4786,14 @@ mod tests {
         }
     }
 
-    /// **One inflate returns no more than 256 KiB**, however much of the page's budget is left: a
-    /// stream past it is read both ways, as before. The figure is written out, not read from
-    /// [`MAX_INFLATED_ONCE`], so raising the cap fails here first; its doc gives the measurements.
+    /// **One inflate returns no more than its cap**, however much of the page's budget is left: 256
+    /// KiB, or eight times the stream's own bytes up to 16 MiB. A stream past it is read both ways.
+    /// The figures are written out, not read from [`MAX_INFLATED_ONCE`], so moving any of the three
+    /// fails here first; its doc gives the measurements.
     ///
     /// The failure this catches: a try as large as the budget, which holds up to 64 MiB for every
-    /// page refused for a bomb, a page the document's budget never charges, or a cap that still
-    /// costs a bomb tens of MiB with a dozen pages read at once.
+    /// page refused for a bomb, a page the document's budget never charges, or a small file whose
+    /// bomb costs as much as a large one's.
     #[test]
     fn one_inflate_holds_no_more_than_its_cap() {
         const CAP: usize = 256 << 10;
@@ -4805,6 +4811,35 @@ mod tests {
         );
         let read = crate::budget::decoded(&past, limit).map(|bytes| bytes.len());
         assert_eq!(read.ok(), Some(CAP + 1));
+
+        // Past 256 KiB the cap is eight times the stream's own bytes: noise, then zeros, which
+        // inflates to about seven times them and to about ten.
+        let mut seed = 1u32;
+        let mut mixed: Vec<u8> = (0..100_000)
+            .map(|_| {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (seed >> 16) as u8
+            })
+            .collect();
+        for (len, settled) in [(700_000, true), (1_000_000, false)] {
+            mixed.resize(len, 0);
+            let stream = flate_stream(deflated(&mixed));
+            assert_eq!(len < 8 * stream.content.len(), settled, "{len}: the shape");
+            let once = inflated_once(&stream, &filters, limit);
+            assert_eq!(once.is_some(), settled, "{len}");
+        }
+
+        // And 16 MiB, however large the stream: stored blocks, as many bytes in as out.
+        const CEILING: usize = 16 << 20;
+        for (len, settled) in [(CEILING, true), (CEILING + 1, false)] {
+            use std::io::Write as _;
+            let mut stored =
+                flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+            stored.write_all(&vec![0; len]).expect("deflates");
+            let stream = flate_stream(stored.finish().expect("deflates"));
+            let once = inflated_once(&stream, &filters, limit);
+            assert_eq!(once.is_some(), settled, "{len}");
+        }
     }
 
     /// **The operation limit is checked before each operation is kept** (review 2026-09-25).

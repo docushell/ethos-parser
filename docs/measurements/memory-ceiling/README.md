@@ -1536,3 +1536,66 @@ artifact, which checks the fingerprint it declares, goes from 1.79 to 1.45 s at 
 - The same for the 17 other records a representation holds: no measurable gain.
 - `PdfObjectNumber`, the two-key object inside a tagged locator: it derives `Ord`, so its field
   order is also its sort order.
+
+## 26. A large content stream is inflated once too
+
+**Run 2027-01-02.** A = `main` at `04679635`; B = A with the change below. Apple M4 Pro, release
+builds without a profile, interleaved A/B, one-minute load average about 4.
+
+B writes the same bytes, exit code and stderr as A on the 59 PDFs the change can reach, in `extract`
+at one thread and twelve and in `markdown --source`, and in `extract` on a mixed set of 216.
+
+### What changed
+
+§20 inflates a content stream once where that inflate ends within 256 KiB, and reads a larger one
+both ways after throwing the try away: two whole inflates, after one stopped at 256 KiB, where one
+would do. The cap is now eight times the stream's own bytes, from 256 KiB up to 16 MiB. Of 1,218
+PDFs (opendataloader-bench's 200, 1,000 of a web crawl and the gate corpora), 59 hold 201 content
+streams past 256 KiB, the largest 11.1 MiB. 153 of them now take one inflate; the other 48 inflate
+more than eight times and are read as before.
+
+### Readings
+
+Over the 59 PDFs `extract` runs 6.8% fewer instructions, 50 of them more than 1% fewer and the best
+25.4%. None is slower beyond the noise of a second copy of A. Wall time, the fastest of 9 to 14
+rounds:
+
+| document | command | threads | A | B | |
+| --- | --- | ---: | ---: | ---: | ---: |
+| web 0000388 | extract | 1 | 288 ms | 214 ms | −26% |
+| web 0000388 | extract | 12 | 269 ms | 200 ms | −26% |
+| web 0000388 | markdown --source | 1 | 287 ms | 216 ms | −25% |
+| web 0000972 | extract | 1 | 284 ms | 202 ms | −29% |
+| opendataloader-bench 01030000000141 | extract | 1 | 298 ms | 201 ms | −33% |
+| web 0000683 | extract | 1 | 557 ms | 375 ms | −33% |
+| web 0000683 | extract | 12 | 249 ms | 195 ms | −22% |
+
+A second copy of A was within 3.9% of it in every row. Peak memory on the 59 is level at
+one thread, and at most 17 MiB higher at twelve.
+
+### What it costs
+
+A bomb's try is thrown away, and is now as large as 16 MiB for each page read at once. A 2.3 MB PDF
+of 48 pages sharing one stream that inflates past the page's 64 MiB ceiling is refused as before, in
+the same words:
+
+| threads | A | B |
+| ---: | ---: | ---: |
+| 1 | 10 MiB, 0.77 s | 25 MiB, 1.28 s |
+| 4 | 12 MiB, 0.21 s | 84 MiB, 0.36 s |
+| 12 | 14 MiB, 0.09 s | 204 MiB, 0.15 s |
+
+The highest peak and the fastest time of five runs each. A smaller bomb costs less, its cap being
+eight times its own bytes.
+
+A damaged stream's try is thrown away too. For 48 pages sharing one of 2.2 MB that inflates to 15
+MiB, both engines giving the same answer in every row:
+
+| the stream | threads | A | B |
+| --- | ---: | ---: | ---: |
+| cut near its end | 1 | 9 MiB, 0.58 s | 25 MiB, 1.07 s |
+| cut near its end | 12 | 15 MiB, 0.07 s | 197 MiB, 0.13 s |
+| its check fails | 1 | 1,061 MiB, 2.47 s | 1,052 MiB, 3.07 s |
+| its check fails | 12 | 648 MiB, 0.34 s | 622 MiB, 0.40 s |
+
+Every figure here is from macOS. What Linux's allocator keeps of a freed try was not measured.

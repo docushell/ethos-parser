@@ -353,6 +353,14 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   new, on 415 PDFs. A program that serializes `Node`, `TextRunAttributes`, `PdfLocator` or
   `PdfTaggedLocator` other than through c14n sees their keys in the new order.
   `docs/measurements/memory-ceiling/` §25.
+- **A PDF that is mostly one large drawing reads in 22 to 33% less time.** A page's content stream
+  is inflated once where that inflate fits a cap; past it that try is thrown away and the stream is
+  inflated twice more. The cap was 256 KiB and is now eight times the stream's own bytes, up to 16
+  MiB. The output does not move, and a file without such a stream costs what it did: 59 of 1,218
+  PDFs hold one. What it gives up: a file made to inflate past the page's 64 MiB ceiling, or whose
+  stream is cut short, is refused as before, and can hold 16 MiB for each page read at once while it
+  is: on macOS, 204 MiB at twelve threads where it was 14.
+  `docs/measurements/memory-ceiling/` §26.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 
