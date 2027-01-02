@@ -309,14 +309,16 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   47 MiB lower in `extract`. No output moves: `extract`, `classify` and the projections are
   byte-identical, old build against new, on 1,222 documents, and `overlay` and `tag` on 476.
   `docs/measurements/memory-ceiling/` §23.
-- **A release's engine is built by profile, and takes 16 to 18% less time on a large PDF at one to
-  four threads**, and 1 to 9% less at twelve, where the clock is unsteady. `ci/release-artifacts.sh`
-  builds the engine instrumented, runs it over the gate corpus and the small fixtures, and builds it
-  again from the counts; the packaged engine must write what the instrumented one did. Over PDFs it
-  was not trained on, `extract` costs 9 to 16% fewer instructions, and over large office files 6%
-  fewer. No output moves: byte-identical to the plain build on 1,222 documents. Two builds of one
-  commit no longer give one binary, and a build from source with `cargo build --release` has no
-  profile. Read on Apple silicon only. `docs/measurements/memory-ceiling/` §24.
+- **A release's engine is built by profile, and reads a large PDF in 9 to 15% less time on Linux, 10
+  to 13% on Windows and 16 to 18% on Apple silicon**, at one to four threads. At twelve, on Apple
+  silicon, it is 1 to 9%, where the clock is unsteady. On an Intel Mac the fastest times are lower
+  too, on machines too unsteady to say by how much. `ci/release-artifacts.sh` builds the engine
+  instrumented, runs it over the gate corpus and the small fixtures, and builds it again from the
+  counts; the packaged engine must write what the instrumented one did. Over PDFs it was not trained
+  on, `extract` costs 9 to 16% fewer instructions, and over large office files 6% fewer, both read
+  on Apple silicon only. No output moves: byte-identical to the plain build on 1,222 documents. Two
+  builds of one commit no longer give one binary, and a build from source with
+  `cargo build --release` has no profile. `docs/measurements/memory-ceiling/` §24.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 

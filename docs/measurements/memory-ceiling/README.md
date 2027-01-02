@@ -1444,6 +1444,31 @@ scan, about 6% on 62 million instructions. Of the office files the `.pptx` costs
 `locate` costs 21.7% fewer instructions, `grounding-check` 0.6% fewer and 200 `tools/list` requests to
 `mcp` 0.5% fewer. `verify` hands its work to a separate program.
 
+### On Linux, Windows and an Intel Mac
+
+**Run 2027-01-02** (run 53251931460), on two of GitHub's standard four-CPU machines for each system.
+B is the engine the trial release packaged for that system at `62d9aee0` (run 53241930183); A is the
+same source, built on the machine without a profile. The fastest wall of 12 to 14 rounds each on
+Linux and Windows and of 5 and 6 on the Intel Macs, first machine then second. A and B wrote the
+same bytes on every file.
+
+| file | command | threads | Linux | Windows | Intel Mac |
+| --- | --- | ---: | ---: | ---: | ---: |
+| nist-sp-800-53r5 | extract | 1 | −13.8%, −13.1% | −12.1%, −11.7% | −6.1%, −13.8% |
+| nist-sp-800-53r5 | extract | 2 | −12.1%, −11.4% | −12.5%, −11.2% | −20.5%, −7.9% |
+| nist-sp-800-53r5 | extract | 4 | −14.8%, −9.1% | −11.8%, −10.2% | −12.4%, −3.3% |
+| nist-sp-800-53r5 | markdown --source | 1 | −11.2%, −8.2% | −8.9%, −9.3% | −6.5%, −6.7% |
+| nist-sp-800-63b | extract | 1 | −13.0%, −12.1% | −10.4%, −11.6% | −10.7%, −13.1% |
+| cfpb-home-loan-toolkit | extract | 1 | −12.2%, −9.5% | −9.5%, −9.5% | −10.9%, −6.6% |
+| a large docx | extract | 1 | −4.0%, −2.2% | −1.7%, −5.4% | −4.1%, −7.8% |
+| a large rtf | extract | 1 | −5.7%, −6.3% | −12.6%, −12.0% | −7.7%, −9.6% |
+| *A against a copy of itself, at worst* | | | *2.0%* | *1.4%* | *8.1%* |
+
+The last row is the noise: every round also timed a second copy of A. No file here was trained on.
+The PDFs are the Ethos oracle's corpus, and the office files are written from the text of
+`nist-sp-800-171r3`. The docx is close to the noise. On the Intel Macs every fastest time is lower,
+by an amount the noise does not settle, and the docx was slower at the median.
+
 ### What the engine is trained on decides who pays
 
 Code a profile never counted is compiled for size. Trained on the gate corpus alone, which is all
@@ -1466,6 +1491,4 @@ the last one's recipe, trained again.
 
 ### Not measured
 
-Speed on Linux, on Windows and on an Intel Mac. The engines themselves were built, trained and run
-there: in a trial of the release workflow on 2027-01-01 (run 53137330330) all four runners packaged
-theirs and gave one fingerprint.
+Instructions and peak memory off Apple silicon, and more than four threads there.
