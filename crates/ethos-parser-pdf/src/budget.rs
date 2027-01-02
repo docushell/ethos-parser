@@ -183,10 +183,11 @@ pub(crate) fn content_past_ceiling(what: String) -> EngineError {
 /// **One per reading, not one per document**: a library caller extracting twice from one
 /// `Document` reads it twice, and is not charged for the first reading on the second.
 ///
-/// **Charged when a page is read whole**, never in part, and a page that starts after the budget
-/// is spent stops at once. Pages run in parallel, so which page crossed is timing; that the
-/// document crosses is not — a page stops early only once the budget is already spent — so the
-/// refusal, [`ContentBudget::refusal`], names the document and never a page.
+/// **Charged when a page is read whole**, or for its content that fails
+/// ([`crate::extract::content_operations`]), and a page that starts after the budget is spent stops
+/// at once. Pages run in parallel, so which page crossed is timing; that the document crosses is
+/// not — a page stops early only once the budget is already spent — so the refusal,
+/// [`ContentBudget::refusal`], names the document and never a page.
 ///
 /// **A page left to be read again alone is held apart** ([`ContentBudget::set_aside`]): what it
 /// decoded counts toward the byte ceiling at once, on its own tally, so the parallel read stops

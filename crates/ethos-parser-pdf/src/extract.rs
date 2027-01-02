@@ -4952,7 +4952,8 @@ pub(crate) fn content_operations(
     // Streams that fail are charged here, ahead of their error, what they decoded to and, once
     // tokenised, what they cost: decision #197 reads on past a page that fails, so pages sharing
     // one stream that fails would otherwise decode it past every document ceiling. A stream that
-    // fails in the tokeniser is charged its bytes alone, which its tokens cannot outnumber.
+    // fails in the tokeniser is charged its bytes alone, which its tokens cannot outnumber, and
+    // one that fails as it is decoded what its checks read and what they decoded.
     match &read {
         Err(_) => budget.charge(spent.0, spent.1)?,
         // Streams past `limit` read again alone are charged then: held apart until that reading,
@@ -5042,10 +5043,13 @@ fn read_content_operations(
                 };
                 &decoded_before
             };
+            // Kept only if this stream fails: read whole, it is charged what it decoded to, below.
+            spent.0 += input.len();
             let reached = if filters[at] == b"FlateDecode" {
-                crate::tagging::deflate_reaches_its_end(input, remaining)
+                crate::tagging::deflate_reaches_its_end(input, remaining, &mut spent.0)
             } else if filters[at] == b"LZWDecode" {
-                crate::tagging::lzw_reaches_its_end(input, remaining, early_change(stream))
+                let early = early_change(stream);
+                crate::tagging::lzw_reaches_its_end(input, remaining, early, &mut spent.0)
             } else {
                 // `CHECKED_FILTERS` holds the third arm, and only the third.
                 crate::tagging::ascii85_reaches_its_end(input).map(|()| Inflation::Ends)
@@ -7117,6 +7121,165 @@ mod tests {
         let (e, spent) = read(&page_drawing(&[b"/Fm Do"], b"0 w ]"));
         assert!(e.contains(", form 2 0 R: byte 4"), "{e}");
         assert_eq!(spent, (6 + 5, 1));
+    }
+
+    /// `plain` deflated, every byte of it flushed, with no end: cut there, or corrupt with
+    /// `after`, it inflates to exactly `plain` first.
+    fn deflated_without_an_end(plain: &[u8], after: &[u8]) -> Vec<u8> {
+        use std::io::Write;
+        let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+        zlib.write_all(plain).expect("deflates");
+        zlib.flush().expect("flushes");
+        [zlib.get_ref(), after].concat()
+    }
+
+    /// **A stream that fails as it is decoded is charged what was read and decoded to find out.**
+    ///
+    /// Decision #197 fails such a page alone and reads on, so uncharged, a small file of a
+    /// thousand pages sharing one is inflated a thousand times. The failure this catches: any of
+    /// the three checks, or a filter after them, failing for nothing; or a stream that reads
+    /// charged here as well as by the caller that keeps it.
+    #[test]
+    fn a_stream_that_fails_as_it_is_decoded_is_charged() {
+        use crate::budget::{ContentBudget, MAX_DECODED_BYTES, MAX_PAGE_OPERATIONS};
+        use std::io::Write;
+        const WHOLE: usize = 1_000_000;
+        let blanks = vec![b' '; WHOLE];
+        let deflated = |plain: &[u8]| {
+            let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::best());
+            zlib.write_all(plain).expect("deflates");
+            zlib.finish().expect("deflates")
+        };
+        let cut = deflated_without_an_end(&blanks, b"");
+        let lzw = weezl::encode::Encoder::with_tiff_size_switch(weezl::BitOrder::Msb, 8)
+            .encode(&blanks)
+            .expect("encodes");
+        let read = |filters: &[&str], content: &[u8]| {
+            let names = filters.iter().map(|f| lopdf::Object::Name((*f).into()));
+            let mut doc = lopdf::Document::with_version("1.7");
+            let id = doc.add_object(lopdf::Stream::new(
+                lopdf::dictionary! { "Filter" => names.collect::<Vec<_>>() },
+                content.to_vec(),
+            ));
+            let budget = ContentBudget::default();
+            let limit = MAX_PAGE_OPERATIONS;
+            let read = content_operations(&doc, "page 1", vec![id], limit, &budget, false);
+            (read.map(|o| o.map(|(_, bytes, _)| bytes)), budget.spent())
+        };
+
+        let flate = "FlateDecode";
+        let cases: [(&str, &[&str], Vec<u8>, usize); 7] = [
+            ("cut", &[flate], cut.clone(), WHOLE),
+            // A block of the type deflate reserves.
+            (
+                "corrupt",
+                &[flate],
+                deflated_without_an_end(&blanks, &[7]),
+                WHOLE,
+            ),
+            (
+                "past the page's ceiling",
+                &[flate],
+                deflated(&vec![b' '; MAX_DECODED_BYTES + 1]),
+                MAX_DECODED_BYTES,
+            ),
+            (
+                "cut, as LZW",
+                &["LZWDecode"],
+                lzw[..lzw.len() - 2].to_vec(),
+                WHOLE,
+            ),
+            // Scanned, and decoded to nothing.
+            (
+                "broken, as ASCII85",
+                &["ASCII85Decode"],
+                [blanks.as_slice(), b"\x7f!!"].concat(),
+                0,
+            ),
+            ("cut inside another", &[flate, flate], deflated(&cut), WHOLE),
+            (
+                "before a filter that is not read",
+                &[flate, "DCTDecode"],
+                deflated(&blanks),
+                WHOLE,
+            ),
+        ];
+        for (label, filters, content, decoded) in cases {
+            let (read, (bytes, cost)) = read(filters, &content);
+            read.expect_err(label);
+            let least = content.len() + decoded.saturating_sub(1 << 16);
+            let most = content.len() + decoded + (1 << 17);
+            let bytes = usize::try_from(bytes).expect("64-bit");
+            assert!((least..=most).contains(&bytes), "{label}: {bytes}");
+            assert_eq!(cost, 0, "{label}");
+        }
+
+        let (sound, spent) = read(&[flate], &deflated(&blanks));
+        assert_eq!(sound.expect("reads"), Some(WHOLE));
+        assert_eq!(spent, (0, 0), "the caller that keeps it charges it");
+
+        // Decoded whole and refused by the tokeniser, its bytes alone: not its checks' too.
+        let (read, spent) = read(&[flate, flate], &deflated(&deflated(b"0 w ]")));
+        read.expect_err("does not tokenise");
+        assert_eq!(spent, (5, 0));
+    }
+
+    /// **Pages sharing a stream that fails as it is decoded stop at the document's ceiling**,
+    /// whether the stream fails its page alone or refuses the document.
+    ///
+    /// The failure this catches: every page inflating it, however many there are.
+    #[test]
+    fn pages_sharing_a_stream_that_does_not_decode_stop_at_the_documents_ceiling() {
+        use crate::budget::{ContentBudget, MAX_DECODED_BYTES, MAX_DOCUMENT_CONTENT_BYTES};
+        use lopdf::{dictionary, Object};
+        let profile = Profile::default();
+        let alone = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("one thread");
+        for blanks in [MAX_DECODED_BYTES - (1 << 20), MAX_DECODED_BYTES + (1 << 20)] {
+            let mut doc = lopdf::Document::with_version("1.7");
+            let pages = doc.new_object_id();
+            let content = doc.add_object(lopdf::Stream::new(
+                dictionary! { "Filter" => "FlateDecode" },
+                deflated_without_an_end(&vec![b' '; blanks], b""),
+            ));
+            let kids: Vec<Object> = (0..40)
+                .map(|_| {
+                    Object::Reference(doc.add_object(dictionary! {
+                        "Type" => "Page",
+                        "Parent" => pages,
+                        "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+                        "Contents" => content,
+                    }))
+                })
+                .collect();
+            doc.objects.insert(
+                pages,
+                Object::Dictionary(
+                    dictionary! { "Type" => "Pages", "Kids" => kids, "Count" => 40 },
+                ),
+            );
+            let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+            doc.trailer.set("Root", catalog);
+            let mut bytes = Vec::new();
+            doc.save_to(&mut bytes).expect("saves");
+            let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+
+            let budget = ContentBudget::default();
+            let e = alone
+                .install(|| extract_counted(&doc, &profile, &budget, None, None, None))
+                .expect_err("refused");
+            assert!(
+                matches!(&e, EngineError::ResourceLimit { limit, .. }
+                    if limit == "decoded content bytes in the document's pages"),
+                "{e}"
+            );
+            // The page that crosses is the last one read.
+            let (spent, _) = budget.spent();
+            let page = u64::try_from(MAX_DECODED_BYTES + (1 << 20)).expect("64-bit");
+            assert!(spent <= MAX_DOCUMENT_CONTENT_BYTES + page, "{spent}");
+        }
     }
 
     /// **A page whose content decodes and then fails as it runs is still charged.**

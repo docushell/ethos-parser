@@ -381,14 +381,14 @@ fn inflate_to_end(input: &[u8], max_output: usize) -> Result<(Vec<u8>, u64), Str
 /// A stream that inflates past it is read both ways, and a bomb is refused from
 /// [`deflate_reaches_its_end`]'s 64 KiB scratch.
 ///
-/// Capped, because a bomb's try is never charged: its page is refused, and the document's budget
-/// counts only the pages it keeps. Tried up to the page's 64 MiB budget, 48 pages sharing one bomb
-/// peaked at 3 GB on one thread, a buffer grown that far by doubling staying in macOS's footprint
-/// once freed. In step with the stream, because a drawing's content is large and inflates about
-/// four times: of 201 content streams past 256 KiB in 1,218 PDFs, 153 fit, and their files run up
-/// to 25% fewer instructions than under a flat 256 KiB. The price is 16 MiB for each page read at
-/// once: 48 pages sharing a 2.2 MB bomb peak at 25 MiB on one thread and 204 MiB on twelve, where
-/// a flat 256 KiB gives 10 and 14 (`docs/measurements/memory-ceiling/` §26).
+/// Capped, because a bomb's try is never charged: the document's budget counts the check that
+/// refuses the bomb, not the try before it. Tried up to the page's 64 MiB budget, 48 pages sharing
+/// one bomb peaked at 3 GB on one thread, a buffer grown that far by doubling staying in macOS's
+/// footprint once freed. In step with the stream, because a drawing's content is large and inflates
+/// about four times: of 201 content streams past 256 KiB in 1,218 PDFs, 153 fit, and their files
+/// run up to 25% fewer instructions than under a flat 256 KiB. The price is 16 MiB for each page
+/// read at once: 48 pages sharing a 2.2 MB bomb peak at 25 MiB on one thread and 204 MiB on twelve,
+/// where a flat 256 KiB gives 10 and 14 (`docs/measurements/memory-ceiling/` §26).
 ///
 /// A stream the try does not settle costs more than reading both ways alone: the try, up to this
 /// much inflated, is thrown away. For a stream that reaches its end, past the cap or failing only
@@ -471,9 +471,12 @@ pub(crate) enum Inflation {
 /// costs no memory past the scratch, but inflating 64 MiB of source to 64 GiB costs a minute.
 /// Before this check refuses a bomb, [`inflated_once`] may have tried it, holding no more than one
 /// byte past [`MAX_INFLATED_ONCE`] of it.
+///
+/// `decoded` gains every byte inflated, however this ends: what a stream that fails is charged.
 pub(crate) fn deflate_reaches_its_end(
     input: &[u8],
     max_output: usize,
+    decoded: &mut usize,
 ) -> Result<Inflation, String> {
     use flate2::{Decompress, FlushDecompress, Status};
 
@@ -494,9 +497,9 @@ pub(crate) fn deflate_reaches_its_end(
         } else {
             FlushDecompress::None
         };
-        let status = inflater
-            .decompress(remaining, &mut scratch, flush)
-            .map_err(|e| format!("the deflate data is corrupt: {e}"))?;
+        let status = inflater.decompress(remaining, &mut scratch, flush);
+        *decoded += usize::try_from(inflater.total_out() - before_out).unwrap_or(scratch.len());
+        let status = status.map_err(|e| format!("the deflate data is corrupt: {e}"))?;
         if usize::try_from(inflater.total_out()).map_or(true, |out| out > max_output) {
             return Ok(Inflation::PastLimit);
         }
@@ -583,11 +586,12 @@ fn zlib_keeps(input: &[u8], max_output: usize) -> Option<usize> {
 ///
 /// Padding bytes after the end-of-data code are not refused — `weezl` says `Done` at the code and
 /// the bytes after it lose nothing, the same leniency the deflate check keeps for bytes after the
-/// deflate data.
+/// deflate data. `decoded` gains every byte decoded, as there.
 pub(crate) fn lzw_reaches_its_end(
     input: &[u8],
     max_output: usize,
     early_change: bool,
+    decoded: &mut usize,
 ) -> Result<Inflation, String> {
     use weezl::decode::Decoder;
     use weezl::{BitOrder, LzwStatus};
@@ -608,6 +612,7 @@ pub(crate) fn lzw_reaches_its_end(
         let result = decoder.decode_bytes(&input[consumed..], &mut scratch);
         consumed += result.consumed_in;
         produced += result.consumed_out;
+        *decoded += result.consumed_out;
         if produced > max_output {
             return Ok(Inflation::PastLimit);
         }
@@ -954,7 +959,7 @@ pub(crate) fn read_as_rendered(bytes: &[u8], t: &Tokenised, ends: &[usize]) -> R
             b"AHx" | b"ASCIIHexDecode" => text.ends_with(b">"),
             b"A85" | b"ASCII85Decode" => text.ends_with(b"~>"),
             b"Fl" | b"FlateDecode" => {
-                match deflate_reaches_its_end(raw, crate::budget::MAX_DECODED_BYTES) {
+                match deflate_reaches_its_end(raw, crate::budget::MAX_DECODED_BYTES, &mut 0) {
                     // Decision #183's third outcome answers this question the same way the first
                     // does: the question here is where the data ENDS, so that the `EI` window can
                     // be trusted, and both outcomes found the same end. Whether the check over
@@ -4598,15 +4603,16 @@ mod tests {
     #[test]
     fn the_readers_flate_check_refuses_a_loss_and_nothing_lopdf_reads_whole() {
         let whole = deflated(PAGE);
-        deflate_reaches_its_end(&whole, crate::budget::MAX_DECODED_BYTES)
+        deflate_reaches_its_end(&whole, crate::budget::MAX_DECODED_BYTES, &mut 0)
             .expect("a whole stream reaches its end");
-        deflate_reaches_its_end(&[], crate::budget::MAX_DECODED_BYTES)
+        deflate_reaches_its_end(&[], crate::budget::MAX_DECODED_BYTES, &mut 0)
             .expect("zero bytes are no stream to inflate");
 
         // Four bytes of Adler-32 end the stream, so a cut of five or more reaches the data.
         for keep in [whole.len() - 5, whole.len() / 2, 3, 1] {
             let cut = &whole[..keep];
-            let e = deflate_reaches_its_end(cut, crate::budget::MAX_DECODED_BYTES).unwrap_err();
+            let e =
+                deflate_reaches_its_end(cut, crate::budget::MAX_DECODED_BYTES, &mut 0).unwrap_err();
             assert!(e.contains("without reaching its end"), "{keep}: {e}");
             let lenient = flate_stream(cut.to_vec()).decompressed_content();
             assert!(
@@ -4619,7 +4625,8 @@ mod tests {
         // BTYPE 11 is reserved (RFC 1951 §3.2.3): the first block is corrupt.
         let mut corrupt = whole.clone();
         corrupt[2] |= 0b110;
-        let e = deflate_reaches_its_end(&corrupt, crate::budget::MAX_DECODED_BYTES).unwrap_err();
+        let e = deflate_reaches_its_end(&corrupt, crate::budget::MAX_DECODED_BYTES, &mut 0)
+            .unwrap_err();
         assert!(e.contains("corrupt"), "{e}");
         assert_eq!(
             flate_stream(corrupt).decompressed_content().unwrap(),
@@ -4630,7 +4637,7 @@ mod tests {
         let mut wrong_check = whole.clone();
         let last = wrong_check.len() - 1;
         wrong_check[last] ^= 0xff;
-        deflate_reaches_its_end(&wrong_check, crate::budget::MAX_DECODED_BYTES)
+        deflate_reaches_its_end(&wrong_check, crate::budget::MAX_DECODED_BYTES, &mut 0)
             .expect("a failed check loses no content");
         assert_eq!(
             flate_stream(wrong_check).decompressed_content().unwrap(),
@@ -4639,7 +4646,7 @@ mod tests {
 
         let mut trailing = whole;
         trailing.extend_from_slice(b"\r\n");
-        deflate_reaches_its_end(&trailing, crate::budget::MAX_DECODED_BYTES)
+        deflate_reaches_its_end(&trailing, crate::budget::MAX_DECODED_BYTES, &mut 0)
             .expect("bytes after the data lose no content");
         assert_eq!(flate_stream(trailing).decompressed_content().unwrap(), PAGE);
     }
@@ -4779,7 +4786,7 @@ mod tests {
                 "{label}: lopdf reads the same bytes"
             );
             assert_eq!(
-                deflate_reaches_its_end(&stream.content, limit),
+                deflate_reaches_its_end(&stream.content, limit, &mut 0),
                 Ok(Inflation::Ends),
                 "{label}: and the raw check reaches the end"
             );
@@ -4806,7 +4813,7 @@ mod tests {
         assert_eq!(inflated_once(&past, &filters, limit), None);
         // Read both ways instead, it decodes whole, as it did before one inflate stood for both.
         assert_eq!(
-            deflate_reaches_its_end(&past.content, limit),
+            deflate_reaches_its_end(&past.content, limit, &mut 0),
             Ok(Inflation::Ends)
         );
         let read = crate::budget::decoded(&past, limit).map(|bytes| bytes.len());
@@ -4873,11 +4880,11 @@ mod tests {
     fn the_flate_check_stops_past_its_limit_without_calling_the_stream_cut() {
         let whole = deflated(PAGE);
         assert_eq!(
-            deflate_reaches_its_end(&whole, PAGE.len()).expect("whole"),
+            deflate_reaches_its_end(&whole, PAGE.len(), &mut 0).expect("whole"),
             Inflation::Ends
         );
         assert_eq!(
-            deflate_reaches_its_end(&whole, PAGE.len() / 2).expect("not a loss"),
+            deflate_reaches_its_end(&whole, PAGE.len() / 2, &mut 0).expect("not a loss"),
             Inflation::PastLimit
         );
     }
