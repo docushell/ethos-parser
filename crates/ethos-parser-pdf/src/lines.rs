@@ -10,9 +10,14 @@
 //! categories the labels under them (decision #106). A line, a mark or a run the page clips away is
 //! not read (decision #105).
 
+use std::cmp::Reverse;
+use std::collections::BinaryHeap;
+
 use ethos_parser_core::{EngineError, IdAllocator};
 
-use crate::charts::{chart_table, hypot_floor, is_year, labels, number, title, Label, Value};
+use crate::charts::{
+    chart_table, hypot_floor, is_year, labels, number, title, Label, Value, SAME_EDGE,
+};
 use crate::tables::{DetectedTable, QuantRect};
 use crate::text_state::Fill;
 use crate::tracks::TrackRun;
@@ -298,22 +303,144 @@ fn chained(strokes: &[Stroke]) -> Vec<Stroke> {
         })
         .collect();
     order.sort_by_key(|s| s.points[0]);
+    let mut ends = Ends::of(&order);
     let mut out: Vec<Stroke> = Vec::new();
-    for s in order {
-        let start = s.points[0];
-        match out.iter_mut().find(|o| {
-            o.colour.same(s.colour)
-                && o.points.last().is_some_and(|&e| {
-                    (e.0 - start.0).abs() <= crate::charts::SAME_EDGE
-                        && (e.1 - start.1).abs() <= crate::charts::SAME_EDGE
-                })
-                && s.points[1].0 > start.0
-        }) {
-            Some(o) => o.points.extend(&s.points[1..]),
-            None => out.push(s),
-        }
+    for (k, s) in order.into_iter().enumerate() {
+        let (start, end) = (s.points[0], s.points[s.points.len() - 1]);
+        let joined = if s.points[1].0 > start.0 {
+            ends.near(s.colour, start)
+        } else {
+            None
+        };
+        let line = match joined {
+            Some(o) => {
+                out[o].points.extend(&s.points[1..]);
+                o
+            }
+            None => {
+                out.push(s);
+                out.len() - 1
+            }
+        };
+        ends.reach(line, k, end.0);
     }
     out
+}
+
+/// Where the lines joined so far end, asked for the first of them to end where a stroke starts
+/// ([`chained`]), the strokes asked from left to right. Every stroke ends a line at most once, so
+/// the lines are held at their last strokes' ends, sorted by colour and height, under a tree
+/// that gives the first line of any stretch of them: reading every line for every stroke was
+/// quadratic in a page's strokes.
+struct Ends {
+    /// Every stroke's colour, the height it ends at, and its place from left to right, sorted.
+    heights: Vec<(Fill, i64, usize)>,
+    /// Each stroke's place in `heights`.
+    places: Vec<usize>,
+    /// The first line ending at each place of `heights`, [`NONE`] where none does, from
+    /// `heights.len()` on; before them, at `i`, the first of the lines at `2 * i` and
+    /// `2 * i + 1`.
+    first: Vec<usize>,
+    /// Where each line ends: how far right, and its last stroke's place in `heights`.
+    lines: Vec<(i64, usize)>,
+    /// The lines ending too far right of every stroke asked so far to be held, the leftmost first.
+    ahead: BinaryHeap<Reverse<(i64, usize)>>,
+}
+
+/// No line, after every line.
+const NONE: usize = usize::MAX;
+
+impl Ends {
+    /// The ends of `order`'s strokes, no line ending at any of them yet.
+    fn of(order: &[Stroke]) -> Self {
+        let mut heights: Vec<(Fill, i64, usize)> = order
+            .iter()
+            .zip(0..)
+            .map(|(s, k)| (s.colour, s.points[s.points.len() - 1].1, k))
+            .collect();
+        heights.sort_unstable();
+        let mut places = vec![0; order.len()];
+        for (place, &(_, _, k)) in heights.iter().enumerate() {
+            places[k] = place;
+        }
+        Ends {
+            first: vec![NONE; 2 * heights.len()],
+            heights,
+            places,
+            lines: Vec::new(),
+            ahead: BinaryHeap::new(),
+        }
+    }
+
+    /// The first line of `colour` ending within [`SAME_EDGE`] of `start` each way, where no
+    /// stroke asked before started right of it.
+    fn near(&mut self, colour: Fill, start: (i64, i64)) -> Option<usize> {
+        while let Some(&Reverse((x, line))) = self.ahead.peek() {
+            if x > start.0 + SAME_EDGE {
+                break;
+            }
+            self.ahead.pop();
+            self.hold(self.lines[line].1, line);
+        }
+        if !colour.same(colour) {
+            return None; // a colour this reader does not know is no line's
+        }
+        let (top, foot) = (start.1 - SAME_EDGE, start.1 + SAME_EDGE);
+        let lo = self.heights.partition_point(|h| (h.0, h.1) < (colour, top));
+        let hi = self
+            .heights
+            .partition_point(|h| (h.0, h.1) <= (colour, foot));
+        loop {
+            let line = self.first_of(lo, hi);
+            let &(x, place) = self.lines.get(line)?;
+            if x >= start.0 - SAME_EDGE {
+                return Some(line);
+            }
+            // Left of this stroke's start, so of every later one's: never read again.
+            self.hold(place, NONE);
+        }
+    }
+
+    /// `line` ends at stroke `k`'s end, `x` to the right, and no longer where it ended.
+    fn reach(&mut self, line: usize, k: usize, x: i64) {
+        let end = (x, self.places[k]);
+        if line == self.lines.len() {
+            self.lines.push(end);
+        } else {
+            let (_, before) = std::mem::replace(&mut self.lines[line], end);
+            self.hold(before, NONE);
+        }
+        self.ahead.push(Reverse((x, line)));
+    }
+
+    /// Holds `line` at `place`.
+    fn hold(&mut self, place: usize, line: usize) {
+        let mut i = self.heights.len() + place;
+        self.first[i] = line;
+        while i > 1 {
+            i /= 2;
+            self.first[i] = self.first[2 * i].min(self.first[2 * i + 1]);
+        }
+    }
+
+    /// The first line held from `lo` to before `hi`, or [`NONE`].
+    fn first_of(&self, lo: usize, hi: usize) -> usize {
+        let (mut lo, mut hi) = (lo + self.heights.len(), hi + self.heights.len());
+        let mut first = NONE;
+        while lo < hi {
+            if lo % 2 == 1 {
+                first = first.min(self.first[lo]);
+                lo += 1;
+            }
+            if hi % 2 == 1 {
+                hi -= 1;
+                first = first.min(self.first[hi]);
+            }
+            lo /= 2;
+            hi /= 2;
+        }
+        first
+    }
 }
 
 fn series(strokes: &[Stroke], marks: &[Mark]) -> (Vec<Series>, Vec<Mark>) {
@@ -1111,6 +1238,103 @@ mod tests {
         assert_eq!((t[0].rows, t[0].columns), (6, 2));
         assert_eq!(cell(&t[0], 1, 1).as_deref(), Some("4.1"));
         assert_eq!(cell(&t[0], 5, 1).as_deref(), Some("5.7"));
+    }
+
+    /// [`chained`] as it read every line joined so far for each stroke, before the lines were
+    /// held by where they end: each stroke's line, and how many lines it could have joined.
+    fn chained_pair_by_pair(strokes: &[Stroke]) -> (Vec<Stroke>, Vec<usize>) {
+        let mut order: Vec<Stroke> = strokes
+            .iter()
+            .filter(|s| s.points.len() >= 2)
+            .cloned()
+            .collect();
+        for s in &mut order {
+            if s.points.windows(2).all(|w| w[1].0 < w[0].0) {
+                s.points.reverse();
+            }
+        }
+        order.sort_by_key(|s| s.points[0]);
+        let (mut out, mut choices): (Vec<Stroke>, Vec<usize>) = (Vec::new(), Vec::new());
+        for s in order {
+            let start = s.points[0];
+            let mut ending = out.iter_mut().filter(|o| {
+                let &(x, y) = o.points.last().expect("a line has points");
+                o.colour.same(s.colour)
+                    && (x - start.0).abs() <= SAME_EDGE
+                    && (y - start.1).abs() <= SAME_EDGE
+                    && s.points[1].0 > start.0
+            });
+            match ending.next() {
+                Some(o) => {
+                    choices.push(1 + ending.count());
+                    o.points.extend(&s.points[1..]);
+                }
+                None => {
+                    choices.push(0);
+                    out.push(s);
+                }
+            }
+        }
+        (out, choices)
+    }
+
+    /// **Held by where they end, lines are joined as reading every one for each stroke joined
+    /// them**: strokes of two points to four, a few colours and one this reader does not know,
+    /// between places a point apart give or take the tolerance and a quantum past it, so a stroke
+    /// starts just near enough to several lines' ends and just too far from others, and lines end
+    /// left of every stroke to come and right of many.
+    #[test]
+    fn lines_held_by_their_ends_join_as_pair_by_pair_they_did() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        let colours = [
+            rgb(0, 0, 900),
+            rgb(0, 0, 900),
+            rgb(900, 0, 0),
+            Fill::UNKNOWN,
+        ];
+        let (mut read, mut alone, mut chosen) = (0, 0, 0);
+        for round in 0..600 {
+            let n = 1 + round / 4;
+            let (across, down) = (2 + next(12), 1 + next(5));
+            let strokes: Vec<Stroke> = (0..n)
+                .map(|_| {
+                    let mut place = |cells: usize| {
+                        100 * next(cells) as i64 + [-51, -50, -1, 0, 0, 1, 50, 51][next(8)]
+                    };
+                    let mut points: Vec<(i64, i64)> =
+                        (0..4).map(|_| (place(across), place(down))).collect();
+                    points.truncate([1, 2, 2, 2, 2, 3, 4][next(7)]);
+                    // Most run to the right, and some of those are stroked from the right end.
+                    match next(4) {
+                        0 => {}
+                        1 => points.sort_unstable_by_key(|p| Reverse(*p)),
+                        _ => points.sort_unstable(),
+                    }
+                    Stroke {
+                        points,
+                        colour: colours[next(colours.len())],
+                    }
+                })
+                .collect();
+            let (lines, choices) = chained_pair_by_pair(&strokes);
+            let plain = |lines: Vec<Stroke>| -> Vec<(Fill, Vec<(i64, i64)>)> {
+                lines.into_iter().map(|l| (l.colour, l.points)).collect()
+            };
+            assert_eq!(plain(chained(&strokes)), plain(lines), "{strokes:?}");
+            read += choices.len();
+            alone += choices.iter().filter(|&&c| c == 0).count();
+            chosen += choices.iter().filter(|&&c| c > 1).count();
+        }
+        assert!(
+            alone > read / 10 && alone < read * 9 / 10 && chosen > read / 20,
+            "{alone} alone and {chosen} of several, of {read}"
+        );
     }
 
     /// **Every number a chart prints is some point's** (decision #89): two lines each set their

@@ -37,6 +37,7 @@
 //! the text is the document's, and the projections only wrap it in `~~` and `<u>`. A line through
 //! part of a run marks none of it: a run is the grain, and no run is split.
 
+use crate::latest::Latest;
 use crate::nodes::TextRun;
 use crate::stroke_ruled::{Rule, Upright};
 use crate::tables::QuantRect;
@@ -96,11 +97,20 @@ impl Ink {
         let mut white: Vec<(i64, i64, i64, i64)> =
             white.iter().map(|w| (w.x0, w.y0, w.x1, w.y1)).collect();
         white.sort_unstable();
+        // The bars from the last to the first, so the newest holding a rule is the first drawn:
+        // reading every bar for each rule was quadratic in a page's strokes. An edge is quantized,
+        // 2^53 at most each way, and exact as an `f64`.
+        let mut bars = Latest::default();
+        #[allow(clippy::cast_precision_loss)]
+        for b in wide.iter().rev() {
+            bars.push([b.x0 as f64, -(b.x1 as f64), b.y0 as f64, -(b.y1 as f64)]);
+        }
         ink.strokes.extend(rules.iter().map(|r| {
             let (x0, x1) = (r.x0.min(r.x1), r.x0.max(r.x1));
-            let height = wide
-                .iter()
-                .find(|b| b.y0 <= r.y && r.y <= b.y1 && b.x0 <= x0 && x1 <= b.x1)
+            #[allow(clippy::cast_precision_loss)]
+            let height = bars
+                .last_at_most([x0 as f64, -(x1 as f64), r.y as f64, -(r.y as f64)])
+                .map(|back| wide[wide.len() - 1 - back])
                 .map(|b| b.y1 - b.y0);
             Stroke {
                 y: r.y,
@@ -720,6 +730,67 @@ mod tests {
             "{edges} of {strokes_read}"
         );
         assert!(whites > 0);
+    }
+
+    /// **A rule is as tall as the first bar drawn that holds it, looked up as read one by one**:
+    /// rules and bars on a grid of half points, so edges meet, some rules drawn right to left, over
+    /// pages from one bar to past a thousand, and as far out as an edge is quantized.
+    #[test]
+    fn a_rule_is_as_tall_as_the_first_bar_that_holds_it() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: i64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as i64 * 50
+        };
+        let (mut bare, mut chosen, mut read) = (0, 0, 0);
+        for round in 0..60 {
+            let n = 1 + round * 20;
+            // On a page of many bars most lie clear of a rule, so a few hold it, not hundreds.
+            let (across, down) = (8 + round, 8 + 4 * round);
+            let far = [
+                0,
+                ethos_parser_core::MAX_SAFE_INT - 50 * 400,
+                -ethos_parser_core::MAX_SAFE_INT,
+            ][round as usize % 3];
+            let wide: Vec<QuantRect> = (0..n)
+                .map(|_| {
+                    let (x0, y0) = (far + next(across), far + next(down));
+                    QuantRect {
+                        x0,
+                        y0,
+                        x1: x0 + next(across),
+                        y1: y0 + next(12),
+                    }
+                })
+                .collect();
+            let rules: Vec<Rule> = (0..n)
+                .map(|_| Rule {
+                    y: far + next(down),
+                    x0: far + next(across),
+                    x1: far + next(across),
+                })
+                .collect();
+            let ink = Ink::of(&rules, &[], &[], &[], &wide);
+            assert_eq!(ink.strokes.len(), rules.len());
+            for (rule, stroke) in rules.iter().zip(&ink.strokes) {
+                let (x0, x1) = (rule.x0.min(rule.x1), rule.x0.max(rule.x1));
+                let mut holding = wide
+                    .iter()
+                    .filter(|b| b.y0 <= rule.y && rule.y <= b.y1 && b.x0 <= x0 && x1 <= b.x1)
+                    .map(|b| b.y1 - b.y0);
+                let first = holding.next();
+                assert_eq!(stroke.height, first, "{rule:?} {wide:?}");
+                bare += usize::from(first.is_none());
+                chosen += usize::from(holding.any(|h| Some(h) != first));
+                read += 1;
+            }
+        }
+        assert!(
+            bare > read / 10 && bare < read * 9 / 10 && chosen > read / 10,
+            "{bare} bare and {chosen} of several heights, of {read}"
+        );
     }
 
     /// **Swept down the page, each run is marked as reading every run near each stroke marked

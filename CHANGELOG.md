@@ -209,6 +209,14 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   underlined words beside one 500-point letter, 3.3 s, and 1.9 s. No rule changes and no output
   moves: `extract`, Markdown and `overlay` are byte-identical, old build against new, on 13,878
   PDFs, and on the largest files instructions are at most 0.3% higher and peak memory within 1.1%.
+- **A page of many short rules is read in step with their number** (review), where it took time in the
+  square of it. Joining a line stroked segment by segment (decision #89), each stroke read every
+  line joined so far for the first it carries on; and each rule read every bar a thick stroke draws
+  for the first it lies in, whose height says whether it can underline (decision #105). The lines
+  are now held by where they end, and the bars in the index of boxes the checks above ask. 3,000
+  lines of text among 60,000 rules, in 347 KB, took 3.8 s, and take 0.55 s. No rule changes and no
+  output moves: old build against new, `extract` is byte-identical on 13,878 PDFs, and Markdown and
+  `overlay` on 1,200 of them. On 40 real chart pages and the largest files instructions are level.
 - **The bar-chart rule stops reading every label for each bar, group and legend entry**, where it
   took time in the square of the page's labels and bars (decision #42): each segment read every
   label for a number set on it, and a single bar every label for one past its end; each group read
