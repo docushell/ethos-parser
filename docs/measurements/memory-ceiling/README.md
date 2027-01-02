@@ -1450,9 +1450,10 @@ Code a profile never counted is compiled for size. Trained on the gate corpus al
 PDF, the engine read those five office files at 13.1% **more** instructions, the `.rtf` at 31.8%
 more. With the small fixtures added at equal weight it was 4.6% more, since the gate corpus counts
 about 90 times what they do; at a weight of 100, 3.0% more; at 1,000, 5.8% fewer, and the PDFs kept
-their gain. So the script runs every small fixture through every writer, at 1,000. These four engines
-were built by hand to choose the weight. The table's 6.2% is the packaged engine: the last one's
-recipe, trained again.
+their gain. So the script runs every small fixture through `extract`, `classify`, `markdown`,
+`elements`, `overlay` and `tag`, at 1,000; `html` and `ground` are trained on the gate corpus alone.
+These four engines were built by hand to choose the weight. The table's 6.2% is the packaged engine:
+the last one's recipe, trained again.
 
 ### What it costs
 
