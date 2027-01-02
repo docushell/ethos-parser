@@ -2209,11 +2209,14 @@ impl<'a> Interpreter<'a> {
         let mut from_font = false;
         let mut code_chars = Vec::with_capacity(codes.len());
         // Decision #211: one code may decode to many characters, so the text stops growing once
-        // it passes what is left of the allowance, before it is charged.
-        let most = bytes.len().saturating_add(
-            self.ops_left
-                .saturating_mul(crate::budget::SHOWN_BYTES_PER_OPERATION),
-        );
+        // it passes what is left of the allowance, before it is charged. What is left counts the
+        // bytes the page has shown short of an operation, as `charge_text` does, so the text stops
+        // where its charge would be refused and not before.
+        let per = crate::budget::SHOWN_BYTES_PER_OPERATION;
+        let most = bytes
+            .len()
+            .saturating_add(self.ops_left.saturating_mul(per))
+            .saturating_add(per - 1 - self.shown_bytes % per);
 
         for code in codes {
             if !dropped {
@@ -3551,6 +3554,30 @@ mod tests {
         .into_bytes()
     }
 
+    /// **A code's text stops growing exactly where its charge would be refused** (decision #211).
+    /// At an allowance of 10, `(A)` in `F1` is 3 bytes charged before the code is decoded; 173
+    /// characters make 175 bytes, ten operations, and read, and 174 make 176, eleven, and are
+    /// refused as they are decoded, charged only those 3. The bytes short of an operation count
+    /// toward what is left.
+    ///
+    /// The failure this catches: text refused while its charge still fits, or let past where its
+    /// charge would be refused.
+    #[test]
+    fn a_codes_text_stops_growing_exactly_where_its_charge_would_be_refused() {
+        for (chars, reads) in [(173, true), (174, false)] {
+            let fonts = one_composite_font(&expanding(chars));
+            let mut i = Interpreter::new(&fonts).with_forms(&no_form, 10);
+            let outcome = i.run(&ops("BT /F1 10 Tf (A) Tj ET"));
+            assert_eq!(outcome.is_ok(), reads, "{chars}: {outcome:?}");
+            if reads {
+                assert_eq!(i.ops_run, 10, "175 bytes, 16 an operation");
+            } else {
+                assert!(i.ops_exhausted, "{chars}");
+                assert_eq!(i.shown_bytes, 3, "refused as it is decoded");
+            }
+        }
+    }
+
     /// **Text a code decodes to past its string's bytes is charged too** (decision #211): a
     /// `ToUnicode` destination is as long as a document makes it. One byte read as 100
     /// characters, with `F1`, is 102 bytes shown: six operations.
@@ -3570,7 +3597,7 @@ mod tests {
     /// **A code's text stops growing where the page's allowance ends** (decision #211), before it
     /// is charged: a destination of 32,000 characters read for each of a string's codes would
     /// build a string thousands of times the file. At an allowance of 5, a code read as 100
-    /// characters is past the 81 bytes it may still show, and is refused as it is decoded, charged
+    /// characters is past the 93 bytes it may still show, and is refused as it is decoded, charged
     /// only its string's byte and its font's name.
     ///
     /// The failure this catches: text built whole and only then charged.
@@ -3641,7 +3668,7 @@ mod tests {
     /// **A font's own text for a code stops growing where the page's allowance ends** (decisions
     /// #43 and #211), as a declared map's does: a glyph name by rule may be as long as a document
     /// makes it. At an allowance of 5, a code the font's map leaves unmapped and the font names 100
-    /// characters is past the 81 bytes it may still show, and is refused as it is decoded.
+    /// characters is past the 93 bytes it may still show, and is refused as it is decoded.
     ///
     /// The failure this catches: the font's own text built whole and only then charged.
     #[test]

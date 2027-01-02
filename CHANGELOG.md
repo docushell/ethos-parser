@@ -189,11 +189,13 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   and fixtures here, the most text one page shows costs 13,101 operations, and the densest document
   keeps a quarter of what its file allows. What it gives up: a 4.7 KB file showing one 4 MB string,
   read in 200 MB, is refused; what a file may keep grows with its size, so what one of 250 KB keeps
-  may still take 1.3 to 1.6 GB; and a page copied onto pages that share its stream is refused past a
-  number of copies, 13 of a dense table keeping 49,437 runs. `extract` and Markdown are
-  byte-identical, old build against new, on 7,657 PDFs, and `overlay` on 312 of them. Instructions
-  on 14 large files move by -0.3% to +0.1% and peak memory by noise; one chart page, which its text
-  pushes into the pass that reads pages alone, takes 23% more, under 0.1 s.
+  may still take 1.3 to 1.6 GB; a page copied onto pages that share its stream is refused past a
+  number of copies, 13 of a dense table keeping 49,437 runs; and `tag` refuses a document whose
+  rewritten pages, deflated, leave a file too small for its text, as `extract` would refuse that
+  file. `extract` and Markdown are byte-identical, old build against new, on 7,657 PDFs, and
+  `overlay` on 312 of them. Instructions on 14 large files move by -0.3% to +0.1% and peak memory by
+  noise; one chart page, which its text pushes into the pass that reads pages alone, takes 23% more,
+  under 0.1 s.
 - **A stream cut short by its failed check is counted once** (decision #183).
   `content-stream-check-failed-short` counted a stream, and added the bytes it lost, at every
   reading of it, not once: drawn by two pages it was two streams, and on a page dense enough to be

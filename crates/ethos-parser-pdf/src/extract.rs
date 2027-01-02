@@ -3146,21 +3146,10 @@ pub(crate) fn extract_with_positions(
     doc: &Document,
     profile: &Profile,
 ) -> Result<(ExtractArtifact, RunPositions), EngineError> {
-    extract_with_positions_as(doc, profile, doc.byte_len())
-}
-
-/// [`extract_with_positions`], its pages keeping the text a file of `file_bytes` bytes may keep
-/// ([`crate::budget::KEPT_TEXT_PER_FILE_BYTE`]): `tag` reads its own output so, which may be
-/// smaller than the source it was read from (decision #211).
-pub(crate) fn extract_with_positions_as(
-    doc: &Document,
-    profile: &Profile,
-    file_bytes: usize,
-) -> Result<(ExtractArtifact, RunPositions), EngineError> {
     extract_counted(
         doc,
         profile,
-        &crate::budget::ContentBudget::for_file(file_bytes),
+        &crate::budget::ContentBudget::for_file(doc.byte_len()),
         None,
         None,
         None,
