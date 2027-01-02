@@ -133,6 +133,10 @@ pub(crate) const KEPT_TEXT_PER_FILE_BYTE: u64 = 4;
 /// about 190 MB.
 pub(crate) const FREE_KEPT_TEXT: u64 = 1 << 16;
 
+/// How a refusal for the text a document's pages keep begins, which `tag`'s self-check tells from
+/// its other refusals (decision #211).
+pub(crate) const KEPT_TEXT_LIMIT: &str = "text runs the document's pages keep";
+
 /// Bytes of a kept run's codes, text and font name that count as one more run.
 pub(crate) const KEPT_BYTES_PER_RUN: usize = 64;
 
@@ -406,7 +410,7 @@ impl ContentBudget {
         if self.kept.load(Ordering::Relaxed) > kept_ceiling {
             return Err(EngineError::ResourceLimit {
                 limit: format!(
-                    "text runs the document's pages keep, {FREE_KEPT_TEXT} and \
+                    "{KEPT_TEXT_LIMIT}, {FREE_KEPT_TEXT} and \
                      {KEPT_TEXT_PER_FILE_BYTE} for each byte of the file, \
                      {KEPT_BYTES_PER_RUN} bytes of codes, text and font names counting as a run"
                 ),

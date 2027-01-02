@@ -2871,14 +2871,16 @@ fn on_page(number: u32, e: EngineError) -> EngineError {
 ///    earlier page's tagging refusal.
 /// 6. [`EngineError::Unsupported`] with `what` = `tagging`: no text run outside an `/Artifact`
 ///    frame, so there is nothing to tag.
-/// 7. After emission, [`EngineError::Malformed`] with `what` = `tagging self-check`: the output,
-///    read back, differs from the extract it was written from — a run, a binding, a per-page
-///    counter or record, a limitation, the tree's grouping or a written sequence — naming the
-///    first difference. Nothing is returned in that case.
+/// 7. After emission, [`EngineError::ResourceLimit`] from [`crate::extract`], unchanged, where the
+///    output keeps more text than its own size allows, as `extract` would refuse it (decision
+///    #211); otherwise [`EngineError::Malformed`] with `what` = `tagging self-check`: the output
+///    does not open or extract, or, read back, differs from the extract it was written from — a
+///    run, a binding, a per-page counter or record, a limitation, the tree's grouping or a written
+///    sequence — naming the first difference. Nothing is returned in either case.
 pub fn write_tags(doc: &Document, profile: &Profile) -> Result<Vec<u8>, EngineError> {
     let plan = plan_document(doc, profile)?;
     let (bytes, elements) = emit(doc, profile, &plan)?;
-    self_check(&bytes, profile, &plan, elements, doc.byte_len())?;
+    self_check(&bytes, profile, &plan, elements)?;
     Ok(bytes)
 }
 
@@ -3652,14 +3654,15 @@ fn tree_as_written(
 /// from — every run, every binding, every page's counters and records, the limitations, the
 /// tree as written, and the sequences as written.
 ///
-/// The output keeps what text the larger of it and the source may (decision #211): deflated again,
-/// a source's pages can shrink, and the same runs read from fewer bytes would be refused.
+/// The output is read keeping what text its own size allows, as `extract` reads it (decision
+/// #211): deflated again, a source's pages can shrink, and an output that keeps more than its size
+/// allows is refused by that ceiling's name, as `extract` would refuse it, and not written. Any
+/// other refusal of the output, a ceiling its own operations cross among them, stays this check's.
 fn self_check(
     bytes: &[u8],
     profile: &Profile,
     plan: &DocumentPlan,
     elements: u32,
-    source_bytes: usize,
 ) -> Result<(), EngineError> {
     use ethos_parser_core::{codes, DerivationClass, PdfTaggedLocator, StructuralLocator};
 
@@ -3669,10 +3672,15 @@ fn self_check(
     };
     let out_doc = Document::open_bytes(bytes, profile)
         .map_err(|e| refuse(format!("the output does not open: {e}")))?;
-    let kept_as = source_bytes.max(bytes.len());
     let (output, out_traces) =
-        crate::extract::extract_with_positions_as(&out_doc, profile, kept_as)
-            .map_err(|e| refuse(format!("the output does not extract: {e}")))?;
+        crate::extract::extract_with_positions(&out_doc, profile).map_err(|e| match e {
+            EngineError::ResourceLimit { ref limit, .. }
+                if limit.starts_with(crate::budget::KEPT_TEXT_LIMIT) =>
+            {
+                e
+            }
+            e => refuse(format!("the output does not extract: {e}")),
+        })?;
     let source = &plan.artifact;
 
     // Every page, in order, the same sequence of runs.
@@ -6367,22 +6375,15 @@ mod tests {
         out
     }
 
-    /// **The self-check reads the output keeping what the source may** (decision #211). The
-    /// writer deflates each page it rewrites, so a source whose content was stored plain shrinks:
-    /// here 26,000 runs in a font named with 126 bytes keep 78,000, within what a 156 KB source may
-    /// keep and past what its 2 KB output may. The failure this catches: `tag` refusing, as a
-    /// malformed output, a document its own `extract` reads.
-    #[test]
-    fn the_self_check_keeps_what_the_source_may() {
+    /// One page showing `content` in a font named `name`, its content stored plain.
+    fn one_plain_page(name: &str, content: String) -> Vec<u8> {
         use lopdf::{dictionary, Object, Stream};
-        let name = "N".repeat(126);
         let mut source = lopdf::Document::with_version("1.7");
         let pages = source.new_object_id();
         let font = source.add_object(dictionary! {
             "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
         });
-        let text = format!("BT /{name} 10 Tf 72 720 Td {}ET", "(x)Tj ".repeat(26_000));
-        let content = source.add_object(Stream::new(dictionary! {}, text.into_bytes()));
+        let content = source.add_object(Stream::new(dictionary! {}, content.into_bytes()));
         let page = source.add_object(dictionary! {
             "Type" => "Page",
             "Parent" => pages,
@@ -6400,16 +6401,52 @@ mod tests {
         source.trailer.set("Root", catalog);
         let mut bytes = Vec::new();
         source.save_to(&mut bytes).expect("saves");
-        let profile = Profile::default();
-        let doc = Document::open_bytes(&bytes, &profile).expect("opens");
+        bytes
+    }
 
-        let out = write_tags(&doc, &profile).expect("the source's text, kept as the source may");
-        let out_doc = Document::open_bytes(&out, &profile).expect("the output opens");
-        let e = crate::extract::extract_with_positions(&out_doc, &profile)
-            .expect_err("the output alone may keep less than the source");
+    /// **`tag` refuses an output its own `extract` would refuse** (decision #211). The writer
+    /// deflates each page it rewrites, so a source whose content was stored plain shrinks: here
+    /// 26,000 runs in a font named with 126 bytes keep 78,000, within what the 156 KB source may
+    /// keep and past what its 2 KB output may. `extract` reads the source and would refuse the
+    /// output, so `tag` refuses by that ceiling's name and writes nothing. The failure this
+    /// catches: `tag` reporting success on an output `extract` then refuses.
+    #[test]
+    fn tag_refuses_an_output_its_extract_would_refuse() {
+        let name = "N".repeat(126);
+        let text = format!("BT /{name} 10 Tf 72 720 Td {}ET", "(x)Tj ".repeat(26_000));
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&one_plain_page(&name, text), &profile).expect("opens");
+
+        crate::extract::extract_with_positions(&doc, &profile).expect("the source reads");
+        let e = write_tags(&doc, &profile).expect_err("the output may keep less than the source");
         assert!(
             matches!(&e, EngineError::ResourceLimit { limit, .. }
                 if limit.starts_with("text runs the document's pages keep")),
+            "{e}"
+        );
+    }
+
+    /// **A ceiling the output's own operations cross stays the self-check's refusal** (decision
+    /// #211). The writer wraps each block in a `BDC` and an `EMC`, so a page at the page ceiling
+    /// reads and its output is past it. That is the output failing its check, refused as
+    /// malformed, as before, and not as a ceiling the source crossed. The failure this catches:
+    /// every refusal of the output passed on as though the source had earned it.
+    #[test]
+    fn a_ceiling_the_outputs_own_operations_cross_stays_the_self_checks() {
+        // `BT`, `Tf`, `Td`, `Tj` and `ET` are five of the page's operations.
+        let paths = "n ".repeat(crate::budget::MAX_PAGE_OPERATIONS - 5);
+        let text = format!("BT /F1 10 Tf 72 720 Td (Hello) Tj ET {paths}");
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&one_plain_page("F1", text), &profile).expect("opens");
+
+        crate::extract::extract_with_positions(&doc, &profile).expect("the source reads");
+        let e = write_tags(&doc, &profile).expect_err("the output is past the page ceiling");
+        assert_eq!(e.code(), "malformed", "{e}");
+        assert!(
+            e.to_string().contains(
+                "tagging self-check: the output does not extract: resource limit exceeded: \
+                 content operations on page 1"
+            ),
             "{e}"
         );
     }
@@ -6423,16 +6460,14 @@ mod tests {
         let plan = plan_document(&doc, &profile).expect("plans");
         let (bytes, elements) = emit(&doc, &profile, &plan).expect("emits");
         assert_eq!(elements, 3);
-        self_check(&bytes, &profile, &plan, elements, doc.byte_len())
-            .expect("the writer's own output passes");
+        self_check(&bytes, &profile, &plan, elements).expect("the writer's own output passes");
 
         let moved = with_page_content_edited(&bytes, 1, |content| {
             let text = lossy(content);
             assert_eq!(text.matches("72 686 Tm").count(), 1);
             text.replacen("72 686 Tm", "72 687 Tm", 1).into_bytes()
         });
-        let e =
-            self_check(&moved, &profile, &plan, elements, doc.byte_len()).expect_err("a moved run");
+        let e = self_check(&moved, &profile, &plan, elements).expect_err("a moved run");
         assert_eq!(e.code(), "malformed");
         let msg = e.to_string();
         assert!(
@@ -6448,8 +6483,7 @@ mod tests {
             assert_ne!(stripped, text);
             stripped.into_bytes()
         });
-        let e = self_check(&untagged, &profile, &plan, elements, doc.byte_len())
-            .expect_err("a lost sequence");
+        let e = self_check(&untagged, &profile, &plan, elements).expect_err("a lost sequence");
         let msg = e.to_string();
         assert!(
             msg.contains("run 3 `Wind moves the grass`: binding was planned as id 1 under Document/Div, computed and reads back as None"),
@@ -6467,8 +6501,7 @@ mod tests {
                 )
                 .into_bytes()
         });
-        let e = self_check(&renumbered, &profile, &plan, elements, doc.byte_len())
-            .expect_err("ids swapped");
+        let e = self_check(&renumbered, &profile, &plan, elements).expect_err("ids swapped");
         assert!(
             e.to_string()
                 .contains("run 0 `Water finds its level`: binding was planned as id 0"),
@@ -6486,8 +6519,7 @@ mod tests {
         let (doc, profile) = opened("shared-content-stream");
         let mut plan = plan_document(&doc, &profile).expect("plans");
         let (bytes, elements) = emit(&doc, &profile, &plan).expect("emits");
-        self_check(&bytes, &profile, &plan, elements, doc.byte_len())
-            .expect("the writer's own output passes");
+        self_check(&bytes, &profile, &plan, elements).expect("the writer's own output passes");
         assert_eq!(plan.traces[&1].counters.encoding_dropped_runs, 0);
         assert_eq!(plan.traces[&2].counters.encoding_dropped_runs, 1);
 
@@ -6500,8 +6532,7 @@ mod tests {
         };
         set_dropped(&mut plan, 1, 1);
         set_dropped(&mut plan, 2, 0);
-        let e = self_check(&bytes, &profile, &plan, elements, doc.byte_len())
-            .expect_err("the pages swapped");
+        let e = self_check(&bytes, &profile, &plan, elements).expect_err("the pages swapped");
         assert_eq!(e.code(), "malformed");
         assert_eq!(
             e.to_string(),
@@ -6509,7 +6540,7 @@ mod tests {
         );
         set_dropped(&mut plan, 1, 0);
         set_dropped(&mut plan, 2, 1);
-        self_check(&bytes, &profile, &plan, elements, doc.byte_len()).expect("restored");
+        self_check(&bytes, &profile, &plan, elements).expect("restored");
 
         fn field<'a>(plan: &'a mut DocumentPlan, name: &str) -> &'a mut u32 {
             let c = &mut plan.traces.get_mut(&2).expect("page 2 is traced").counters;
@@ -6533,14 +6564,14 @@ mod tests {
                 "{name} on page 2 of the fixture"
             );
             *field(&mut plan, name) = 1;
-            let e = self_check(&bytes, &profile, &plan, elements, doc.byte_len()).expect_err(name);
+            let e = self_check(&bytes, &profile, &plan, elements).expect_err(name);
             assert_eq!(
                 e.to_string(),
                 format!("malformed tagging self-check: page 2: {name} was 1 and reads back as 0")
             );
             *field(&mut plan, name) = 0;
         }
-        self_check(&bytes, &profile, &plan, elements, doc.byte_len()).expect("restored again");
+        self_check(&bytes, &profile, &plan, elements).expect("restored again");
     }
 
     /// The output with its structure tree edited: `edit` gets the loaded document, the `/Div`
@@ -6619,8 +6650,7 @@ mod tests {
                 run.structural
             );
         }
-        let e = self_check(&swapped, &profile, &plan, elements, doc.byte_len())
-            .expect_err("ids swapped");
+        let e = self_check(&swapped, &profile, &plan, elements).expect_err("ids swapped");
         assert_eq!(e.code(), "malformed");
         assert_eq!(
             e.to_string(),
@@ -6629,8 +6659,7 @@ mod tests {
         );
 
         let shared = with_tree_edited(&bytes, |doc, divs, _| set_k(doc, divs[1], &[0, 1]));
-        let e = self_check(&shared, &profile, &plan, elements, doc.byte_len())
-            .expect_err("id 0 cited twice");
+        let e = self_check(&shared, &profile, &plan, elements).expect_err("id 0 cited twice");
         assert_eq!(
             e.to_string(),
             "malformed tagging self-check: /Div 1 for page 1 block (None, Some(2)) cites ids \
@@ -6655,8 +6684,7 @@ mod tests {
                 .unwrap();
             refs.swap(0, 1);
         });
-        let e = self_check(&crossed, &profile, &plan, elements, doc.byte_len())
-            .expect_err("parent tree crossed");
+        let e = self_check(&crossed, &profile, &plan, elements).expect_err("parent tree crossed");
         let [(a, a_gen), (b, b_gen)] = divs[..] else {
             panic!("two /Div elements: {divs:?}");
         };
@@ -6702,8 +6730,7 @@ mod tests {
         let (doc, profile) = opened("image-xobject-drawn");
         let mut plan = plan_document(&doc, &profile).expect("plans");
         let (bytes, elements) = emit(&doc, &profile, &plan).expect("emits");
-        self_check(&bytes, &profile, &plan, elements, doc.byte_len())
-            .expect("the writer's own output passes");
+        self_check(&bytes, &profile, &plan, elements).expect("the writer's own output passes");
         let page = plan.artifact.pages[0].index;
         assert!(
             !plan.artifact.pages[0].images.is_empty(),
@@ -6712,8 +6739,7 @@ mod tests {
 
         let width = plan.artifact.pages[0].width;
         plan.artifact.pages[0].width = width + 1;
-        let e =
-            self_check(&bytes, &profile, &plan, elements, doc.byte_len()).expect_err("width moved");
+        let e = self_check(&bytes, &profile, &plan, elements).expect_err("width moved");
         assert_eq!(
             e.to_string(),
             format!(
@@ -6724,8 +6750,7 @@ mod tests {
         plan.artifact.pages[0].width = width;
 
         plan.artifact.pages[0].rotation += 90;
-        let e = self_check(&bytes, &profile, &plan, elements, doc.byte_len())
-            .expect_err("rotation moved");
+        let e = self_check(&bytes, &profile, &plan, elements).expect_err("rotation moved");
         assert!(
             e.to_string().starts_with(&format!(
                 "malformed tagging self-check: page {page}: rotation was "
@@ -6735,8 +6760,7 @@ mod tests {
         plan.artifact.pages[0].rotation -= 90;
 
         let images = std::mem::take(&mut plan.artifact.pages[0].images);
-        let e = self_check(&bytes, &profile, &plan, elements, doc.byte_len())
-            .expect_err("images dropped");
+        let e = self_check(&bytes, &profile, &plan, elements).expect_err("images dropped");
         assert_eq!(
             e.to_string(),
             format!(
@@ -6745,7 +6769,7 @@ mod tests {
             )
         );
         plan.artifact.pages[0].images = images;
-        self_check(&bytes, &profile, &plan, elements, doc.byte_len()).expect("restored");
+        self_check(&bytes, &profile, &plan, elements).expect("restored");
     }
 
     /// **Each element's type and parent are checked** (review of `5c26a72`). A `/Div` whose `/P`
@@ -6765,8 +6789,7 @@ mod tests {
                 .unwrap()
                 .set("P", Object::Reference(root));
         });
-        let e = self_check(&reparented, &profile, &plan, elements, doc.byte_len())
-            .expect_err("wrong parent");
+        let e = self_check(&reparented, &profile, &plan, elements).expect_err("wrong parent");
         let msg = e.to_string();
         assert!(
             msg.starts_with("malformed tagging self-check: /Div 0 for page 1 block "),
@@ -6780,8 +6803,7 @@ mod tests {
         let untyped = with_tree_edited(&bytes, |doc, divs, _| {
             doc.get_dictionary_mut(divs[1]).unwrap().remove(b"Type");
         });
-        let e =
-            self_check(&untyped, &profile, &plan, elements, doc.byte_len()).expect_err("no type");
+        let e = self_check(&untyped, &profile, &plan, elements).expect_err("no type");
         let msg = e.to_string();
         assert!(
             msg.starts_with("malformed tagging self-check: /Div 1 for page 1 block ")
