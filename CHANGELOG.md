@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207, #208, #209 and #210, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208, #209, #210 and #214, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -288,6 +288,14 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   took 4.1 s and take 0.21 s. No rule changes and no output moves: old build against new, `extract`
   is byte-identical on 13,878 PDFs, and Markdown and `overlay` on 1,200 of them. On 40 real chart
   pages and the largest files instructions are level.
+- **What looking for tables on one page may cost is bounded** (#214). The whitespace table rule tries
+  a table at every line it has placed in none, and reads each side of two tables set side by side to
+  the end of the page, so a small page could state lines that are read again and again: one of 13 KB
+  took 9.4 s and takes 0.4 s, and one of four times its rows 0.5 s. What the tries read is now
+  counted, and past 4,194,304 cells and 64 for each run the page holds the rule stops. The tables it
+  has found stand, and `tracks-table-candidate-refused` says the page had `more tries than the page
+  is given`. Of 13,990 PDFs the page that needs most needs 283,006, and no output of the 13,878
+  compared moves.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.

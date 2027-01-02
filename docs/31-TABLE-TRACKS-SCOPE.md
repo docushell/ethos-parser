@@ -1919,3 +1919,38 @@ declares nothing, because it grew **no** candidate of two rows there: the lines 
 at all. That is a different fault from a declined candidate — it lives in how a line splits into
 cells, not in a clause of `accepted` — and naming it would need a declaration of what the rule
 considered, which is not what a refusal code says.
+
+## 46. What trying tables on one page may cost (2027-01-02, decision #214)
+
+**What was missing.** §2's rule tries a table at every line it has placed in none, and a try reads
+the lines below for as long as they fit. Where they always fit and no table stands, every line is
+read from every line above it. §21's two flows side by side are read each to the end of the page,
+and each side may be cut in two again, so the same lines are read once more for every pair of
+columns. No real page comes near it; a made one of 13 KB took 4.2 s.
+
+**The count** (`Allowance`), in cells read:
+
+| read | counted |
+|---|---|
+| a line, by each try | its cells, the tracks it is set on, and a sixteenth of its runs and characters |
+| a line of fewer cells than tracks | and a sixteenth of its cells times the tracks |
+| a line that wraps | and all its row has cost so far |
+| a line wider than the table (`-v9`) | the rows above, times its cells and a sixteenth of the tracks |
+| ink between two columns | a sixteenth of the page's rules and bar edges |
+| ink round the columns of a table that stands | a sixteenth of the page's rules, for each column |
+| the lines above a table that stands | each, times the table's columns |
+| one side of two tables | a sixteenth of the page's runs, its own runs, and its lines |
+
+Measured over made pages of many rows, of wide rows and of sides, one unit takes 220 to 1,150
+instructions. Lines that widen and long text take fewer.
+
+**What a page is given**: 4,194,304, and 64 for each run it holds. The pass inside a page's columns
+(§9) is given as much again, shared by all of them.
+
+**Past it** the rule stops where it is. The tables it has found stand and the candidates it has
+declined are declared; the one it was reading is not judged, and is declared as `more tries than the
+page is given` at the size it had reached. What a page reads before it stops is what it reads with no
+limit, in the same order: a test gives one page every allowance from one up.
+
+**Measured** over 13,990 PDFs: the median pass needs 1,438, one in a thousand 62,405, and the most
+283,006, on a dense table of 2,712 runs. That is a fifteenth of what it is given.

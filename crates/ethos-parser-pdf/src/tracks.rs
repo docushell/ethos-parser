@@ -339,6 +339,16 @@ pub const PROSE_LINE_CHARS: usize = 30;
 /// three lines, `Issue` / `Age` / `(Male or Female)`, and one more.
 pub const HEADER_MAX_LINES: usize = 4;
 
+/// What trying tables on any page may cost (decision #214), as [`Allowance`] counts it: about a
+/// million rows of two words tried. Of 13,990 real files the page that needs most needs 283,006.
+pub(crate) const FREE_TRIES: usize = 1 << 22;
+
+/// How much more it may cost for each run the page holds, a long run counting as several.
+pub(crate) const TRIES_A_RUN: usize = 64;
+
+/// How many things a try only passes over — characters, runs, rules, tracks — count as one cell.
+const PASSED_OVER: usize = 16;
+
 /// The signs a cell may hold alone and so join the amount after it.
 const CURRENCY_SIGNS: &str = "$¢£¥€₹₩₽";
 
@@ -452,6 +462,60 @@ struct Line {
     y: i64,
     em: i64,
     cells: Vec<Cell>,
+    /// What a try reading it costs ([`Allowance`]): its cells, its runs and their text.
+    cost: usize,
+}
+
+/// What trying tables on a page may still cost (decision #214). The rule tries a table at every line
+/// it has placed in none, and a try reads the lines below for as long as they fit, so a page may
+/// state lines that are all read from each of them.
+///
+/// Counted are each line a try reads, as its cells and the tracks it is set on; the rows set again
+/// on a wider line's tracks; the lines above a table that stands; and each side of two tables set
+/// side by side, as the page's runs it is picked from and its own. What is only passed over counts
+/// one for every [`PASSED_OVER`].
+struct Allowance {
+    left: usize,
+    /// The candidate last grown, which is the one reading stopped at once none is left.
+    at: Shape,
+}
+
+impl Allowance {
+    fn of(runs: &[TrackRun<'_>]) -> Self {
+        let held: usize = runs
+            .iter()
+            .filter(|r| !r.claimed)
+            .map(|r| 1 + r.text.len() / PASSED_OVER)
+            .sum();
+        Allowance {
+            left: FREE_TRIES + TRIES_A_RUN * held,
+            at: Shape {
+                rows: 0,
+                columns: 0,
+            },
+        }
+    }
+
+    /// Takes `cost`, and whether anything is left.
+    fn take(&mut self, cost: usize) -> bool {
+        self.left = self.left.saturating_sub(cost);
+        !self.spent()
+    }
+
+    fn spent(&self) -> bool {
+        self.left == 0
+    }
+
+    /// The tables and refusals of a page read so, with the stop declared where reading stopped.
+    fn declared(
+        &self,
+        (tables, mut refusals): (Vec<DetectedTable>, Vec<Refusal>),
+    ) -> (Vec<DetectedTable>, Vec<Refusal>) {
+        if self.spent() {
+            refusals.push(Refusal::TriesSpent(self.at));
+        }
+        (tables, refusals)
+    }
 }
 
 /// One row: the line that opened it, and its cells — wider than that line where a wrap joined.
@@ -513,6 +577,8 @@ pub enum Refusal {
     NoRowOrder(Shape),
     /// The clauses stood and the record could not carry the grid they stood for.
     NotBuilt(Shape),
+    /// The page's tries had cost what they may (decision #214), and the rule stopped here.
+    TriesSpent(Shape),
 }
 
 impl Refusal {
@@ -529,6 +595,7 @@ impl Refusal {
             Self::ColumnsOfProse(_) => "columns of prose",
             Self::NoRowOrder(_) => "no row order the page states",
             Self::NotBuilt(_) => "a grid the record cannot carry",
+            Self::TriesSpent(_) => "more tries than the page is given",
         }
     }
 
@@ -584,6 +651,11 @@ impl Refusal {
                  carry it — a cell whose text the runs it names do not spell, or a geometry the \
                  builder refuses — and a partial table is not emitted in its place"
             }
+            Self::TriesSpent(_) => {
+                "No clause declined this candidate: trying tables on the page had already cost \
+                 what it may, so the rule stopped here (decision #214). The tables it had found \
+                 stand, and whether the lines left hold another was not read"
+            }
         }
     }
 
@@ -599,7 +671,8 @@ impl Refusal {
             | Self::PitchUneven(s)
             | Self::ColumnsOfProse(s)
             | Self::NoRowOrder(s)
-            | Self::NotBuilt(s) => *s,
+            | Self::NotBuilt(s)
+            | Self::TriesSpent(s) => *s,
         }
     }
 }
@@ -636,7 +709,18 @@ pub(crate) fn detect(
     recognized: bool,
     alloc: &mut IdAllocator,
 ) -> Result<(Vec<DetectedTable>, Vec<Refusal>), EngineError> {
-    detect_within(page, runs, rules, bars, None, recognized, alloc)
+    let mut allowance = Allowance::of(runs);
+    let found = detect_within(
+        page,
+        runs,
+        rules,
+        bars,
+        None,
+        recognized,
+        &mut allowance,
+        alloc,
+    )?;
+    Ok(allowance.declared(found))
 }
 
 /// A candidate this rule declined, kept for the declaration (decision #182) where it was a grid at
@@ -653,6 +737,7 @@ fn declined(refusals: &mut Vec<Refusal>, why: Option<Refusal>) {
 /// decision #115): one side of two tables drawn side by side, which stood as one, needs no row order
 /// of its own from that row down — the table they stood as had it, or the grid's waiver, over every
 /// line the side is read to.
+#[allow(clippy::too_many_arguments)]
 fn detect_within(
     page: u32,
     runs: &[TrackRun<'_>],
@@ -660,9 +745,13 @@ fn detect_within(
     bars: &[Rule],
     ordered: Option<i64>,
     recognized: bool,
+    allowance: &mut Allowance,
     alloc: &mut IdAllocator,
 ) -> Result<(Vec<DetectedTable>, Vec<Refusal>), EngineError> {
     let lines = lines(runs);
+    let own = runs.iter().filter(|r| !r.claimed).count();
+    let read: usize = lines.iter().map(|l| l.cost).sum();
+    allowance.take(runs.len() / PASSED_OVER + own + read);
     let mut tables = Vec::new();
     // Decision #182: the candidates this rule grew and declined, each with the clause that
     // declined it. A candidate of one row is NOT one of them: a single line of two cells implied
@@ -677,7 +766,18 @@ fn detect_within(
     // `accepted`, so a bar chart's tail of bars shorter than an em stays the chart's.
     let mut charted = 0;
     while i < lines.len() {
-        if let Some((mut rows, mut end, reach)) = grow(&lines, i, runs) {
+        if let Some((mut rows, mut end, reach)) = grow(&lines, i, runs, allowance) {
+            allowance.at = Shape {
+                rows: rows.len(),
+                columns: rows[0].cells.len(),
+            };
+            // Two columns are asked what ink stands between them.
+            if rows[0].cells.len() == MIN_COLUMNS {
+                allowance.take((rules.len() + bars.len()) / PASSED_OVER);
+            }
+            if allowance.spent() {
+                break;
+            }
             let within = ordered.is_some_and(|y0| rows[0].y >= y0 - LINE_TOLERANCE);
             let by_column = i >= charted;
             let stands = |rows: &[Row], end: usize| -> Option<Refusal> {
@@ -728,6 +828,7 @@ fn detect_within(
             // stood as one, are read so too — down to this one's last line, as far as the rules
             // say, each side's rows inside those it stood with a table's rows already.
             let apart = if stand {
+                allowance.take(rules.len() * rows[0].cells.len() / PASSED_OVER);
                 drawn_panels(&rows, lines[end - 1].y, rules)
                     .map(|k| (k, lines[end - 1].y, Some(rows[0].y)))
             } else {
@@ -751,10 +852,21 @@ fn detect_within(
                     // Decision #182: each side declares its own candidates. The candidate that was
                     // cut in two is not declared on top of them — the page's refusals are what the
                     // rule did with these lines in the end, and it read them as two.
-                    let (side_tables, side_refusals) =
-                        detect_within(page, &side, rules, bars, side_ordered, recognized, alloc)?;
+                    let (side_tables, side_refusals) = detect_within(
+                        page,
+                        &side,
+                        rules,
+                        bars,
+                        side_ordered,
+                        recognized,
+                        allowance,
+                        alloc,
+                    )?;
                     tables.extend(side_tables);
                     refusals.extend(side_refusals);
+                    if allowance.spent() {
+                        return Ok((tables, refusals));
+                    }
                 }
                 i = end;
                 floor = end;
@@ -779,6 +891,7 @@ fn detect_within(
                     })),
                 );
             } else if stand {
+                allowance.take((i - floor) * rows[0].cells.len());
                 let mut first = rows_above(&lines, floor, i, &mut rows, runs);
                 let tracks = tracks_of(&rows);
                 let mut top = header_band(&lines, floor, first, &tracks, &rows, runs);
@@ -1508,7 +1621,11 @@ pub(crate) fn detect_in_columns(
     }
     let mut tables = Vec::new();
     let mut refusals = Vec::new();
+    let mut allowance = Allowance::of(runs);
     for column in columns {
+        if allowance.spent() {
+            break;
+        }
         let inside: std::collections::BTreeSet<usize> = column.iter().copied().collect();
         let own: Vec<TrackRun<'_>> = runs
             .iter()
@@ -1518,11 +1635,20 @@ pub(crate) fn detect_in_columns(
                 ..*run
             })
             .collect();
-        let (own_tables, own_refusals) = detect(page, &own, rules, bars, recognized, alloc)?;
+        let (own_tables, own_refusals) = detect_within(
+            page,
+            &own,
+            rules,
+            bars,
+            None,
+            recognized,
+            &mut allowance,
+            alloc,
+        )?;
         tables.extend(own_tables);
         refusals.extend(own_refusals);
     }
-    Ok((tables, refusals))
+    Ok(allowance.declared((tables, refusals)))
 }
 
 /// Whether the runs of `column` are prose: three lines or more, at least half of them
@@ -1658,6 +1784,7 @@ fn line(runs: &[TrackRun<'_>], members: &[usize]) -> Line {
                     y,
                     em: 0,
                     cells: Vec::new(),
+                    cost: 0,
                 }
             }
         }
@@ -1668,6 +1795,7 @@ fn line(runs: &[TrackRun<'_>], members: &[usize]) -> Line {
             y,
             em: 0,
             cells: Vec::new(),
+            cost: 0,
         };
     };
     // `-v16` (decision #116): a line that sets a currency sign before its first figure sets each
@@ -1718,7 +1846,9 @@ fn line(runs: &[TrackRun<'_>], members: &[usize]) -> Line {
             cell.add(&[i]);
         }
     }
-    Line { y, em, cells }
+    let text: usize = members.iter().map(|&i| runs[i].text.len()).sum();
+    let cost = cells.len() + (members.len() + text) / PASSED_OVER;
+    Line { y, em, cells, cost }
 }
 
 /// Whether `text` ends with dot leaders (`-v11`): three dots or more, set solid or spaced, or an
@@ -1819,7 +1949,12 @@ fn track_of(cell: &Cell, tracks: &[(i64, i64)]) -> Option<usize> {
 /// The rows a table opened at line `start` grows to, the line after its last, and where its first
 /// reach past the pitch began (`-v9`) — the rows before it, and its line; `None` where the line
 /// opens no table.
-fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
+fn grow(
+    lines: &[Line],
+    start: usize,
+    runs: &[TrackRun<'_>],
+    allowance: &mut Allowance,
+) -> Option<Grown> {
     let first = &lines[start];
     if first.cells.len() < MIN_COLUMNS {
         return None;
@@ -1836,7 +1971,18 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
     let mut last = first.y;
     let mut wrapped: Vec<usize> = Vec::new();
     let mut reach: Option<(usize, usize)> = None;
+    // What the current row cost to read, its wrapped lines too: each of them reads it all again.
+    let mut row_cost = first.cost;
+    allowance.take(first.cost);
     while let Some(line) = lines.get(j) {
+        // A line of fewer cells asks every track for each of them.
+        let asked = match line.cells.len() {
+            n if n < tracks.len() => n * tracks.len() / PASSED_OVER,
+            _ => 0,
+        };
+        if !allowance.take(tracks.len() + line.cost + asked) {
+            break;
+        }
         let Some(above) = rows.last() else { break };
         if line.cells.is_empty() {
             break;
@@ -1901,6 +2047,7 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
                 cells: line.cells.clone(),
             });
             last = line.y;
+            row_cost = line.cost;
             wrapped.clear();
             j += 1;
             continue;
@@ -1913,6 +2060,10 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
                 && rows
                     .iter()
                     .all(|r| r.cells.iter().any(|c| c.said(runs).digit));
+            let asked = tracks.len() * wider.len() / PASSED_OVER;
+            if !allowance.take(rows.len() * (wider.len() + asked)) {
+                break;
+            }
             let Some(retracked) = (data && 5 * gap <= 9 * em)
                 .then(|| retrack(&rows, &wider))
                 .flatten()
@@ -1927,6 +2078,7 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
                 cells: line.cells.clone(),
             });
             last = line.y;
+            row_cost = line.cost;
             wrapped.clear();
             j += 1;
             continue;
@@ -1969,9 +2121,12 @@ fn grow(lines: &[Line], start: usize, runs: &[TrackRun<'_>]) -> Option<Grown> {
                 em: line.em,
                 cells: placed(&line.cells, &mapping, &tracks),
             });
+            row_cost = line.cost;
             wrapped.clear();
         } else if let Some(row) = rows.last_mut() {
             // A wrap: the line's runs join the row above, cell by cell.
+            row_cost += line.cost;
+            allowance.take(row_cost);
             for (cell, &m) in line.cells.iter().zip(&mapping) {
                 row.cells[m].add(cell.runs());
                 if !wrapped.contains(&m) {
@@ -2083,6 +2238,7 @@ fn split_numbers(line: &Line, tracks: &[(i64, i64)], runs: &[TrackRun<'_>]) -> L
         y: line.y,
         em: line.em,
         cells,
+        cost: line.cost,
     }
 }
 
@@ -6721,6 +6877,219 @@ mod tests {
         assert_eq!((found[0].rows, found[0].columns), (4, 4));
     }
 
+    /// What a page reads given `left` to read it with, and what it had over.
+    fn given(
+        runs: &[TrackRun<'_>],
+        ink: &[Rule],
+        left: usize,
+    ) -> ((Vec<DetectedTable>, Vec<Refusal>), usize) {
+        let mut allowance = Allowance {
+            left,
+            ..Allowance::of(runs)
+        };
+        let ids = &mut alloc();
+        let found = detect_within(1, runs, ink, ink, None, false, &mut allowance, ids);
+        (allowance.declared(found.expect("detects")), allowance.left)
+    }
+
+    /// `height` lines of `width` words 60 points apart, written down the columns.
+    fn words(height: i64, width: i64) -> Vec<TrackRun<'static>> {
+        (0..width)
+            .flat_map(|c| (0..height).map(move |r| run(60 + 60 * c, 100 + 14 * r, 30, "Word")))
+            .collect()
+    }
+
+    /// `runs` set `by` points further down the page.
+    fn lower(mut runs: Vec<TrackRun<'static>>, by: i64) -> Vec<TrackRun<'static>> {
+        for r in &mut runs {
+            r.y += 100 * by;
+            r.rect = r.rect.map(|b| QuantRect {
+                y0: b.y0 + 100 * by,
+                y1: b.y1 + 100 * by,
+                ..b
+            });
+        }
+        runs
+    }
+
+    /// **A page whose tries cost more than it is given stops there, and says so once** (decision
+    /// #214): what it had found and declined by then is what it finds and declines with enough, and
+    /// the candidate reading stopped at is named and not judged.
+    #[test]
+    fn a_page_given_too_little_keeps_what_it_read_and_says_it_stopped() {
+        let mut page = numbers();
+        // Two tables side by side under the first, and lines of words under them.
+        for x in [60, 400] {
+            for r in 0..5 {
+                for c in 0..3 {
+                    page.push(run(
+                        x + 80 * c,
+                        400 + 14 * r,
+                        30,
+                        ["12", "345", "6,789"][c as usize],
+                    ));
+                }
+            }
+        }
+        page.extend(lower(words(8, 2), 600));
+        let enough = 1 << 20;
+        let ((tables, refusals), over) = given(&page, &[], enough);
+        let needs = enough - over;
+        assert!(
+            tables.len() >= 3 && refusals.len() >= 3,
+            "{tables:?} {refusals:?}"
+        );
+        assert!(refusals
+            .iter()
+            .all(|r| !matches!(r, Refusal::TriesSpent(_))));
+        assert_eq!(
+            given(&page, &[], needs + 1).0,
+            (tables.clone(), refusals.clone())
+        );
+        let mut stops = std::collections::BTreeSet::new();
+        for left in 1..=needs {
+            let ((found, mut declined), over) = given(&page, &[], left);
+            assert_eq!(over, 0);
+            let Some(Refusal::TriesSpent(at)) = declined.pop() else {
+                panic!("{left}: no stop");
+            };
+            assert_eq!(found, tables[..found.len()], "{left}");
+            assert_eq!(declined, refusals[..declined.len()], "{left}");
+            stops.insert((found.len(), declined.len(), at.rows, at.columns));
+        }
+        // Two lines down the first table, the left side of the two, the right side — the left reads
+        // the words below it first, declining seven — and the words.
+        for stop in [(0, 0, 2, 3), (1, 0, 2, 3), (2, 7, 2, 3), (3, 7, 2, 2)] {
+            assert!(stops.contains(&stop), "{stop:?} {stops:?}");
+        }
+    }
+
+    /// **Every way a page is read again is counted** (decision #214): each page here is read mostly
+    /// one way, and costs no less than that reading.
+    #[test]
+    fn what_a_page_costs_counts_each_way_it_is_read_again() {
+        const ENOUGH: usize = 1 << 40;
+        let cost = |runs: &[TrackRun<'_>], ink: &[Rule]| ENOUGH - given(runs, ink, ENOUGH).1;
+        let (n, pairs) = (40, 40 * 41 / 2);
+        // Lines of one cell, tried at none: 192 runs they are picked from, 32 of their own, and for
+        // each a cell, its run and 320 characters.
+        let mut apart = words(32, 1);
+        apart
+            .iter_mut()
+            .for_each(|r| r.text = "AB, ".repeat(80).leak());
+        apart.extend(
+            words(160, 1)
+                .into_iter()
+                .map(|r| TrackRun { claimed: true, ..r }),
+        );
+        assert_eq!(cost(&apart, &[]), 192 / 16 + 32 + 32 * (1 + 321 / 16));
+        // One line of two cells is read, and tried.
+        assert_eq!(cost(&words(1, 2), &[]), 2 + 2 + 2);
+        // A table of three columns is asked which of the page's rules stand round each.
+        let rule = Rule { y: 0, x0: 0, x1: 1 };
+        let drawn = cost(&numbers(), &[rule; 1600]);
+        assert_eq!(drawn - cost(&numbers(), &[]), 1600 * 3 / 16);
+        // And what stands above it, back to the last: 16 lines of a cell, each read once as a line
+        // and once on its tracks, with 16 runs more to pick from.
+        let under = [words(16, 1), lower(numbers(), 600)].concat();
+        assert_eq!(
+            cost(&under, &[]) - cost(&numbers(), &[]),
+            1 + 16 + 16 + 16 * 3
+        );
+        // Lines, each read from every line above it: two cells on two tracks.
+        let lines = cost(&words(n, 2), &[]);
+        assert!(lines >= 4 * pairs as usize, "{lines}");
+        // The same lines, each cell of them 320 characters long: its text is read again too.
+        let mut long = words(n, 2);
+        let text: &'static str = "AB, ".repeat(80).leak();
+        long.iter_mut().for_each(|r| r.text = text);
+        let long = cost(&long, &[]);
+        assert!(long >= lines + 40 * pairs as usize, "{long}");
+        // And with 1,600 rules drawn apart from them: two columns are asked what stands between.
+        let ruled = cost(&words(n, 2), &[rule; 1600]);
+        assert!(ruled >= lines + 200 * (n as usize - 1), "{ruled}");
+        // Lines of 64 words and of 63 in turn, read from each line of 64: one costs 148 as it is,
+        // and one of fewer asks all 64 tracks for each of its words.
+        let mut sparse = words(n, 64);
+        sparse.retain(|r| r.x != 6_000 + 6_000 * 63 || (r.y - 10_000) / 1_400 % 2 == 0);
+        let sparse = cost(&sparse, &[]);
+        assert!(
+            sparse >= (148 + 63 * 64 / 16 / 2) * pairs as usize / 2,
+            "{sparse}"
+        );
+        // One row of two cells set 100 points high and the 29 lines that wrap in its first: each
+        // reads the row again with the lines before it.
+        let mut wrapped = vec![run(60, 100, 30, "Word"), run(400, 100, 30, "Word")];
+        wrapped.iter_mut().for_each(|r| r.em = Some(10_000));
+        wrapped.extend((1..30).map(|r| run(60, 100 + 14 * r, 30, "word")));
+        let wrapped = cost(&wrapped, &[]);
+        assert!(wrapped >= (1..30).map(|k| 2 + k).sum(), "{wrapped}");
+        // Three rows of three figures, and 21 each a cell wider: every row above is set on its
+        // tracks again.
+        let wider: Vec<TrackRun<'static>> = (0..24)
+            .flat_map(|r| (0..3.max(r + 1)).map(move |c| run(60 + 60 * c, 100 + 14 * r, 30, "12")))
+            .collect();
+        let wider = cost(&wider, &[]);
+        let again = |r: usize| r * (r + 1 + 3.max(r) * (r + 1) / 16);
+        assert!(wider >= (3..24).map(again).sum(), "{wider}");
+    }
+
+    /// **A page is given [`FREE_TRIES`] and [`TRIES_A_RUN`] for each run it holds** (decision #214):
+    /// 2,200 lines of two words are more tries than that, and 400 are not.
+    #[test]
+    fn a_long_page_of_words_stops_and_a_shorter_one_does_not() {
+        let spent = |height| {
+            refusals(&words(height, 2))
+                .iter()
+                .filter(|r| matches!(r, Refusal::TriesSpent(_)))
+                .count()
+        };
+        assert_eq!([spent(400), spent(2200)], [0, 1]);
+        let mut runs = words(3, 2);
+        runs[0].text = "sixteen letters, and sixteen of them";
+        runs[1].claimed = true;
+        assert_eq!(
+            Allowance::of(&runs).left,
+            FREE_TRIES + TRIES_A_RUN * (4 + 1 + 2)
+        );
+    }
+
+    /// **A page's columns are given what one page is, between them** (decision #214): a column after
+    /// the one reading stopped in is not read, and the stop is said once.
+    #[test]
+    fn a_page_s_columns_share_what_trying_tables_may_cost() {
+        let mut runs = words(2200, 2);
+        let long: Vec<usize> = (0..runs.len()).collect();
+        for r in 0..4 {
+            runs.push(run(
+                400,
+                100 + 14 * r,
+                200,
+                "The quick brown fox jumps over it.",
+            ));
+        }
+        for r in 0..4 {
+            for c in 0..3 {
+                runs.push(run(400 + 60 * c, 400 + 14 * r, 30, "12"));
+            }
+        }
+        let short: Vec<usize> = (long.len()..runs.len()).collect();
+        let read = |columns: &[Vec<usize>]| {
+            let (tables, mut refusals) =
+                detect_in_columns(1, &runs, columns, &[], &[], false, &mut alloc())
+                    .expect("detects");
+            let stop = refusals.pop();
+            assert!(matches!(
+                stop,
+                Some(Refusal::TriesSpent(Shape { columns: 2, .. }))
+            ));
+            assert!(!refusals.iter().any(|r| matches!(r, Refusal::TriesSpent(_))));
+            tables.len()
+        };
+        assert_eq!(read(&[short.clone(), long.clone()]), 1);
+        assert_eq!(read(&[long, short]), 0);
+    }
+
     /// The original readings, each over every run or row again, kept to compare the kept ones with.
     mod pairwise {
         use super::super::{
@@ -6933,7 +7302,8 @@ mod tests {
                     }
                 }
             }
-            let (rows, ..) = grow(&lines(&runs), 0, &runs).expect("opens");
+            let (rows, ..) =
+                grow(&lines(&runs), 0, &runs, &mut Allowance::of(&runs)).expect("opens");
             assert_eq!(written_in_two(&rows), vec![first]);
             two_tables(&rows, &runs)
         };
