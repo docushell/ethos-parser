@@ -356,8 +356,9 @@ impl ContentBudget {
     /// Charge `text` a page keeps ([`KEPT_TEXT_PER_FILE_BYTE`]), as it shows it, and refuse as
     /// [`Self::refusal`] does.
     ///
-    /// **Charged while the page is read**, not once it is read whole, so one page cannot hold more
-    /// than the document may keep, nor pages in parallel more than [`KEPT_CHUNK`] each beside it.
+    /// **Charged while the page is read**, not once it is read whole, so one page holds no more
+    /// than the document may keep, nor pages in parallel more than [`KEPT_CHUNK`] each beside it,
+    /// but for the run each is building.
     /// A page read again alone, its first reading dropped, is charged only past what that reading
     /// was ([`Self::take_kept`]), since it shows the same text first; a page read again for
     /// recognized text holds both readings while the second is read, and is charged for both. A
