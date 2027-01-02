@@ -848,12 +848,6 @@ pub struct EpubLocator {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PdfLocator {
-    /// 1-based page number, as the document numbers its own pages.
-    pub page: u32,
-    /// Baseline origin x, integer centipoints, in the declared coordinate system.
-    pub origin_x: i64,
-    /// Baseline origin y, integer centipoints, in the declared coordinate system.
-    pub origin_y: i64,
     /// Advance width in centipoints, or **absent** when the document carries no widths.
     ///
     /// `None` is not zero. Absent means the reader does not know, and says so.
@@ -867,6 +861,12 @@ pub struct PdfLocator {
     /// amendments).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub advance: Option<i64>,
+    /// Baseline origin x, integer centipoints, in the declared coordinate system.
+    pub origin_x: i64,
+    /// Baseline origin y, integer centipoints, in the declared coordinate system.
+    pub origin_y: i64,
+    /// 1-based page number, as the document numbers its own pages.
+    pub page: u32,
 }
 
 /// A PDF object's address: which page carries it, which object it is, and the box it declares.
@@ -1068,27 +1068,6 @@ pub enum StructuralLocator {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PdfTaggedLocator {
-    /// The marked-content id the tree cited to reach this content.
-    pub mcid: i64,
-    /// Structure types from the root down, **exactly as the document wrote them** in `/S`.
-    ///
-    /// Never laundered. A document using a custom type gets its custom name here, so a consumer
-    /// reading this path sees what the file says rather than what this engine made of it.
-    pub role_path: Vec<String>,
-    /// The same path after the document's own `/RoleMap` is applied.
-    ///
-    /// **Present only when the map actually changed something**, so its presence is the signal
-    /// that a custom type was in play. A `/RoleMap` is the document telling us what its custom
-    /// types mean; applying it is reading the file, and guessing without one would not be
-    /// (`docs/history/09-V1-MILESTONES.md` S3, decision 8).
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub standard_role_path: Option<Vec<String>>,
-    /// The innermost element's `/ID`, when it declares one.
-    ///
-    /// Absent means the document supplied none. Never minted here — an identifier this engine
-    /// invented would not address anything in the file.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub element_id: Option<String>,
     /// The innermost citing element that holds one block of text, as the file numbers its object
     /// (decision #84): a paragraph or a heading (`/P`, `/H`, `/H1`–`/H6`), a title, a caption, a
     /// contents entry, a list item or its label or body, a table cell — read after the document's
@@ -1118,6 +1097,27 @@ pub struct PdfTaggedLocator {
     /// this field is therefore refused (`missing field derivation`) rather than read as the
     /// author's — scope §8.
     pub derivation: DerivationClass,
+    /// The innermost element's `/ID`, when it declares one.
+    ///
+    /// Absent means the document supplied none. Never minted here — an identifier this engine
+    /// invented would not address anything in the file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub element_id: Option<String>,
+    /// The marked-content id the tree cited to reach this content.
+    pub mcid: i64,
+    /// Structure types from the root down, **exactly as the document wrote them** in `/S`.
+    ///
+    /// Never laundered. A document using a custom type gets its custom name here, so a consumer
+    /// reading this path sees what the file says rather than what this engine made of it.
+    pub role_path: Vec<String>,
+    /// The same path after the document's own `/RoleMap` is applied.
+    ///
+    /// **Present only when the map actually changed something**, so its presence is the signal
+    /// that a custom type was in play. A `/RoleMap` is the document telling us what its custom
+    /// types mean; applying it is reading the file, and guessing without one would not be
+    /// (`docs/history/09-V1-MILESTONES.md` S3, decision 8).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub standard_role_path: Option<Vec<String>>,
 }
 
 /// A node the page marked as an artifact rather than as content.
@@ -1760,50 +1760,6 @@ pub struct Reading {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TextRunAttributes {
-    /// The character codes that produced the text, in order.
-    ///
-    /// **Not 1:1 with `text`.** A ligature is one code and several scalars.
-    pub char_codes: Vec<u32>,
-    /// True when `text.chars().count() != char_codes.len()`, counting Unicode scalar values.
-    /// Declared, not reconciled. A comparison of two counts, not a mapping: a character in
-    /// `synthesized` has no code and sets it too, and a code whose `/ToUnicode` destination is
-    /// empty decodes to no character and offsets one that decodes to several — so **false does
-    /// not mean the codes and the characters align one to one**. Measured 2026-09-18 over 311
-    /// PDFs: no destination in any of them is empty, and 698 in 95 documents carry several
-    /// scalars.
-    pub scalar_code_mismatch: bool,
-    /// Characters this reader inserted, by index into `text`. Empty for verbatim text.
-    pub synthesized: Vec<SynthesizedAt>,
-    /// Font resource name, as the document names it. A run drawn inside a form XObject is named by the
-    /// resource names that reach its font, joined by `/`: `Xf1/F1` is font `/F1` of the form the page
-    /// names `/Xf1` (`docs/30-FORM-XOBJECTS-SCOPE.md`).
-    pub font_id: String,
-    /// Font size in integer centipoints. **Never used as a box height.**
-    pub font_size: i64,
-    /// Which region of its page the reading-order cut placed this run in, 1-based, in reading
-    /// order (D4-S2).
-    ///
-    /// # Where, never what
-    ///
-    /// A region is a position in a partition the rule measured from whitespace. It is **not** a
-    /// paragraph, a heading, a section or a column name, and nothing downstream may read a role
-    /// from it — that is `docs/06-STEAL-REFUSE.md` P14, and roles come from the document's own
-    /// structure tree ([`super::PdfTaggedLocator::role_path`]) or from nowhere.
-    ///
-    /// # Absent means the cut made no division
-    ///
-    /// Not "single column" — those coincide on almost every real page and are not the same claim.
-    /// Absent covers four states: no gutter met the rule, fewer than two runs, the capability is
-    /// off, or the format has no cut. A node cannot tell them apart and does not need to: the
-    /// profile's `reading_order_rule` already names which rule ran, and unlike a missing ink box
-    /// none of the four can differ between two runs of one artifact. That is why this is a bare
-    /// `Option` where [`crate::GeometryPresence`] is a typed absence —
-    /// `docs/16-D4-SCOPE.md` §4 argues it against that precedent.
-    ///
-    /// Absent on the overwhelmingly common single-column page, where `skip_serializing_if` makes
-    /// it cost nothing: the engine's run time is linear in the bytes it emits.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub region: Option<u32>,
     /// Which block of its page the leading-gap cut placed this run in, 1-based, in reading order.
     ///
     /// # Where, never what — the same rule [`Self::region`] is under
@@ -1835,6 +1791,84 @@ pub struct TextRunAttributes {
     /// of one artifact. A bare `Option` for the reason `region` is one: `docs/16-D4-SCOPE.md` §4.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub block: Option<u32>,
+    /// The font that drew this run declares itself bold (decision #38): a `/FontWeight` of 600
+    /// or more, the ForceBold flag, or a bold style word in its `/BaseFont`, under the profile's
+    /// `observation_rule`. A statement about the typeface the document chose, read from its own
+    /// font dictionary; the Markdown and HTML projections render it as strong emphasis. Since
+    /// decision #82 it is set too where the run is set a weight class or more heavier than the
+    /// class most of its page's characters are set in — Medium over Light — as a reader sees it;
+    /// the class itself is not on the wire. PDF only — the office readers do not set it yet.
+    /// **Absent where false**, as [`Self::inferred_heading`] is.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    /// The character codes that produced the text, in order.
+    ///
+    /// **Not 1:1 with `text`.** A ligature is one code and several scalars.
+    pub char_codes: Vec<u32>,
+    /// What was observed about this run that a reader would not see in its text (v1-S6).
+    ///
+    /// Empty for an ordinary run, and empty is the common case. **A run carrying a finding is
+    /// still a run**: same text, same origin, same locator, same position in reading order. The
+    /// findings are additive information, never a reason to remove anything — see [`TextFinding`].
+    ///
+    /// Sorted and deduplicated, so two artifacts describing the same run cannot differ by the
+    /// order two observations happened to be made in.
+    ///
+    /// `default` beside `skip_serializing_if` is load-bearing, not tidiness: without it the
+    /// artifact serializes with the key omitted and then fails to deserialize its own output. A
+    /// `Vec` is not an `Option`, which serde treats as optional on its own — the same trap v1-S4's
+    /// `unrecognized_flag_bits` fell into, recorded there and avoided here.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub findings: Vec<TextFinding>,
+    /// Font resource name, as the document names it. A run drawn inside a form XObject is named by the
+    /// resource names that reach its font, joined by `/`: `Xf1/F1` is font `/F1` of the form the page
+    /// names `/Xf1` (`docs/30-FORM-XOBJECTS-SCOPE.md`).
+    pub font_id: String,
+    /// Font size in integer centipoints. **Never used as a box height.**
+    pub font_size: i64,
+    /// The run's line is page furniture (decision #41): set apart from the rest of its page at the
+    /// top or the bottom edge, inside the page's outer tenth — a running head, a folio.
+    ///
+    /// **Where, never what was meant**: `Computed` from where the page's lines sit, under the
+    /// profile's `furniture_rule`. The run stays in the text, in reading order and in every
+    /// projection; furniture is flagged, never dropped, as an `/Artifact` is — a projection leaves
+    /// it out only where its caller asks, and counts it (decision #134). Absent on a
+    /// document that declares author structure, on every other line, and under every other rule
+    /// id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub furniture: Option<Furniture>,
+    /// Set where this profile's heading-inference rule read this run's type as a heading's, on a
+    /// document that declares no structure (decision #29, `docs/28-HEADINGS-SCOPE.md` §5.1).
+    ///
+    /// `Computed`, never the author's: the profile's `heading_inference_rule` names the rule, and
+    /// the artifact declares `headings-inferred-from-type` with the count and the body reference
+    /// it measured. **A verdict and not the measurement** — the rendered em it was read from
+    /// exists only inside the PDF reader, and carrying that on every run of every document would
+    /// cost bytes inside the fingerprint where this costs none. Absent where false, which is the
+    /// `region` and `block` idiom: the common case costs zero bytes.
+    ///
+    /// `default` is safe here where `PdfTaggedLocator.derivation`'s was not (decision #20). An
+    /// intermediary stripping this key turns an inferred heading into no heading, the conservative
+    /// direction; stripping `derivation` would have laundered `Computed` into `Extracted`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub inferred_heading: bool,
+    /// The level an inferred heading was given, where it is deeper than 1 (decision #38).
+    ///
+    /// `type-size-v3` ranks the sizes a document's inferred headings are set in, largest first,
+    /// and gives a bold line standing apart the level below them; see `headings-inferred-from-type`
+    /// for what it measured. `Computed`, as [`Self::inferred_heading`] is, and only beside it.
+    /// **Absent at level 1** and on every run that is no inferred heading, so a document whose
+    /// headings share one size serializes as it did under `type-size-v2`.
+    ///
+    /// **7 is a label** since `type-size-v5` (decision #47): a bold line at the head of its text
+    /// that does not stand apart, below every ranked level. Both projections write it as a bold
+    /// line and never with `#`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inferred_heading_level: Option<u8>,
+    /// The font that drew this run declares itself italic: the Italic flag, or `Italic` or
+    /// `Oblique` in its `/BaseFont`. As [`Self::bold`], rendered as emphasis.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
     /// Which layout unit of its page the profile's `layout_unit_rule` joined this run's line into,
     /// 1-based in reading order (decision #38): consecutive lines set no more than half a line
     /// apart, overlapping across, of one kind, the next opening no list marker — and since
@@ -1865,48 +1899,58 @@ pub struct TextRunAttributes {
     /// whitespace-only line, and under every other rule id.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub layout_unit: Option<u32>,
-    /// Set where this profile's heading-inference rule read this run's type as a heading's, on a
-    /// document that declares no structure (decision #29, `docs/28-HEADINGS-SCOPE.md` §5.1).
-    ///
-    /// `Computed`, never the author's: the profile's `heading_inference_rule` names the rule, and
-    /// the artifact declares `headings-inferred-from-type` with the count and the body reference
-    /// it measured. **A verdict and not the measurement** — the rendered em it was read from
-    /// exists only inside the PDF reader, and carrying that on every run of every document would
-    /// cost bytes inside the fingerprint where this costs none. Absent where false, which is the
-    /// `region` and `block` idiom: the common case costs zero bytes.
-    ///
-    /// `default` is safe here where `PdfTaggedLocator.derivation`'s was not (decision #20). An
-    /// intermediary stripping this key turns an inferred heading into no heading, the conservative
-    /// direction; stripping `derivation` would have laundered `Computed` into `Extracted`.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub inferred_heading: bool,
-    /// The level an inferred heading was given, where it is deeper than 1 (decision #38).
-    ///
-    /// `type-size-v3` ranks the sizes a document's inferred headings are set in, largest first,
-    /// and gives a bold line standing apart the level below them; see `headings-inferred-from-type`
-    /// for what it measured. `Computed`, as [`Self::inferred_heading`] is, and only beside it.
-    /// **Absent at level 1** and on every run that is no inferred heading, so a document whose
-    /// headings share one size serializes as it did under `type-size-v2`.
-    ///
-    /// **7 is a label** since `type-size-v5` (decision #47): a bold line at the head of its text
-    /// that does not stand apart, below every ranked level. Both projections write it as a bold
-    /// line and never with `#`.
+    /// The run of the page's own this run was read beside, where it is text the page drew over
+    /// itself after its own — a form filler's value or mark (decision #157) — by node id
+    /// (decision #164): the caption on the value's row it was read after; for a value set under
+    /// its caption, the last run of the line above, which it was read after; or the option a mark
+    /// ticks. A text run on the same page, never this one. Absent on every other run. A binding
+    /// the reading-order rule made, never a reading of what the words say.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub inferred_heading_level: Option<u8>,
-    /// The font that drew this run declares itself bold (decision #38): a `/FontWeight` of 600
-    /// or more, the ForceBold flag, or a bold style word in its `/BaseFont`, under the profile's
-    /// `observation_rule`. A statement about the typeface the document chose, read from its own
-    /// font dictionary; the Markdown and HTML projections render it as strong emphasis. Since
-    /// decision #82 it is set too where the run is set a weight class or more heavier than the
-    /// class most of its page's characters are set in — Medium over Light — as a reader sees it;
-    /// the class itself is not on the wire. PDF only — the office readers do not set it yet.
-    /// **Absent where false**, as [`Self::inferred_heading`] is.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub bold: bool,
-    /// The font that drew this run declares itself italic: the Italic flag, or `Italic` or
-    /// `Oblique` in its `/BaseFont`. As [`Self::bold`], rendered as emphasis.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub italic: bool,
+    pub read_beside: Option<NodeId>,
+    /// The run as read, where its line is read right to left (decision #54): its own characters
+    /// with its glyphs in the order a reader takes them — right to left, a number or a Latin word
+    /// inside left to right — each glyph's characters kept whole, none added and none dropped.
+    ///
+    /// `Computed` under the profile's `right_to_left_rule`, beside the `Extracted` text it
+    /// reorders: **`text`, `char_codes` and `synthesized` keep the order the page drew**, so a
+    /// quote copied out of a viewer still matches the one and a quote typed in reading order
+    /// matches this. Set on every run of a line the rule reads, where the run's place in reading
+    /// order is the rule's too; the projections and `locate` read it in place of `text`
+    /// ([`Node::reading_text`]). PDF only. **Absent** on every other run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reading: Option<Reading>,
+    /// Which region of its page the reading-order cut placed this run in, 1-based, in reading
+    /// order (D4-S2).
+    ///
+    /// # Where, never what
+    ///
+    /// A region is a position in a partition the rule measured from whitespace. It is **not** a
+    /// paragraph, a heading, a section or a column name, and nothing downstream may read a role
+    /// from it — that is `docs/06-STEAL-REFUSE.md` P14, and roles come from the document's own
+    /// structure tree ([`super::PdfTaggedLocator::role_path`]) or from nowhere.
+    ///
+    /// # Absent means the cut made no division
+    ///
+    /// Not "single column" — those coincide on almost every real page and are not the same claim.
+    /// Absent covers four states: no gutter met the rule, fewer than two runs, the capability is
+    /// off, or the format has no cut. A node cannot tell them apart and does not need to: the
+    /// profile's `reading_order_rule` already names which rule ran, and unlike a missing ink box
+    /// none of the four can differ between two runs of one artifact. That is why this is a bare
+    /// `Option` where [`crate::GeometryPresence`] is a typed absence —
+    /// `docs/16-D4-SCOPE.md` §4 argues it against that precedent.
+    ///
+    /// Absent on the overwhelmingly common single-column page, where `skip_serializing_if` makes
+    /// it cost nothing: the engine's run time is linear in the bytes it emits.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub region: Option<u32>,
+    /// True when `text.chars().count() != char_codes.len()`, counting Unicode scalar values.
+    /// Declared, not reconciled. A comparison of two counts, not a mapping: a character in
+    /// `synthesized` has no code and sets it too, and a code whose `/ToUnicode` destination is
+    /// empty decodes to no character and offsets one that decodes to several — so **false does
+    /// not mean the codes and the characters align one to one**. Measured 2026-09-18 over 311
+    /// PDFs: no destination in any of them is empty, and 698 in 95 documents carry several
+    /// scalars.
+    pub scalar_code_mismatch: bool,
     /// The run is set as a superscript or a subscript: smaller than a run beside it on another
     /// baseline, and raised or lowered off that baseline by less than half its em — a footnote
     /// mark, an ordinal's letters, a formula's index. `Computed` from where the runs sit, under
@@ -1922,56 +1966,13 @@ pub struct TextRunAttributes {
     /// **Absent where false.**
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub strikeout: bool,
-    /// A thin line the page drew runs just under the run's baseline, on the same terms (decision
-    /// #154): an underline. Written as `<u>` in both projections. PDF only. **Absent where false.**
+    /// Characters this reader inserted, by index into `text`. Empty for verbatim text.
+    pub synthesized: Vec<SynthesizedAt>,
+    /// A thin line the page drew runs just under the run's baseline, on [`Self::strikeout`]'s terms
+    /// (decision #154): an underline. Written as `<u>` in both projections. PDF only.
+    /// **Absent where false.**
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub underline: bool,
-    /// The run's line is page furniture (decision #41): set apart from the rest of its page at the
-    /// top or the bottom edge, inside the page's outer tenth — a running head, a folio.
-    ///
-    /// **Where, never what was meant**: `Computed` from where the page's lines sit, under the
-    /// profile's `furniture_rule`. The run stays in the text, in reading order and in every
-    /// projection; furniture is flagged, never dropped, as an `/Artifact` is — a projection leaves
-    /// it out only where its caller asks, and counts it (decision #134). Absent on a
-    /// document that declares author structure, on every other line, and under every other rule
-    /// id.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub furniture: Option<Furniture>,
-    /// The run as read, where its line is read right to left (decision #54): its own characters
-    /// with its glyphs in the order a reader takes them — right to left, a number or a Latin word
-    /// inside left to right — each glyph's characters kept whole, none added and none dropped.
-    ///
-    /// `Computed` under the profile's `right_to_left_rule`, beside the `Extracted` text it
-    /// reorders: **`text`, `char_codes` and `synthesized` keep the order the page drew**, so a
-    /// quote copied out of a viewer still matches the one and a quote typed in reading order
-    /// matches this. Set on every run of a line the rule reads, where the run's place in reading
-    /// order is the rule's too; the projections and `locate` read it in place of `text`
-    /// ([`Node::reading_text`]). PDF only. **Absent** on every other run.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reading: Option<Reading>,
-    /// What was observed about this run that a reader would not see in its text (v1-S6).
-    ///
-    /// Empty for an ordinary run, and empty is the common case. **A run carrying a finding is
-    /// still a run**: same text, same origin, same locator, same position in reading order. The
-    /// findings are additive information, never a reason to remove anything — see [`TextFinding`].
-    ///
-    /// Sorted and deduplicated, so two artifacts describing the same run cannot differ by the
-    /// order two observations happened to be made in.
-    ///
-    /// `default` beside `skip_serializing_if` is load-bearing, not tidiness: without it the
-    /// artifact serializes with the key omitted and then fails to deserialize its own output. A
-    /// `Vec` is not an `Option`, which serde treats as optional on its own — the same trap v1-S4's
-    /// `unrecognized_flag_bits` fell into, recorded there and avoided here.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub findings: Vec<TextFinding>,
-    /// The run of the page's own this run was read beside, where it is text the page drew over
-    /// itself after its own — a form filler's value or mark (decision #157) — by node id
-    /// (decision #164): the caption on the value's row it was read after; for a value set under
-    /// its caption, the last run of the line above, which it was read after; or the option a mark
-    /// ticks. A text run on the same page, never this one. Absent on every other run. A binding
-    /// the reading-order rule made, never a reading of what the words say.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub read_beside: Option<NodeId>,
 }
 
 /// An office run's facts: what OOXML states about a `<w:r>` and nothing else (v2-S2).
@@ -2519,9 +2520,18 @@ impl PageRecord {
 }
 
 /// One ordered, typed node.
+///
+/// **Its fields are declared in the order c14n writes their keys**, as those of
+/// [`TextRunAttributes`], [`PdfLocator`] and [`PdfTaggedLocator`] are: an object that arrives in
+/// key order is written once, and one that does not is sorted and its bytes moved, for every node.
+/// `a_text_node_s_keys_are_declared_in_the_order_they_are_written` holds all four to it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Node {
+    /// Facts only this node's kind has. Its tag must agree with [`Self::kind`].
+    pub attributes: NodeAttributes,
+    /// How this node came to exist. `Extracted` for text read from the content stream.
+    pub derivation: DerivationClass,
     /// Stable within this representation **and this profile**, never globally.
     ///
     /// A profile upgrade creates a new representation plus a mapping, rather than pretending
@@ -2529,6 +2539,10 @@ pub struct Node {
     pub id: NodeId,
     /// What this node is.
     pub kind: NodeKind,
+    /// The required format-native address.
+    pub native_locator: NativeLocator,
+    /// Position among the nodes sharing this parent, **1-based**, in reading order.
+    pub ordinal: u32,
     /// The container this node belongs to: a **page** where the format has pages, and a **part**
     /// where it does not (v2-S2).
     ///
@@ -2538,19 +2552,11 @@ pub struct Node {
     /// node's parent is a [`crate::IdKind::Part`] id that every node in that part shares.
     /// `docs/history/14-V2-SCOPE.md` §3 is why this is not simply "a page, and DOCX gets a fake one".
     pub parent: NodeId,
-    /// Position among the nodes sharing this parent, **1-based**, in reading order.
-    pub ordinal: u32,
-    /// The decoded text.
-    pub text: String,
-    /// The required format-native address.
-    pub native_locator: NativeLocator,
     /// A structural address where the document supplied one. Never invented.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub structural_locator: Option<StructuralLocator>,
-    /// How this node came to exist. `Extracted` for text read from the content stream.
-    pub derivation: DerivationClass,
-    /// Facts only this node's kind has. Its tag must agree with [`Self::kind`].
-    pub attributes: NodeAttributes,
+    /// The decoded text.
+    pub text: String,
 }
 
 impl Node {
@@ -4090,6 +4096,87 @@ mod tests {
                 furniture: None,
                 reading: None,
             }),
+        }
+    }
+
+    /// Every field is set, so that every key is written; `serde_json` streams them as declared.
+    #[test]
+    fn a_text_node_s_keys_are_declared_in_the_order_they_are_written() {
+        /// The keys of the object `value` serializes to, as they are written.
+        fn keys(value: &impl Serialize) -> Vec<String> {
+            let json = serde_json::to_string(value).unwrap();
+            let (mut depth, mut opened, mut keys) = (0, None, Vec::new());
+            for (i, b) in json.bytes().enumerate() {
+                match (opened, b) {
+                    (None, b'"') => opened = Some(i + 1),
+                    (Some(from), b'"') => {
+                        if depth == 1 && json.as_bytes()[i + 1] == b':' {
+                            keys.push(json[from..i].to_string());
+                        }
+                        opened = None;
+                    }
+                    (None, b'{' | b'[') => depth += 1,
+                    (None, b'}' | b']') => depth -= 1,
+                    _ => {}
+                }
+            }
+            keys
+        }
+        let mut alloc = IdAllocator::new(Profile::default().profile_sha256().unwrap());
+        let page = alloc.next(IdKind::Page).unwrap();
+        let attributes = TextRunAttributes {
+            block: Some(1),
+            bold: true,
+            char_codes: vec![0x68],
+            findings: vec![TextFinding::InvisibleRenderMode],
+            font_id: "F1".into(),
+            font_size: 2400,
+            furniture: Some(Furniture::Header),
+            inferred_heading: true,
+            inferred_heading_level: Some(2),
+            italic: true,
+            layout_unit: Some(1),
+            read_beside: Some(page.clone()),
+            reading: Some(Reading {
+                text: "h".into(),
+                synthesized: Vec::new(),
+            }),
+            region: Some(1),
+            scalar_code_mismatch: false,
+            script: Some(Script::Superscript),
+            strikeout: true,
+            synthesized: Vec::new(),
+            underline: true,
+        };
+        let tagged = PdfTaggedLocator {
+            block_element: Some(PdfObjectNumber {
+                object: 1,
+                generation: 0,
+            }),
+            derivation: DerivationClass::Extracted,
+            element_id: Some("e1".into()),
+            mcid: 0,
+            role_path: vec!["P".into()],
+            standard_role_path: Some(vec!["P".into()]),
+        };
+        let locator = PdfLocator {
+            advance: Some(1000),
+            origin_x: 7200,
+            origin_y: 7200,
+            page: 1,
+        };
+        let node = Node {
+            structural_locator: Some(StructuralLocator::PdfTagged(tagged.clone().into())),
+            ..node(&mut alloc, &page, 1, 1)
+        };
+        for (keys, fields) in [
+            (keys(&attributes), 19),
+            (keys(&tagged), 6),
+            (keys(&locator), 4),
+            (keys(&node), 9),
+        ] {
+            assert!(keys.is_sorted(), "declared out of key order: {keys:?}");
+            assert_eq!(keys.len(), fields, "a key is left out: {keys:?}");
         }
     }
 

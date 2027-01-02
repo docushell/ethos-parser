@@ -1492,3 +1492,47 @@ the last one's recipe, trained again.
 ### Not measured
 
 Instructions and peak memory off Apple silicon, and more than four threads there.
+
+## 25. A text node's fields are declared in the order their keys are written
+
+**Run 2027-01-02.** A = `main` at `e890df1d`; B = A with the change below. Apple M4 Pro, interleaved
+A/B, on a busy machine (one-minute load average 5 to 16).
+
+B writes the same bytes, exit code and stderr as A in `extract` on 415 PDFs, in `markdown --source`,
+`elements --source` and `overlay` on 115 of them, and in `extract`, `tag`, `markdown`, `html` and
+`ground` on the fixtures, the last three reading what A's `extract` wrote.
+
+### What changed
+
+c14n writes an object's members as they arrive, then sorts their keys and moves the bytes into place
+unless they arrived sorted. `Node`, `TextRunAttributes`, `PdfLocator` and `PdfTaggedLocator` were
+declared by meaning, so each of 1,141,113 text nodes of `nist-sp-800-53r5` paid for both, twice:
+once for the hash and once for the print. It was 37% of a one-thread `extract`. Their fields are now
+declared in key order, and `a_text_node_s_keys_are_declared_in_the_order_they_are_written` fails
+where one is not.
+
+### Readings
+
+Both engines built by profile (§24), trained alike by hand:
+
+| document | command | threads | wall | instructions |
+| --- | --- | ---: | ---: | ---: |
+| nist-sp-800-53r5 | extract | 1 | 5.01 → 3.65 s | −29.1% |
+| nist-sp-800-53r5 | extract | 4 | 1.90 → 1.54 s | |
+| nist-sp-800-53r5 | extract | 12 | 1.57 → 1.35 s | |
+| nist-sp-800-53r5 | markdown --source | 1 | 4.62 → 4.12 s | −14.6% |
+| nist-sp-800-53r5 | markdown --source | 12 | 2.04 → 2.02 s | |
+
+The fastest of 3 to 10 rounds each. A second copy of A was within 3.4% of it in every row.
+
+Built without a profile, one thread, all of a set's instructions together: `extract` costs 20.5%
+fewer on `nist-sp-800-53r5`, 5.5% fewer on opendataloader-bench's 200 PDFs and 12.7% fewer on 200 of
+a web crawl. Four files that are nearly all drawing gain 1%. `markdown` on `nist-sp-800-37r2`'s
+artifact, which checks the fingerprint it declares, goes from 1.79 to 1.45 s at one thread and from
+1.36 to 1.29 s at twelve. Peak memory is level.
+
+### Not done
+
+- The same for the 17 other records a representation holds: no measurable gain.
+- `PdfObjectNumber`, the two-key object inside a tagged locator: it derives `Ord`, so its field
+  order is also its sort order.

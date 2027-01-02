@@ -344,6 +344,15 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   on Apple silicon only. No output moves: byte-identical to the plain build on 1,222 documents. Two
   builds of one commit no longer give one binary, and a build from source with
   `cargo build --release` has no profile. `docs/measurements/memory-ceiling/` §24.
+- **A large PDF reads in 14 to 27% less time again**: 27% at one thread, 19% at four and 14% at
+  twelve, on the 492 pages of `nist-sp-800-53r5` in an engine built by profile on Apple silicon. A
+  text node's fields were declared out of the order its keys are written in, so every node's keys
+  were sorted and its bytes moved; they are now declared in that order, and a test holds them to it.
+  Small files gain less, about 5% of their instructions. `markdown --source` takes 11% less at one
+  thread and the same at twelve. No output moves: `extract` is byte-identical, old build against
+  new, on 415 PDFs. A program that serializes `Node`, `TextRunAttributes`, `PdfLocator` or
+  `PdfTaggedLocator` other than through c14n sees their keys in the new order.
+  `docs/measurements/memory-ceiling/` §25.
 
 ### Text no reader of the page can see is left out (decisions #203 and #204)
 
