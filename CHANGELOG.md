@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207, #208, #209, #210 and #214, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208, #209, #210, #214 and #215, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -313,6 +313,13 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   has found stand, and `tracks-table-candidate-refused` says the page had `more tries than the page
   is given`. Of 13,990 PDFs the page that needs most needs 283,006, and no output of the 13,878
   compared moves.
+- **What comparing the lines on one page may cost is bounded** (#215). The line-chart rule compares
+  a line with the lines near it, and a page may draw lines that are all near each other and no two
+  the same: 10,000 lines of 20 points, each point at one of three heights, 101 KB, took 2.6 s and
+  take 0.16 s, and 48,000 of them 34 s, and 0.5 s. What the comparisons read is now counted, and at
+  4,194,304 the rule stops and reads no table on that page. The page's text and the tables the other
+  rules find are read as they were, and a new limitation, `line-chart-rule-stopped`, names the page.
+  Of 13,878 PDFs the page that needs most needs 2,467, and no output of them moves.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.

@@ -84,10 +84,16 @@ const CATEGORY_LINES: usize = 40;
 /// never a chart that prints a number at each point.
 const MAX_POINTS: usize = 200_000;
 
+/// What comparing the lines on any page may cost (decision #215), as [`Kept`] counts it: a line is
+/// compared with the lines near it, and a page may draw lines that are all near each other and no
+/// two the same. Of 13,878 real files the page that needs most needs 2,467.
+const MAX_COMPARED: usize = 1 << 22;
+
 /// Every table `point-labels-v1` finds on one page, in the order of its series.
 ///
 /// `bars` are the bars of every chart `bar-labels-v3` found on the page: a number set on a bar is
-/// the bar's.
+/// the bar's. `None` where comparing the page's lines costs [`MAX_COMPARED`] or more: which of them
+/// are series is not known there, and a number may be any of theirs.
 ///
 /// # Errors
 ///
@@ -99,10 +105,12 @@ pub(crate) fn detect(
     marks: &[Mark],
     bars: &[QuantRect],
     alloc: &mut IdAllocator,
-) -> Result<Vec<DetectedTable>, EngineError> {
-    let (series, swatches) = series(strokes, marks);
+) -> Result<Option<Vec<DetectedTable>>, EngineError> {
+    let Some((series, swatches)) = series(strokes, marks) else {
+        return Ok(None);
+    };
     if series.is_empty() || series.iter().map(|s| s.points.len()).sum::<usize>() > MAX_POINTS {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let labels = labels(runs);
     let free: Vec<usize> = (0..labels.len())
@@ -261,7 +269,7 @@ pub(crate) fn detect(
             ethos_parser_core::TABLE_DETECTION_LINES_V1,
         )?);
     }
-    Ok(tables)
+    Ok(Some(tables))
 }
 
 /// Whether a bar covers a fifth of a label: a number set on a bar is the bar's.
@@ -443,7 +451,7 @@ impl Ends {
     }
 }
 
-fn series(strokes: &[Stroke], marks: &[Mark]) -> (Vec<Series>, Vec<Mark>) {
+fn series(strokes: &[Stroke], marks: &[Mark]) -> Option<(Vec<Series>, Vec<Mark>)> {
     let mut swatches: Vec<Mark> = marks.to_vec();
     let chained = chained(strokes);
     let mut lines: Vec<&Stroke> = Vec::new();
@@ -502,24 +510,38 @@ fn series(strokes: &[Stroke], marks: &[Mark]) -> (Vec<Series>, Vec<Mark>) {
         points: line.points.iter().map(|&(x, y)| (x, y, 0)).collect(),
         colour: line.colour,
     });
-    (drawn_once(out, lines), swatches)
+    Some((drawn_once(out, lines, MAX_COMPARED)?, swatches))
 }
 
 /// The series of `runs` and `lines`, without a line drawn over a series read before it, and
-/// without a series of fewer points than a later line, all of them on that line.
-fn drawn_once(runs: Vec<Series>, lines: impl Iterator<Item = Series>) -> Vec<Series> {
-    let mut kept = Kept::default();
+/// without a series of fewer points than a later line, all of them on that line; `None` where
+/// comparing them costs `left` or more.
+fn drawn_once(
+    runs: Vec<Series>,
+    lines: impl Iterator<Item = Series>,
+    left: usize,
+) -> Option<Vec<Series>> {
+    let mut kept = Kept {
+        left,
+        ..Kept::default()
+    };
     for run in runs {
         kept.push(run);
     }
     for line in lines {
-        if kept.under(&line.points) {
-            continue; // drawn over a series already read: its marks, or itself drawn twice
+        // Drawn over a series already read: its marks, or itself drawn twice.
+        let over = kept.under(&line.points);
+        if !over {
+            kept.drop_on(&line.points);
         }
-        kept.drop_on(&line.points);
-        kept.push(line);
+        if kept.left == 0 {
+            return None;
+        }
+        if !over {
+            kept.push(line);
+        }
     }
-    kept.series.into_iter().flatten().collect()
+    Some(kept.series.into_iter().flatten().collect())
 }
 
 /// Series by the cells, [`CELL`] on a side, their points stand in.
@@ -540,6 +562,10 @@ struct Kept {
     once: Cells,
     /// How many lines were asked about, and the last of them each series was compared with.
     asked: (usize, Vec<usize>),
+    /// What comparing lines may still cost (decision #215): one is taken for each series looked at
+    /// near a point, and one for each point looked for on another line. At none, nothing more is
+    /// compared, and what [`Kept::under`] and [`Kept::drop_on`] find is not to be used.
+    left: usize,
 }
 
 impl Kept {
@@ -569,10 +595,14 @@ impl Kept {
         self.asked.0 += 1;
         for &(_, p) in &least[..=off] {
             for &k in near(&self.through, p).flatten() {
+                self.left = self.left.saturating_sub(1);
+                if self.left == 0 {
+                    return false;
+                }
                 if std::mem::replace(&mut self.asked.1[k], self.asked.0) == self.asked.0 {
                     continue; // compared with this line already
                 }
-                let over = |s: &Series| stands(points, &s.points, off);
+                let over = |s: &Series| stands(points, &s.points, off, &mut self.left);
                 if self.series[k].as_ref().is_some_and(over) {
                     return true;
                 }
@@ -585,7 +615,13 @@ impl Kept {
     fn drop_on(&mut self, points: &[Point]) {
         for &p in points {
             for &k in near(&self.once, p).flatten() {
-                let on = |s: &Series| s.points.len() < points.len() && stands(&s.points, points, 0);
+                self.left = self.left.saturating_sub(1);
+                if self.left == 0 {
+                    return;
+                }
+                let on = |s: &Series| {
+                    s.points.len() < points.len() && stands(&s.points, points, 0, &mut self.left)
+                };
                 if self.series[k].as_ref().is_some_and(on) {
                     self.series[k] = None;
                 }
@@ -605,10 +641,12 @@ fn near(cells: &Cells, p: Point) -> impl Iterator<Item = &Vec<usize>> {
     (x0..=x0 + 1).flat_map(move |x| (y0..=y0 + 1).filter_map(move |y| cells.get(&(x, y))))
 }
 
-/// Whether all but `off` of `a`'s points, or more, stand on one of `b`'s, both left to right.
-fn stands(a: &[Point], b: &[Point], off: usize) -> bool {
+/// Whether all but `off` of `a`'s points, or more, stand on one of `b`'s, both left to right; one
+/// is taken from `left` for each of them looked for.
+fn stands(a: &[Point], b: &[Point], off: usize, left: &mut usize) -> bool {
     let (mut from, mut bare) = (0, 0);
     a.iter().all(|p| {
+        *left = left.saturating_sub(1);
         from += left_of(&b[from..], p.0 - SAME_POINT);
         let mut here = b[from..].iter().take_while(|q| q.0 <= p.0 + SAME_POINT);
         bare += usize::from(!here.any(|q| (p.1 - q.1).abs() <= SAME_POINT));
@@ -943,6 +981,18 @@ mod tests {
         IdAllocator::new(Profile::default().profile_sha256().expect("hashes"))
     }
 
+    /// What the rule reads on a page whose lines it may compare.
+    fn detect(
+        page: u32,
+        runs: &[TrackRun<'_>],
+        strokes: &[Stroke],
+        marks: &[Mark],
+        bars: &[QuantRect],
+        alloc: &mut IdAllocator,
+    ) -> Result<Vec<DetectedTable>, EngineError> {
+        super::detect(page, runs, strokes, marks, bars, alloc).map(|read| read.expect("compared"))
+    }
+
     /// A 10pt label at `(x, y)` points — `y` its baseline — `w` points wide.
     fn run(x: i64, y: i64, w: i64, text: &'static str) -> TrackRun<'static> {
         let (x, y, w) = (x * 100, y * 100, w * 100);
@@ -1215,7 +1265,7 @@ mod tests {
                 colour: rgb(0, 0, 900),
             })
             .collect();
-        let (s, _) = series(&strokes, &marks);
+        let (s, _) = series(&strokes, &marks).expect("compared");
         assert_eq!(s.len(), 1);
         let t = detect(1, &runs, &[], &marks, &[], &mut alloc()).expect("reads");
         assert_eq!(t.len(), 1);
@@ -1259,7 +1309,7 @@ mod tests {
         let back = line(&[(100, 300), (200, 250), (150, 200)], blue);
         let level = line(&[(100, 300), (200, 300), (300, 300)], blue);
         let rising = line(&[(100, 300), (200, 250), (300, 200)], blue);
-        let (s, _) = series(&[back, level, rising.clone()], &[]);
+        let (s, _) = series(&[back, level, rising.clone()], &[]).expect("compared");
         assert_eq!(s.len(), 1);
         assert_eq!(s[0].points.len(), rising.points.len());
     }
@@ -1534,7 +1584,8 @@ mod tests {
             };
             let (runs, lines) = drawn.split_at(next(4).min(drawn.len()));
             let (plain, one) = drawn_once_pair_by_pair(again(runs), again(lines));
-            let found = drawn_once(again(runs), again(lines).into_iter());
+            let found =
+                drawn_once(again(runs), again(lines).into_iter(), MAX_COMPARED).expect("compared");
             assert_eq!(format!("{found:?}"), format!("{plain:?}"), "{drawn:?}");
             read += lines.len();
             seen.iter_mut().zip(one).for_each(|(a, b)| *a += b);
@@ -1550,7 +1601,10 @@ mod tests {
     /// with another; nor is one filed where the rest are, for a longer line to ask.
     #[test]
     fn lines_apart_are_not_compared() {
-        let mut kept = Kept::default();
+        let mut kept = Kept {
+            left: MAX_COMPARED,
+            ..Kept::default()
+        };
         for i in 0..300 {
             let points = [(0, 0, 0), (1000, 900 * i, 0), (2000, 900 * i + 300, 0)];
             assert!(!kept.under(&points));
@@ -1581,13 +1635,74 @@ mod tests {
             colour: rgb(0, 0, 900),
         };
         let lines = [long(1000, 0), long(0, 0), long(0, 0)];
-        let kept = drawn_once(vec![long(0, 1000)], lines.into_iter());
+        let kept = drawn_once(vec![long(0, 1000)], lines.into_iter(), MAX_COMPARED);
+        let kept = kept.expect("compared");
         let heights = |s: &Series| (s.points[0].1, s.points[99_999].1);
         let heights: Vec<(i64, i64)> = kept.iter().map(heights).collect();
         assert_eq!(heights, [(0, 1000), (1000, 0), (0, 0)]);
         for i in 0..100_000 {
             assert_eq!(left_of(&kept[0].points, 60 * i), i as usize);
         }
+    }
+
+    /// A series through `(x, y)` centipoints.
+    fn through(points: impl IntoIterator<Item = (i64, i64)>) -> Series {
+        Series {
+            points: points.into_iter().map(|(x, y)| (x, y, 0)).collect(),
+            colour: rgb(0, 0, 900),
+        }
+    }
+
+    /// **A page whose lines cost more to compare than it is given reads no series, and one given
+    /// enough reads them all** (decision #215): a run of marks, a line drawn over it, which costs
+    /// one for the run and three for its points, a longer line that takes its place, the same, and
+    /// a line apart from them, which costs nothing.
+    #[test]
+    fn a_page_given_too_little_reads_no_series_and_given_enough_reads_all() {
+        let short = [(0, 0), (1000, 100), (2000, 0)];
+        let read = |left: usize| {
+            let long = short.into_iter().chain([(3000, 200), (4000, 300)]);
+            let apart = short.map(|(x, y)| (x, y + 9000));
+            let lines = [through(short), through(long), through(apart)];
+            drawn_once(vec![through(short)], lines.into_iter(), left)
+        };
+        for left in 0..=8 {
+            assert!(read(left).is_none(), "{left}");
+        }
+        for left in [9, 10, MAX_COMPARED] {
+            let lengths: Vec<usize> = read(left)
+                .expect("enough")
+                .iter()
+                .map(|s| s.points.len())
+                .collect();
+            assert_eq!(lengths, [5, 3], "{left}");
+        }
+    }
+
+    /// **Nothing is compared once a page has spent what it is given** (decision #215), within a
+    /// line as between two: a line through a thousand series of three points is compared with three
+    /// of them, each until one more of its points than may be is off, and takes the place of three.
+    #[test]
+    fn a_line_stops_where_its_page_has_spent_what_it_is_given() {
+        let line = through((0..3000).map(|i| (1000 * i, 500 * (i % 2))));
+        let kept = |left: usize| {
+            let mut kept = Kept {
+                left,
+                ..Kept::default()
+            };
+            for three in line.points.chunks(3) {
+                kept.push(through(three.iter().map(|p| (p.0, p.1))));
+            }
+            kept
+        };
+        let mut asked = kept(1500);
+        assert!(!asked.under(&line.points));
+        let compared = asked.asked.1.iter().filter(|&&line| line == 1).count();
+        assert_eq!((compared, asked.left), (3, 0));
+        let mut asked = kept(12);
+        asked.drop_on(&line.points);
+        let dropped = asked.series.iter().filter(|s| s.is_none()).count();
+        assert_eq!((dropped, asked.left), (3, 0));
     }
 
     /// **Every number a chart prints is some point's** (decision #89): two lines each set their

@@ -3841,6 +3841,67 @@ fn a_grid_of_form_field_boxes_is_not_a_table() {
     );
 }
 
+/// **A page whose lines cost too much to compare reads no line chart and says so** (decision #215).
+/// Both pages draw one chart, a number at each of its five points and a year under each; the second
+/// also strokes lines of forty points, each point at one of two heights, so every line is near every
+/// other and no two are the same. Its text is read whole, and the first page's chart as it is alone.
+#[test]
+fn a_page_of_lines_past_what_it_is_given_declares_its_line_charts_unread() {
+    let mut chart = "0 0 0.9 RG 50 50 m 100 60 l 150 70 l 200 80 l 250 90 l S BT".to_string();
+    let mut show = |x: i32, y: i32, text: &str| {
+        chart.push_str(&format!(" /F1 6 Tf 1 0 0 1 {x} {y} Tm ({text}) Tj"));
+    };
+    show(110, 115, "Wages growth");
+    for i in 0..5 {
+        show(45 + 50 * i, 53 + 10 * i, &format!("4.{}", 1 + 2 * i));
+        show(43 + 50 * i, 30, &(2020 + i).to_string());
+    }
+    chart.push_str(" ET");
+    let crowd = |lines: usize| {
+        let (mut seed, mut drawn) = (0x2545_f491_4f6c_dd1d_u64, String::new());
+        for _ in 0..lines {
+            for x in 0..40 {
+                seed ^= seed << 13;
+                seed ^= seed >> 7;
+                seed ^= seed << 17;
+                let op = if x == 0 { 'm' } else { 'l' };
+                drawn.push_str(&format!("{} {} {op} ", 60 + 4 * x, 128 + 4 * (seed >> 63)));
+            }
+        }
+        format!("{drawn}S {chart}")
+    };
+    let read = |second: &str| extracted(&pdf_of_pages(&[&chart, second])).expect("extracts");
+    let stopped = ethos_parser_core::codes::LINE_CHART_RULE_STOPPED;
+    let said = |a: &ExtractArtifact| {
+        let mut said = a.assurance.limitations.iter().filter(|l| l.code == stopped);
+        (said.next().map(|l| l.detail.clone()), said.count())
+    };
+
+    let few = read(&crowd(20));
+    assert_eq!(said(&few), (None, 0));
+    let many = read(&crowd(900));
+    let (detail, again) = said(&many);
+    let detail = detail.expect("the page whose line chart was not read is declared");
+    assert!(
+        detail.contains("On 1 page(s)") && detail.contains("no table: 2."),
+        "{detail}"
+    );
+    assert!(
+        detail.contains(ethos_parser_core::TABLE_DETECTION_LINES_V1),
+        "{detail}"
+    );
+    assert_eq!(again, 0, "once for the document");
+
+    let tables = |a: &ExtractArtifact| a.pages.iter().map(|p| p.tables.len()).collect::<Vec<_>>();
+    assert_eq!((tables(&few), tables(&many)), (vec![1, 1], vec![1, 0]));
+    // The same words: a table's are read together, so their order is its own.
+    let text = |a: &ExtractArtifact| -> std::collections::BTreeSet<String> {
+        a.pages[1].runs.iter().map(|r| r.text.clone()).collect()
+    };
+    assert_eq!(text(&few), text(&many));
+    assert_eq!(text(&many).len(), 11);
+}
+
 /// A page that implies nothing grid-shaped declares **no** refusal.
 ///
 /// The other half of the near-miss disclosure. If every document carried it, it would carry no

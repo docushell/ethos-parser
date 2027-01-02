@@ -255,6 +255,13 @@ pub mod codes {
     /// **Not a confidence score**, exactly as for the other three: it names the clause that
     /// declined and never grades how close the lines came.
     pub const TRACKS_TABLE_CANDIDATE_REFUSED: &str = "tracks-table-candidate-refused";
+    /// The **line-chart** rule stopped on some pages before it had compared every line they draw,
+    /// and read no table there (decision #215).
+    ///
+    /// Document-scoped, and only present when it happened: comparing the lines had cost what one
+    /// page is given. Declared because a page whose line chart was not looked at is not a page
+    /// with none.
+    pub const LINE_CHART_RULE_STOPPED: &str = "line-chart-rule-stopped";
     /// [`crate::Capabilities::measured_ink_boxes`] is false: geometry is typed-absent throughout.
     pub const MEASURED_INK_BOXES_NOT_EMITTED: &str = "measured-ink-boxes-not-emitted";
     /// [`crate::Capabilities::multi_column_reading_order`] is false: order is single-column.

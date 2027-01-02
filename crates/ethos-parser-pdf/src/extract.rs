@@ -820,6 +820,8 @@ struct PageYield {
     unruled_refusals: Vec<(u32, crate::unruled::Refusal)>,
     /// Candidates the tracks rule grew on this page and declined (decision #182).
     tracks_refusals: Vec<(u32, crate::tracks::Refusal)>,
+    /// Whether comparing this page's lines cost more than it may, so no line chart was read (#215).
+    lines_stopped: bool,
     encoding_dropped_runs: u32,
     encoding_detail: String,
     /// Runs holding a code their font's declared map left unmapped and the font stated (#43).
@@ -927,6 +929,7 @@ fn extract_page(
     // Decision #182: this rule grows a candidate wherever two lines share tracks, so a page can
     // decline several, each with the clause that declined it.
     let mut tracks_refusals: Vec<(u32, crate::tracks::Refusal)> = Vec::new();
+    let mut lines_stopped = false;
     let mut mcids_unbound: u32 = 0;
     let mut unclaimed_tree_items: u32 = 0;
     let mut computed_bound: u32 = 0;
@@ -1795,14 +1798,16 @@ fn extract_page(
             let chart_bars = crate::charts::chart_bars(&bars, page_area);
             let mut line_runs = rule_runs(&runs, &ems, &ink_ends, &tables);
             hide_clipped(&mut line_runs, &clipped);
-            for table in crate::lines::detect(
+            let read = crate::lines::detect(
                 page_number,
                 &line_runs,
                 &strokes,
                 &marks,
                 &chart_bars,
                 &mut alloc,
-            )? {
+            )?;
+            lines_stopped = read.is_none();
+            for table in read.into_iter().flatten() {
                 if !tables.iter().any(|t| t.rect.overlaps(table.rect)) {
                     tables.push(table);
                 }
@@ -2753,6 +2758,7 @@ fn extract_page(
         stroke_refusals,
         unruled_refusals,
         tracks_refusals,
+        lines_stopped,
         encoding_dropped_runs,
         encoding_detail,
         font_read_runs,
@@ -3221,6 +3227,8 @@ fn extract_counted(
     // refusal from one of the rules above instead — a reason from a rule that was not the one that
     // would have had to fire.
     let mut tracks_refusals: Vec<(u32, crate::tracks::Refusal)> = Vec::new();
+    // The pages whose lines cost too much to compare (decision #215).
+    let mut lines_stopped: Vec<u32> = Vec::new();
     // v1-S8. The same again, for the stroke-ruled rule. It is a live path on ordinary documents —
     // any page whose rules happen to end at common x positions builds a band and most of them are
     // refused — so without this a page where the ink implied a grid the author never divided reads
@@ -3741,6 +3749,9 @@ fn extract_counted(
         stroke_refusals.extend(y.stroke_refusals);
         unruled_refusals.extend(y.unruled_refusals);
         tracks_refusals.extend(y.tracks_refusals);
+        if y.lines_stopped {
+            lines_stopped.push(page_number);
+        }
         let mut state = PageState::Processed;
         if y.encoding_dropped_runs > 0 {
             if encoding_dropped_runs == 0 {
@@ -3865,6 +3876,9 @@ fn extract_counted(
     // Decision #182: and the fourth rule, which declined in silence until this code existed.
     if !tracks_refusals.is_empty() {
         limitations.push(lim::tracks_candidate_refused(&tracks_refusals));
+    }
+    if !lines_stopped.is_empty() {
+        limitations.push(lim::line_chart_rule_stopped(&lines_stopped));
     }
     // Decision #183: content streams the backend returned short of a failed check, from every
     // page and every form XObject of this reading. Read once, from the one tally they all reach.

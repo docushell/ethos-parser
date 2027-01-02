@@ -520,3 +520,27 @@ with the order read neither (`Digital_News-Report_2022` p17, the Partner survey'
 E-Government Survey's p79 for Asia). The survey's p94 sets its categories below an axis drawn down
 to -10 for one negative bar; p62's stacked labels, `25 (13.0%)`, are taken by a whitespace table
 first; and its small multiples name a panel, a category and a series each (p91, p92, p103, p86).
+
+## 15. What comparing the lines on one page may cost (2027-01-02, decision #215)
+
+**What was missing.** §9 item 2 reads a line drawn twice once, and a line wholly on a longer one not
+at all, so each line a page draws is compared with the lines near it. Lines apart are never
+compared. A page may also draw lines that are all near each other and no two the same, and then each
+is compared with many. No real page comes near it; a made one of 101 KB took 2.6 s.
+
+**The count** (`Kept::left`): one for each series looked at near a point of a line, and one for each
+point of one line looked for on another. Measured over made pages, one unit takes 38 to 53
+instructions between lines of 3 to 40 points, and up to 219 where short lines lie along lines of
+thousands, each point a search, so what a page is given is at most about a billion instructions.
+
+**What a page is given**: 4,194,304. It is not raised for a page that draws more lines: lines apart
+cost nothing, and a page that draws one line 340,000 times does not reach it.
+
+**At that** the rule stops and reads no table on the page. What it had kept by then is not used:
+which lines are series is not known, and a number may be any of theirs. The page is named under
+`line-chart-rule-stopped`, a limitation of the document, and its text and the tables the other rules
+find are read as they were.
+
+**Measured** over 13,878 PDFs: 1,446 pages draw such lines, the median needs none, one in a hundred
+608, and the most 2,467, on a page of 16 lines. `extract` of all of them is byte-identical to the
+build before, and Markdown and `overlay` of 1,200.

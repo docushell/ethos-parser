@@ -1194,6 +1194,24 @@ pub fn recognized_words_outside_visible_box(words: u32) -> Limitation {
     )
 }
 
+/// The pages whose lines cost more to compare than one page is given (decision #215).
+pub fn line_chart_rule_stopped(pages: &[u32]) -> Limitation {
+    let listed: Vec<String> = pages.iter().map(u32::to_string).collect();
+    Limitation::document(
+        ethos_parser_core::codes::LINE_CHART_RULE_STOPPED,
+        format!(
+            "On {} page(s) the line-chart rule (`{}`) STOPPED and read no table: {}. Each line a \
+             page draws is compared with the lines near it, so that one drawn twice is read once, \
+             and there that had already cost what one page is given. The text of these pages is \
+             read as it is on any other, and so are the tables the other rules find. Whether a \
+             line chart on them prints its values is not known.",
+            listed.len(),
+            ethos_parser_core::TABLE_DETECTION_LINES_V1,
+            listed.join(", ")
+        ),
+    )
+}
+
 /// Recognized words not written because a drawn run lies where they would (decision #161).
 pub fn recognized_words_under_drawn_text(words: u32) -> Limitation {
     Limitation::document(
@@ -1561,6 +1579,7 @@ mod tests {
         all.extend(extract_limitations());
         all.push(font_widths_absent("no /Widths array"));
         all.push(resource_limit_pages(1, 2));
+        all.push(line_chart_rule_stopped(&[1, 2]));
         for l in &all {
             assert!(
                 l.detail.len() > 60,
