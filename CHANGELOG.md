@@ -217,6 +217,15 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   lines of text among 60,000 rules, in 347 KB, took 3.8 s, and take 0.55 s. No rule changes and no
   output moves: old build against new, `extract` is byte-identical on 13,878 PDFs, and Markdown and
   `overlay` on 1,200 of them. On 40 real chart pages and the largest files instructions are level.
+- **A chart's line is compared with the lines near it, not with every line read before it** (review).
+  The line-chart rule (decision #66) leaves out a line drawn over a series it has read, and drops a
+  shorter series that lies wholly on a longer line; for both, every point of a line was compared
+  with every point of every series. The series are now held by the cells their points stand in, and
+  two lines are compared in one walk along both. A page of 13,333 lines of three points, each apart
+  from the others, in 107 KB, took 1.27 s, and takes 0.11 s; four lines of 100,000 points each took
+  49 s, and take 0.28 s. No rule changes and no output moves: old build against new, `extract` is
+  byte-identical on 13,878 PDFs, and Markdown and `overlay` on 1,200 of them. On 100 real files that
+  draw such lines instructions are level at the median, and 39% lower on the page of most points.
 - **The bar-chart rule stops reading every label for each bar, group and legend entry**, where it
   took time in the square of the page's labels and bars (decision #42): each segment read every
   label for a number set on it, and a single bar every label for one past its end; each group read

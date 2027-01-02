@@ -11,7 +11,7 @@
 //! not read (decision #105).
 
 use std::cmp::Reverse;
-use std::collections::BinaryHeap;
+use std::collections::{BinaryHeap, HashMap};
 
 use ethos_parser_core::{EngineError, IdAllocator};
 
@@ -498,33 +498,133 @@ fn series(strokes: &[Stroke], marks: &[Mark]) -> (Vec<Series>, Vec<Mark>) {
             });
         }
     }
-    for line in lines {
-        let points: Vec<Point> = line.points.iter().map(|&(x, y)| (x, y, 0)).collect();
-        if out
-            .iter()
-            .any(|o| 10 * on(&points, &o.points) >= 8 * points.len())
-        {
-            continue; // drawn over a series already read: its marks, or itself drawn twice
-        }
-        out.retain(|o| {
-            !(on(&o.points, &points) == o.points.len() && o.points.len() < points.len())
-        });
-        out.push(Series {
-            points,
-            colour: line.colour,
-        });
-    }
-    (out, swatches)
+    let lines = lines.into_iter().map(|line| Series {
+        points: line.points.iter().map(|&(x, y)| (x, y, 0)).collect(),
+        colour: line.colour,
+    });
+    (drawn_once(out, lines), swatches)
 }
 
-/// How many of `a`'s points stand on one of `b`'s.
-fn on(a: &[Point], b: &[Point]) -> usize {
-    a.iter()
-        .filter(|p| {
-            b.iter()
-                .any(|q| (p.0 - q.0).abs() <= SAME_POINT && (p.1 - q.1).abs() <= SAME_POINT)
-        })
-        .count()
+/// The series of `runs` and `lines`, without a line drawn over a series read before it, and
+/// without a series of fewer points than a later line, all of them on that line.
+fn drawn_once(runs: Vec<Series>, lines: impl Iterator<Item = Series>) -> Vec<Series> {
+    let mut kept = Kept::default();
+    for run in runs {
+        kept.push(run);
+    }
+    for line in lines {
+        if kept.under(&line.points) {
+            continue; // drawn over a series already read: its marks, or itself drawn twice
+        }
+        kept.drop_on(&line.points);
+        kept.push(line);
+    }
+    kept.series.into_iter().flatten().collect()
+}
+
+/// Series by the cells, [`CELL`] on a side, their points stand in.
+type Cells = HashMap<(i64, i64), Vec<usize>>;
+
+/// The side of a cell: what stands within [`SAME_POINT`] of a point is in two cells each way.
+const CELL: i64 = 2 * SAME_POINT;
+
+/// The series read so far, looked up by where their points stand ([`drawn_once`]): comparing each
+/// line with every one of them was quadratic in a page's lines.
+#[derive(Default)]
+struct Kept {
+    /// Every series in the order read, `None` where a longer line took its place.
+    series: Vec<Option<Series>>,
+    /// The series of each point in each cell.
+    through: Cells,
+    /// Each series once, in the cell of its points that held the fewest when it was read.
+    once: Cells,
+    /// How many lines were asked about, and the last of them each series was compared with.
+    asked: (usize, Vec<usize>),
+}
+
+impl Kept {
+    fn push(&mut self, s: Series) {
+        let k = self.series.len();
+        let held = |p: &&Point| self.once.get(&cell(**p)).map_or(0, Vec::len);
+        if let Some(&p) = s.points.iter().min_by_key(held) {
+            self.once.entry(cell(p)).or_default().push(k);
+        }
+        for &p in &s.points {
+            self.through.entry(cell(p)).or_default().push(k);
+        }
+        self.series.push(Some(s));
+        self.asked.1.push(0);
+    }
+
+    /// Whether eight in ten of a line's `points` stand on one series. At most a fifth of them are
+    /// off such a series, so it is near one at least of any fifth and one more: only the series
+    /// near the least crowded of them are compared.
+    fn under(&mut self, points: &[Point]) -> bool {
+        let off = points.len() / 5;
+        let mut least: Vec<(usize, Point)> = points
+            .iter()
+            .map(|&p| (near(&self.through, p).map(Vec::len).sum(), p))
+            .collect();
+        least.select_nth_unstable(off);
+        self.asked.0 += 1;
+        for &(_, p) in &least[..=off] {
+            for &k in near(&self.through, p).flatten() {
+                if std::mem::replace(&mut self.asked.1[k], self.asked.0) == self.asked.0 {
+                    continue; // compared with this line already
+                }
+                let over = |s: &Series| stands(points, &s.points, off);
+                if self.series[k].as_ref().is_some_and(over) {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
+    /// Drops every series of fewer points than a line's `points`, each of them on the line.
+    fn drop_on(&mut self, points: &[Point]) {
+        for &p in points {
+            for &k in near(&self.once, p).flatten() {
+                let on = |s: &Series| s.points.len() < points.len() && stands(&s.points, points, 0);
+                if self.series[k].as_ref().is_some_and(on) {
+                    self.series[k] = None;
+                }
+            }
+        }
+    }
+}
+
+/// The cell `p` stands in.
+fn cell(p: Point) -> (i64, i64) {
+    (p.0.div_euclid(CELL), p.1.div_euclid(CELL))
+}
+
+/// What the cells within [`SAME_POINT`] of `p` hold.
+fn near(cells: &Cells, p: Point) -> impl Iterator<Item = &Vec<usize>> {
+    let (x0, y0) = cell((p.0 - SAME_POINT, p.1 - SAME_POINT, 0));
+    (x0..=x0 + 1).flat_map(move |x| (y0..=y0 + 1).filter_map(move |y| cells.get(&(x, y))))
+}
+
+/// Whether all but `off` of `a`'s points, or more, stand on one of `b`'s, both left to right.
+fn stands(a: &[Point], b: &[Point], off: usize) -> bool {
+    let (mut from, mut bare) = (0, 0);
+    a.iter().all(|p| {
+        from += left_of(&b[from..], p.0 - SAME_POINT);
+        let mut here = b[from..].iter().take_while(|q| q.0 <= p.0 + SAME_POINT);
+        bare += usize::from(!here.any(|q| (p.1 - q.1).abs() <= SAME_POINT));
+        bare <= off
+    })
+}
+
+/// How many of `points`, left to right, stand left of `x`, looked for in steps that double: the
+/// next point of a line is most often the next of another, and may be thousands on.
+fn left_of(points: &[Point], x: i64) -> usize {
+    let mut step = 1;
+    while points.get(step - 1).is_some_and(|p| p.0 < x) {
+        step *= 2;
+    }
+    let from = step / 2;
+    from + points[from..points.len().min(step - 1)].partition_point(|p| p.0 < x)
 }
 
 /// How far label `l` stands from point `p` of a series `pitch` apart, in tenths of a centipoint, or
@@ -1335,6 +1435,159 @@ mod tests {
             alone > read / 10 && alone < read * 9 / 10 && chosen > read / 20,
             "{alone} alone and {chosen} of several, of {read}"
         );
+    }
+
+    /// The series of `runs` and `lines` as they were read, each line compared with every one; and
+    /// how many lines were drawn over one, how many series gave way to a line, and how many lines
+    /// came within one point of either side of eight in ten.
+    fn drawn_once_pair_by_pair(runs: Vec<Series>, lines: Vec<Series>) -> (Vec<Series>, [usize; 4]) {
+        let on = |a: &[Point], b: &[Point]| {
+            a.iter()
+                .filter(|p| {
+                    b.iter()
+                        .any(|q| (p.0 - q.0).abs() <= SAME_POINT && (p.1 - q.1).abs() <= SAME_POINT)
+                })
+                .count()
+        };
+        let (mut out, mut seen) = (runs, [0; 4]);
+        for line in lines {
+            let points = &line.points;
+            let most = out.iter().map(|o| on(points, &o.points)).max();
+            let need = (8 * points.len()).div_ceil(10);
+            seen[2] += usize::from(most == Some(need));
+            seen[3] += usize::from(most == Some(need - 1));
+            if out
+                .iter()
+                .any(|o| 10 * on(points, &o.points) >= 8 * points.len())
+            {
+                seen[0] += 1;
+                continue;
+            }
+            let before = out.len();
+            out.retain(|o| {
+                !(on(&o.points, points) == o.points.len() && o.points.len() < points.len())
+            });
+            seen[1] += before - out.len();
+            out.push(line);
+        }
+        (out, seen)
+    }
+
+    /// **Looked up by where their points stand, series are read as comparing every two read
+    /// them**: runs of marks, and lines of three points to sixty, most of them one before drawn
+    /// again with some points left out or more put in — so drawn twice, drawn through a run of
+    /// marks, or longer than one they take the place of — each point moved by nothing, or to just
+    /// on or just off where it stood.
+    #[test]
+    fn series_looked_up_by_their_points_are_read_as_pair_by_pair_they_were() {
+        let mut seed = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut next = |bound: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed % bound as u64) as usize
+        };
+        let (mut read, mut seen) = (0, [0; 4]);
+        for round in 0..400 {
+            let mut drawn: Vec<Series> = Vec::new();
+            for _ in 0..2 + round % 40 {
+                let most = [3, 9, 58][next(3)];
+                let count = 3 + next(most);
+                let mut fresh = || {
+                    let (x, y) = (next(40 * count), next(8));
+                    (
+                        100 * x as i64 - 2000,
+                        200 * y as i64 - 800,
+                        next(300) as i64,
+                    )
+                };
+                let mut points: Vec<Point> = (0..count).map(|_| fresh()).collect();
+                if !drawn.is_empty() && next(4) > 0 {
+                    points.truncate([0, 0, 1, 3][next(4)]);
+                    let (again, sure) = (next(drawn.len()), [1, 4, 8, 90][next(4)]);
+                    let moved = [[0, 0, 0], [0, 1, -1], [0, 150, -150], [0, 150, 151]][next(4)];
+                    for &(x, y, r) in &drawn[again].points {
+                        if next(sure + 1) > 0 {
+                            let (by, down) = (moved[next(moved.len())], moved[next(moved.len())]);
+                            points.push((x + by, y + down, r));
+                        }
+                    }
+                }
+                points.sort_unstable();
+                let mut last = i64::MIN;
+                points.retain(|p| {
+                    let apart = p.0 > last.saturating_add(STEP);
+                    last = if apart { p.0 } else { last };
+                    apart
+                });
+                if points.len() >= 3 {
+                    let colour = rgb(drawn.len() as i32, 0, 0);
+                    drawn.push(Series { points, colour });
+                }
+            }
+            let again = |s: &[Series]| -> Vec<Series> {
+                let copy = |s: &Series| Series {
+                    points: s.points.clone(),
+                    colour: s.colour,
+                };
+                s.iter().map(copy).collect()
+            };
+            let (runs, lines) = drawn.split_at(next(4).min(drawn.len()));
+            let (plain, one) = drawn_once_pair_by_pair(again(runs), again(lines));
+            let found = drawn_once(again(runs), again(lines).into_iter());
+            assert_eq!(format!("{found:?}"), format!("{plain:?}"), "{drawn:?}");
+            read += lines.len();
+            seen.iter_mut().zip(one).for_each(|(a, b)| *a += b);
+        }
+        assert!(
+            seen[0] > read / 5 && seen[1..].iter().all(|&s| s > read / 40),
+            "{seen:?} of {read}"
+        );
+    }
+
+    /// **A line is compared with the series near it, not with every one**: lines from one place,
+    /// each to places of its own, are near each other only where they start, and none is compared
+    /// with another; nor is one filed where the rest are, for a longer line to ask.
+    #[test]
+    fn lines_apart_are_not_compared() {
+        let mut kept = Kept::default();
+        for i in 0..300 {
+            let points = [(0, 0, 0), (1000, 900 * i, 0), (2000, 900 * i + 300, 0)];
+            assert!(!kept.under(&points));
+            assert!(kept.asked.1.iter().all(|&line| line < kept.asked.0));
+            kept.drop_on(&points);
+            kept.push(Series {
+                points: points.to_vec(),
+                colour: rgb(0, 0, 900),
+            });
+        }
+        assert!(kept.once.values().all(|held| held.len() == 1));
+        // The same line again is compared with the one it repeats, and with no other.
+        assert!(kept.under(&[(0, 0, 0), (1000, 90_000, 0), (2000, 90_300, 0)]));
+        let compared = kept.asked.1.iter().filter(|&&line| line == kept.asked.0);
+        assert_eq!(compared.count(), 1);
+    }
+
+    /// **Two lines are compared once, in one walk along both**, however many points of one are near
+    /// the other: a line of a hundred thousand points on one line for its first half and on another
+    /// for its second is neither. Compared again for each of its points, or looked along one point
+    /// at a time, they take more than forty times as long as this test does.
+    #[test]
+    fn a_long_line_half_on_each_of_two_is_its_own() {
+        let long = |first: i64, second: i64| Series {
+            points: (0..100_000)
+                .map(|i| (60 * i, if i < 50_000 { first } else { second }, 0))
+                .collect(),
+            colour: rgb(0, 0, 900),
+        };
+        let lines = [long(1000, 0), long(0, 0), long(0, 0)];
+        let kept = drawn_once(vec![long(0, 1000)], lines.into_iter());
+        let heights = |s: &Series| (s.points[0].1, s.points[99_999].1);
+        let heights: Vec<(i64, i64)> = kept.iter().map(heights).collect();
+        assert_eq!(heights, [(0, 1000), (1000, 0), (0, 0)]);
+        for i in 0..100_000 {
+            assert_eq!(left_of(&kept[0].points, 60 * i), i as usize);
+        }
     }
 
     /// **Every number a chart prints is some point's** (decision #89): two lines each set their
