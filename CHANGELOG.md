@@ -36,7 +36,7 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
 ## [0.68.0] — text no reader of the page can see is left out, and a box across the edge keeps its text
 
 **A MINOR, because both projections changed and `ethos-parser-core` exports two items.** Decisions
-#203, #204, #205, #206, #207, #208, #209, #210, #214 and #215, on top of the `v0.67.0` line.
+#203, #204, #205, #206, #207, #208, #209, #210, #214, #215 and #216, on top of the `v0.67.0` line.
 
 - **Text drawn with no part of it on its page is left out of Markdown and HTML**, counted under
   `off-page-text-not-projected-v1` (#203). The representation still keeps every such run with its
@@ -321,6 +321,13 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   `line-chart-rule-stopped`, names the page. Its text is still read, and the other table rules still
   run; the pie rule, which runs next, may read a number there that a line chart would have held. Of
   13,878 PDFs the page that needs most needs 2,467, and no output of them moves.
+- **Pages sharing a damaged or oversized content stream stop at the document's ceiling** (#216). A
+  page that cannot be read fails alone and the others are read, and a stream refused while it was
+  still being decoded counted toward nothing, so each page sharing one decoded it again: 4,800 pages
+  in 2.9 MB took 12 to 14 s on twelve threads, and take under 0.3 s. What such a stream cost now
+  counts toward the 1 GiB of content a document may decode. **A document whose damaged pages, with
+  its others, decode to more than that is refused, exit 2, where its sound pages were read.** The
+  output, exit code and stderr of 7,063 PDFs are the same.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.
