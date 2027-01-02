@@ -538,8 +538,9 @@ cost nothing, and a page that draws one line 340,000 times does not reach it.
 
 **At that** the rule stops and reads no table on the page. What it had kept by then is not used:
 which lines are series is not known, and a number may be any of theirs. The page is named under
-`line-chart-rule-stopped`, a limitation of the document, and its text and the tables the other rules
-find are read as they were.
+`line-chart-rule-stopped`, a limitation of the document. Its text is still read, and the other table
+rules still run. The pie rule (§10) runs next, on the labels no table holds, so there it may read a
+number that a line chart would have held.
 
 **Measured** over 13,878 PDFs: 1,446 pages draw such lines, the median needs none, one in a hundred
 608, and the most 2,467, on a page of 16 lines. `extract` of all of them is byte-identical to the

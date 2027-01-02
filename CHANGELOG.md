@@ -317,9 +317,10 @@ milestone documents ([`05`](docs/history/05-MILESTONES.md), [`09`](docs/history/
   a line with the lines near it, and a page may draw lines that are all near each other and no two
   the same: 10,000 lines of 20 points, each point at one of three heights, 101 KB, took 2.6 s and
   take 0.16 s, and 48,000 of them 34 s, and 0.5 s. What the comparisons read is now counted, and at
-  4,194,304 the rule stops and reads no table on that page. The page's text and the tables the other
-  rules find are read as they were, and a new limitation, `line-chart-rule-stopped`, names the page.
-  Of 13,878 PDFs the page that needs most needs 2,467, and no output of them moves.
+  4,194,304 the rule stops and reads no table on that page, and a new limitation,
+  `line-chart-rule-stopped`, names the page. Its text is still read, and the other table rules still
+  run; the pie rule, which runs next, may read a number there that a line chart would have held. Of
+  13,878 PDFs the page that needs most needs 2,467, and no output of them moves.
 - Over 1,000 PDFs of a public web crawl #207 reads 8 that were refused and changes no other file's
   `extract`, Markdown or `overlay`, and `extract` of 6,545 benchmark PDFs is byte-identical. #209
   and #210 change no output of 15,090 local PDFs. No rule id, shape or profile field moves.

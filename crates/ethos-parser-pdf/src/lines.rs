@@ -642,11 +642,15 @@ fn near(cells: &Cells, p: Point) -> impl Iterator<Item = &Vec<usize>> {
 }
 
 /// Whether all but `off` of `a`'s points, or more, stand on one of `b`'s, both left to right; one
-/// is taken from `left` for each of them looked for.
+/// is taken from `left` for each of them looked for, and at none the walk ends, its answer not to be
+/// used.
 fn stands(a: &[Point], b: &[Point], off: usize, left: &mut usize) -> bool {
     let (mut from, mut bare) = (0, 0);
     a.iter().all(|p| {
         *left = left.saturating_sub(1);
+        if *left == 0 {
+            return false;
+        }
         from += left_of(&b[from..], p.0 - SAME_POINT);
         let mut here = b[from..].iter().take_while(|q| q.0 <= p.0 + SAME_POINT);
         bare += usize::from(!here.any(|q| (p.1 - q.1).abs() <= SAME_POINT));
@@ -1680,8 +1684,9 @@ mod tests {
     }
 
     /// **Nothing is compared once a page has spent what it is given** (decision #215), within a
-    /// line as between two: a line through a thousand series of three points is compared with three
-    /// of them, each until one more of its points than may be is off, and takes the place of three.
+    /// line as between two and within a comparison: a line through a thousand series of three points
+    /// is compared with three of them, the last in part, and takes the place of two, as what it is
+    /// given ends at the third's last point.
     #[test]
     fn a_line_stops_where_its_page_has_spent_what_it_is_given() {
         let line = through((0..3000).map(|i| (1000 * i, 500 * (i % 2))));
@@ -1702,7 +1707,7 @@ mod tests {
         let mut asked = kept(12);
         asked.drop_on(&line.points);
         let dropped = asked.series.iter().filter(|s| s.is_none()).count();
-        assert_eq!((dropped, asked.left), (3, 0));
+        assert_eq!((dropped, asked.left), (2, 0));
     }
 
     /// **Every number a chart prints is some point's** (decision #89): two lines each set their
