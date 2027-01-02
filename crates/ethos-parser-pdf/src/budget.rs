@@ -33,10 +33,12 @@
 //! | [`MAX_DOCUMENT_CONTENT_BYTES`] | 58 MB | 18x |
 //! | [`MAX_OPEN_READS`], times the file's size | 7.9 | 4x |
 //! | [`MAX_PREDICTOR_ROW`], which is not decoded | 15.5 KB | 67x |
+//! | shown text, [`SHOWN_BYTES_PER_OPERATION`], as operations one page's text costs | 13,101 | 80x |
+//! | kept text, [`KEPT_TEXT_PER_FILE_BYTE`], for each byte of the file | 0.99 | 4x |
 //!
-//! The last two come from a later census, of 7,199 files, and the rows on content operations and
-//! tokens from one of 7,209 (decision #210), which found a page far denser than the first census's
-//! 166,960 operations.
+//! The last four come from later censuses, of 7,199 files and of 6,222 (decision #211), and the
+//! rows on content operations and tokens from one of 7,209 (decision #210), which found a page far
+//! denser than the first census's 166,960 operations.
 //!
 //! Constants, not profile fields: a caller cannot move them, so `parser_version` is their identity,
 //! as it is `zip::MAX_INFLATED_BYTES`'s in the office reader.
@@ -91,7 +93,8 @@ pub(crate) fn content_cost(operations: usize, tokens: usize) -> usize {
 
 /// Pages costing more than this ([`content_cost`]) are not read in parallel with the others: they
 /// are left, and read afterwards one at a time, so a document of dense pages costs one dense page
-/// whatever the host's core count. 51 pages of 1,630 real files are this dense.
+/// whatever the host's core count. 51 pages of 1,630 real files are this dense; the text a page
+/// shows counts toward it (decision #211), which makes one page of 6,222 files this dense.
 pub(crate) const HEAVY_PAGE_OPERATIONS: usize = 1 << 16;
 
 /// A ceiling on what one reading of a document's pages costs ([`content_cost`]), every page
@@ -101,6 +104,50 @@ pub(crate) const MAX_DOCUMENT_OPERATIONS: u64 = 1 << 25;
 
 /// A ceiling on the content bytes one reading of a document's pages decodes, every page together.
 pub(crate) const MAX_DOCUMENT_CONTENT_BYTES: u64 = 1 << 30;
+
+/// Bytes of shown text that cost one operation (decision #211). A string is one operand however
+/// long, and the engine holds about 32 bytes beside each code it shows while the page is read, an
+/// operation about 620. So a page's text costs one operation for every 16 bytes of it, counted
+/// together: the bytes its strings hold, what they decode to past that, the font name each run they
+/// make carries, and a byte for each space a `TJ` writes between them. A string set a glyph a run
+/// (decision #102) costs one operation more for each of its bytes, as many as the runs it can make,
+/// each a run as a `Tj` is. Charged as the text is shown, before a code is split from it, to what
+/// is left of the page's allowance, forms' runs included. A page its text takes past
+/// [`MAX_PAGE_OPERATIONS`] is refused under it.
+pub(crate) const SHOWN_BYTES_PER_OPERATION: usize = 16;
+
+/// The text a document's pages keep until its artifact is built may be [`FREE_KEPT_TEXT`] and this
+/// for each byte of the file (decision #211): each run counts one, and [`KEPT_BYTES_PER_RUN`] of
+/// the codes, text and font name it carries one more. Pages that share a stream or a form keep text
+/// a file's size does not bound; of 6,222 real files the most any keeps is 0.99 for each byte.
+///
+/// **What the pages keep follows the file's size, not a fixed figure**: extraction takes about 1.4
+/// to 2 KB for each run counted, so what a file's pages keep may take about 6 to 7 KB of memory for
+/// each of its bytes, 1.3 to 1.6 GB for a 250 KB file, and every byte counts, whether or not
+/// anything reads it. A page repeated on pages that share its stream adds about 258 bytes to the
+/// file each time, 1,032 runs, so a page keeping more than that is refused past a number of copies:
+/// 13 of a dense table keeping 49,437.
+pub(crate) const KEPT_TEXT_PER_FILE_BYTE: u64 = 4;
+
+/// What any document's pages may keep beside that: what a 6.5 KB file's pages keep takes at most
+/// about 190 MB.
+pub(crate) const FREE_KEPT_TEXT: u64 = 1 << 16;
+
+/// How a refusal for the text a document's pages keep begins, which `tag`'s self-check tells from
+/// its other refusals (decision #211).
+pub(crate) const KEPT_TEXT_LIMIT: &str = "text runs the document's pages keep";
+
+/// Bytes of a kept run's codes, text and font name that count as one more run.
+pub(crate) const KEPT_BYTES_PER_RUN: usize = 64;
+
+/// What a page owes for the text it keeps before it charges the document's budget, so pages read
+/// in parallel hold at most this, and one run, beside what the budget allows.
+pub(crate) const KEPT_CHUNK: usize = 1 << 12;
+
+/// What a space this reader writes between a `TJ`'s strings carries toward what its page keeps,
+/// as [`KEPT_BYTES_PER_RUN`] counts it: the space and its index grow a run already kept, and cost
+/// about 130 bytes each to the end of the reading, less than an eighth of a run.
+pub(crate) const SYNTHESIZED_SPACE_BYTES: usize = 8;
 
 /// Why a stream's bytes were not decoded.
 #[derive(Debug)]
@@ -162,8 +209,8 @@ pub(crate) fn stream_past_ceiling(what: String) -> EngineError {
     }
 }
 
-/// The refusal for a page whose content, its forms' runs included, costs more than
-/// [`MAX_PAGE_OPERATIONS`] ([`content_cost`]).
+/// The refusal for a page whose content, its forms' runs and the text it shows included, costs more
+/// than [`MAX_PAGE_OPERATIONS`] ([`content_cost`], [`SHOWN_BYTES_PER_OPERATION`]).
 pub(crate) fn page_operations_past_ceiling(page_number: u32) -> EngineError {
     content_past_ceiling(format!("page {page_number}"))
 }
@@ -172,7 +219,8 @@ pub(crate) fn page_operations_past_ceiling(page_number: u32) -> EngineError {
 pub(crate) fn content_past_ceiling(what: String) -> EngineError {
     EngineError::ResourceLimit {
         limit: format!(
-            "content operations on {what}, or operand tokens / {OPERAND_TOKENS_PER_OPERATION}"
+            "content operations on {what}, or operand tokens / {OPERAND_TOKENS_PER_OPERATION}, \
+             or shown text bytes / {SHOWN_BYTES_PER_OPERATION}"
         ),
         configured: MAX_PAGE_OPERATIONS.to_string(),
     }
@@ -183,10 +231,13 @@ pub(crate) fn content_past_ceiling(what: String) -> EngineError {
 /// **One per reading, not one per document**: a library caller extracting twice from one
 /// `Document` reads it twice, and is not charged for the first reading on the second.
 ///
-/// **Charged when a page is read whole**, never in part, and a page that starts after the budget
-/// is spent stops at once. Pages run in parallel, so which page crossed is timing; that the
-/// document crosses is not — a page stops early only once the budget is already spent — so the
-/// refusal, [`ContentBudget::refusal`], names the document and never a page.
+/// **Operations and bytes are charged when a page is read whole**, never in part, and a page that
+/// starts after the budget is spent stops at once. Pages run in parallel, so which page crossed is
+/// timing; that the document crosses is not — a page stops early only once the budget is already
+/// spent — so the refusal, [`ContentBudget::refusal`], names the document and never a page.
+///
+/// **The text pages keep is charged as they show it** ([`ContentBudget::keep`]), and never
+/// released, so it only rises as the pages are read.
 ///
 /// **A page left to be read again alone is held apart** ([`ContentBudget::set_aside`]): what it
 /// decoded counts toward the byte ceiling at once, on its own tally, so the parallel read stops
@@ -197,6 +248,13 @@ pub(crate) fn content_past_ceiling(what: String) -> EngineError {
 pub(crate) struct ContentBudget {
     operations: AtomicU64,
     bytes: AtomicU64,
+    /// The text pages keep ([`ContentBudget::keep`]).
+    kept: AtomicU64,
+    /// What each page's dropped readings were charged for the text they kept, by page number,
+    /// until the reading that replaces them takes it ([`ContentBudget::take_kept`]).
+    kept_by_page: Mutex<BTreeMap<u32, usize>>,
+    /// The size of the file the pages are read from, which sets what they may keep.
+    file_bytes: u64,
     /// The bytes decoded for content left to be read again alone, page or form.
     aside: AtomicU64,
     /// Each content stream whose deflate data reached its end and whose Adler-32 check failed
@@ -206,6 +264,15 @@ pub(crate) struct ContentBudget {
 }
 
 impl ContentBudget {
+    /// A budget for reading the pages of a file of `file_bytes` bytes, which sets what text they may
+    /// keep ([`KEPT_TEXT_PER_FILE_BYTE`]). The default budget is one for a file of no bytes.
+    pub(crate) fn for_file(file_bytes: usize) -> Self {
+        Self {
+            file_bytes: u64::try_from(file_bytes).unwrap_or(u64::MAX),
+            ..Self::default()
+        }
+    }
+
     /// Record content stream `id`, which `lopdf` returned short of a failed check, losing `lost`
     /// bytes (decision #183). Once per stream, however often it is read: a page read again alone,
     /// a form drawn again, a stream shared by pages.
@@ -262,6 +329,12 @@ impl ContentBudget {
         self.aside.load(Ordering::Relaxed)
     }
 
+    /// The text pages have been charged for keeping, for a test to read.
+    #[cfg(test)]
+    pub(crate) fn kept_so_far(&self) -> u64 {
+        self.kept.load(Ordering::Relaxed)
+    }
+
     /// `(bytes, cost)` charged so far, for a test to read.
     #[cfg(test)]
     pub(crate) fn spent(&self) -> (u64, u64) {
@@ -280,9 +353,71 @@ impl ContentBudget {
         self.refusal()
     }
 
+    /// Charge `text` a page keeps ([`KEPT_TEXT_PER_FILE_BYTE`]), as it shows it, and refuse as
+    /// [`Self::refusal`] does.
+    ///
+    /// **Charged while the page is read**, not once it is read whole, so one page holds no more
+    /// than the document may keep, nor pages in parallel more than [`KEPT_CHUNK`] each beside it,
+    /// but for the run each is building.
+    /// A page read again alone, its first reading dropped, is charged only past what that reading
+    /// was ([`Self::take_kept`]), since it shows the same text first; a page read again for
+    /// recognized text holds both readings while the second is read, and is charged for both. A
+    /// page that fails alone (decision #197) stays charged what it had settled, at most
+    /// [`KEPT_CHUNK`] short of what it showed.
+    pub(crate) fn keep(&self, text: usize) -> Result<(), EngineError> {
+        let text = u64::try_from(text).unwrap_or(u64::MAX);
+        self.kept.fetch_add(text, Ordering::Relaxed);
+        self.refusal()
+    }
+
+    /// What the readings of page `page` dropped to be read again alone were charged for the text
+    /// they kept, the most any was, taken by the reading that replaces them: it is not charged that
+    /// again, and a later reading, for recognized text, holds that one beside it and is charged in
+    /// full.
+    pub(crate) fn take_kept(&self, page: u32) -> usize {
+        self.kept_by_page
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .remove(&page)
+            .unwrap_or(0)
+    }
+
+    /// Record that a reading of page `page`, dropped to be read again alone, was charged `text` for
+    /// the text it kept.
+    pub(crate) fn kept_read(&self, page: u32, text: usize) {
+        if text == 0 {
+            return;
+        }
+        let mut by_page = self
+            .kept_by_page
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let most = by_page.entry(page).or_insert(0);
+        *most = (*most).max(text);
+    }
+
     /// The document's refusal, if its pages passed a ceiling between them: the same whichever
     /// page crossed.
+    ///
+    /// **The text they keep is named first**: it only rises, so once crossed it stays crossed, and
+    /// a file past that ceiling alone names it whatever the thread count. Pages stop early for any
+    /// ceiling, so how far the others rise once one is crossed is timing: a file near two of them
+    /// may name either, as one near the operation and byte ceilings could before.
     pub(crate) fn refusal(&self) -> Result<(), EngineError> {
+        let kept_ceiling = self
+            .file_bytes
+            .saturating_mul(KEPT_TEXT_PER_FILE_BYTE)
+            .saturating_add(FREE_KEPT_TEXT);
+        if self.kept.load(Ordering::Relaxed) > kept_ceiling {
+            return Err(EngineError::ResourceLimit {
+                limit: format!(
+                    "{KEPT_TEXT_LIMIT}, {FREE_KEPT_TEXT} and \
+                     {KEPT_TEXT_PER_FILE_BYTE} for each byte of the file, \
+                     {KEPT_BYTES_PER_RUN} bytes of codes, text and font names counting as a run"
+                ),
+                configured: kept_ceiling.to_string(),
+            });
+        }
         if self.operations.load(Ordering::Relaxed) > MAX_DOCUMENT_OPERATIONS {
             return Err(EngineError::ResourceLimit {
                 limit: "content operations in the document's pages".into(),
@@ -362,6 +497,52 @@ mod tests {
                 MAX_DOCUMENT_CONTENT_BYTES.to_string()
             )
         );
+    }
+
+    /// **What a document's pages keep may be 65,536 and 4 for each byte of its file** (decision
+    /// #211), named ahead of the other ceilings, and a page's readings are remembered at the most
+    /// any was charged.
+    ///
+    /// The failure this catches: a ceiling blind to the file's size, one off by one, a refusal
+    /// naming another limit where pages in parallel made that one timing, or a page read again
+    /// charged again.
+    #[test]
+    fn the_text_pages_keep_is_bounded_by_the_file_size() {
+        let ceiling = FREE_KEPT_TEXT + 1000 * KEPT_TEXT_PER_FILE_BYTE;
+        assert_eq!(ceiling, 69_536, "65,536 and 4 for each of 1,000 bytes");
+        let wide = |n: u64| usize::try_from(n).expect("64-bit");
+        let kept = ContentBudget::for_file(1000);
+        kept.keep(wide(ceiling)).expect("exactly at the ceiling");
+        let (limit, configured) = limit_of(kept.keep(1).expect_err("one past it"));
+        assert!(
+            limit.starts_with("text runs the document's pages keep"),
+            "{limit}"
+        );
+        assert_eq!(configured, ceiling.to_string());
+
+        let both = ContentBudget::for_file(1000);
+        both.charge(0, wide(MAX_DOCUMENT_OPERATIONS) + 1)
+            .expect_err("operations past theirs");
+        let (limit, _) = limit_of(both.keep(wide(ceiling) + 1).expect_err("and text past its"));
+        assert!(limit.starts_with("text runs"), "named first: {limit}");
+
+        let pages = ContentBudget::for_file(0);
+        assert_eq!(pages.take_kept(3), 0, "a page not read");
+        pages.kept_read(3, 40);
+        pages.kept_read(3, 25);
+        pages.kept_read(4, 7);
+        assert_eq!(
+            (pages.take_kept(3), pages.take_kept(4)),
+            (40, 7),
+            "the most each reading was"
+        );
+        assert_eq!(pages.take_kept(3), 0, "taken once");
+
+        let nothing = ContentBudget::for_file(0);
+        nothing
+            .keep(wide(FREE_KEPT_TEXT))
+            .expect("what any file keeps");
+        assert!(nothing.keep(1).is_err(), "and no more");
     }
 
     /// **A stream decodes to at most its limit, and past it is told from a filter that fails.**

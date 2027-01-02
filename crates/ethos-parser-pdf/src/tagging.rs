@@ -2875,10 +2875,12 @@ fn on_page(number: u32, e: EngineError) -> EngineError {
 ///    earlier page's tagging refusal.
 /// 6. [`EngineError::Unsupported`] with `what` = `tagging`: no text run outside an `/Artifact`
 ///    frame, so there is nothing to tag.
-/// 7. After emission, [`EngineError::Malformed`] with `what` = `tagging self-check`: the output,
-///    read back, differs from the extract it was written from — a run, a binding, a per-page
-///    counter or record, a limitation, the tree's grouping or a written sequence — naming the
-///    first difference. Nothing is returned in that case.
+/// 7. After emission, [`EngineError::ResourceLimit`] from [`crate::extract`], unchanged, where the
+///    output keeps more text than its own size allows, as `extract` would refuse it (decision
+///    #211); otherwise [`EngineError::Malformed`] with `what` = `tagging self-check`: the output
+///    does not open or extract, or, read back, differs from the extract it was written from — a
+///    run, a binding, a per-page counter or record, a limitation, the tree's grouping or a written
+///    sequence — naming the first difference. Nothing is returned in either case.
 pub fn write_tags(doc: &Document, profile: &Profile) -> Result<Vec<u8>, EngineError> {
     let plan = plan_document(doc, profile)?;
     let (bytes, elements) = emit(doc, profile, &plan)?;
@@ -3655,6 +3657,11 @@ fn tree_as_written(
 /// Scope §3.7: open the bytes, extract, and compare against the extract the tags were computed
 /// from — every run, every binding, every page's counters and records, the limitations, the
 /// tree as written, and the sequences as written.
+///
+/// The output is read keeping what text its own size allows, as `extract` reads it (decision
+/// #211): deflated again, a source's pages can shrink, and an output that keeps more than its size
+/// allows is refused by that ceiling's name, as `extract` would refuse it, and not written. Any
+/// other refusal of the output, a ceiling its own operations cross among them, stays this check's.
 fn self_check(
     bytes: &[u8],
     profile: &Profile,
@@ -3669,8 +3676,15 @@ fn self_check(
     };
     let out_doc = Document::open_bytes(bytes, profile)
         .map_err(|e| refuse(format!("the output does not open: {e}")))?;
-    let (output, out_traces) = crate::extract::extract_with_positions(&out_doc, profile)
-        .map_err(|e| refuse(format!("the output does not extract: {e}")))?;
+    let (output, out_traces) =
+        crate::extract::extract_with_positions(&out_doc, profile).map_err(|e| match e {
+            EngineError::ResourceLimit { ref limit, .. }
+                if limit.starts_with(crate::budget::KEPT_TEXT_LIMIT) =>
+            {
+                e
+            }
+            e => refuse(format!("the output does not extract: {e}")),
+        })?;
     let source = &plan.artifact;
 
     // Every page, in order, the same sequence of runs.
@@ -4296,7 +4310,7 @@ mod tests {
             EngineError::ResourceLimit { limit, configured } => assert_eq!(
                 (limit.as_str(), configured.as_str()),
                 (
-                    "content operations on one page, or operand tokens / 8",
+                    "content operations on one page, or operand tokens / 8, or shown text bytes / 16",
                     "1048576"
                 )
             ),
@@ -6394,6 +6408,82 @@ mod tests {
         let mut out = Vec::new();
         doc.save_to(&mut out).expect("saves");
         out
+    }
+
+    /// One page showing `content` in a font named `name`, its content stored plain.
+    fn one_plain_page(name: &str, content: String) -> Vec<u8> {
+        use lopdf::{dictionary, Object, Stream};
+        let mut source = lopdf::Document::with_version("1.7");
+        let pages = source.new_object_id();
+        let font = source.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
+        });
+        let content = source.add_object(Stream::new(dictionary! {}, content.into_bytes()));
+        let page = source.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! { "Font" => dictionary! { name.as_bytes().to_vec() => font } },
+            "Contents" => content,
+        });
+        source.objects.insert(
+            pages,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![Object::Reference(page)], "Count" => 1
+            }),
+        );
+        let catalog = source.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages });
+        source.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        source.save_to(&mut bytes).expect("saves");
+        bytes
+    }
+
+    /// **`tag` refuses an output its own `extract` would refuse** (decision #211). The writer
+    /// deflates each page it rewrites, so a source whose content was stored plain shrinks: here
+    /// 26,000 runs in a font named with 126 bytes keep 78,000, within what the 156 KB source may
+    /// keep and past what its 2 KB output may. `extract` reads the source and would refuse the
+    /// output, so `tag` refuses by that ceiling's name and writes nothing. The failure this
+    /// catches: `tag` reporting success on an output `extract` then refuses.
+    #[test]
+    fn tag_refuses_an_output_its_extract_would_refuse() {
+        let name = "N".repeat(126);
+        let text = format!("BT /{name} 10 Tf 72 720 Td {}ET", "(x)Tj ".repeat(26_000));
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&one_plain_page(&name, text), &profile).expect("opens");
+
+        crate::extract::extract_with_positions(&doc, &profile).expect("the source reads");
+        let e = write_tags(&doc, &profile).expect_err("the output may keep less than the source");
+        assert!(
+            matches!(&e, EngineError::ResourceLimit { limit, .. }
+                if limit.starts_with("text runs the document's pages keep")),
+            "{e}"
+        );
+    }
+
+    /// **A ceiling the output's own operations cross stays the self-check's refusal** (decision
+    /// #211). The writer wraps each block in a `BDC` and an `EMC`, so a page at the page ceiling
+    /// reads and its output is past it. That is the output failing its check, refused as
+    /// malformed, as before, and not as a ceiling the source crossed. The failure this catches:
+    /// every refusal of the output passed on as though the source had earned it.
+    #[test]
+    fn a_ceiling_the_outputs_own_operations_cross_stays_the_self_checks() {
+        // `BT`, `Tf`, `Td`, `Tj` and `ET` are five of the page's operations.
+        let paths = "n ".repeat(crate::budget::MAX_PAGE_OPERATIONS - 5);
+        let text = format!("BT /F1 10 Tf 72 720 Td (Hello) Tj ET {paths}");
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&one_plain_page("F1", text), &profile).expect("opens");
+
+        crate::extract::extract_with_positions(&doc, &profile).expect("the source reads");
+        let e = write_tags(&doc, &profile).expect_err("the output is past the page ceiling");
+        assert_eq!(e.code(), "malformed", "{e}");
+        assert!(
+            e.to_string().contains(
+                "tagging self-check: the output does not extract: resource limit exceeded: \
+                 content operations on page 1"
+            ),
+            "{e}"
+        );
     }
 
     /// **The self-check tests the check, not the writer.** The writer's own output passes it;
