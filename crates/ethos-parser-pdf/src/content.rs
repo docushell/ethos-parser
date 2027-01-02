@@ -2151,9 +2151,14 @@ impl<'a> Interpreter<'a> {
         // run of its own ([`Self::push_glyphs`]): where it is drawn from, and its own travel.
         let spread = self.ts.font_size != 0.0 && self.ts.char_spacing >= self.ts.font_size.abs();
         // Decision #211: charged before a code is split from it, the string's bytes and the name
-        // each run it makes carries, and a run for each glyph set apart. Text a code decodes to
-        // past the string's bytes is charged below.
-        let runs = if spread { bytes.len() } else { 1 };
+        // each run it makes carries, and a run for each glyph set apart. An empty string makes
+        // no run, so carries no name. Text a code decodes to past the string's bytes is charged
+        // below.
+        let runs = if spread {
+            bytes.len()
+        } else {
+            bytes.len().min(1)
+        };
         self.charge_text(
             bytes
                 .len()
@@ -3542,6 +3547,24 @@ mod tests {
             let outcome = i.run(&ops(&content));
             assert_eq!(outcome.is_ok(), reads, "{runs}: {outcome:?}");
         }
+    }
+
+    /// **An empty string is charged no font name** (decision #211, review): it makes no run, so
+    /// it carries none. In a font named with 159 bytes, one byte shown is ten operations of an
+    /// allowance of 15, and three empty `Tj` strings and an empty `TJ` element after it cost
+    /// nothing more; each charged the name would be 636 more bytes, past it.
+    ///
+    /// The failure this catches: a name charged for a string that makes no run.
+    #[test]
+    fn an_empty_string_is_charged_no_font_name() {
+        let name = "N".repeat(159);
+        let fonts = one_font_named(&name);
+        let mut i = Interpreter::new(&fonts).with_forms(&no_form, 15);
+        let content = format!("BT /{name} 10 Tf (a) Tj () Tj () Tj () Tj [()] TJ ET");
+        i.run(&ops(&content)).expect("within the allowance");
+        assert_eq!(i.shown.len(), 1, "only the first string makes a run");
+        assert_eq!(i.ops_run, 10, "its byte and the name, 160 bytes");
+        assert_eq!(i.shown_bytes, 160);
     }
 
     /// A `ToUnicode` CMap mapping the one-byte code `A` to `n` characters.
