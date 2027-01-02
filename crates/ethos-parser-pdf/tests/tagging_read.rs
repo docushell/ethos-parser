@@ -468,7 +468,7 @@ fn a_locator_without_its_derivation_is_refused_on_the_wire() {
     let a = extract_bytes(&engine_fixture("engine-tagged-blocks")).expect("extracts");
     let repr = ethos_parser_pdf::to_representation(&a, &Profile::default()).expect("projects");
     let json = serde_json::to_string(&repr).expect("serialises");
-    let stripped = json.replacen(",\"derivation\":\"computed\"", "", 1);
+    let stripped = json.replacen("\"derivation\":\"computed\",", "", 1);
     assert_ne!(stripped, json, "the key was present to strip");
     let err = serde_json::from_str::<ethos_parser_core::DocumentRepresentation>(&stripped)
         .expect_err("a tagged locator with no derivation must not parse");
