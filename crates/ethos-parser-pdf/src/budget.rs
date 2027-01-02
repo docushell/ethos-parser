@@ -116,9 +116,22 @@ pub(crate) const MAX_DOCUMENT_CONTENT_BYTES: u64 = 1 << 30;
 /// [`MAX_PAGE_OPERATIONS`] is refused under it.
 pub(crate) const SHOWN_BYTES_PER_OPERATION: usize = 16;
 
+/// Times a run drawn in rendering mode 7, whose clip still stands, is read and left standing that
+/// cost one operation (decision #213). A page's paint and the text it shows are compared with each
+/// such run whose glyphs lie where they do, to find the runs whose clip they are drawn through, and
+/// a run they miss stays to be compared again, so runs crowded where many paints miss them were
+/// read once for each: 60,000 of them under 20,000 paints took a minute from 2.4 KB. Each time one
+/// is read and left costs about 48 ns, an operation about 270, so a page pays for them as for its
+/// operations, counted together, as they are read; a page they take past
+/// [`MAX_PAGE_OPERATIONS`] is refused under it.
+pub(crate) const CLIP_PASSES_PER_OPERATION: usize = 8;
+
 /// The text a document's pages keep until its artifact is built may be [`FREE_KEPT_TEXT`] and this
 /// for each byte of the file (decision #211): each run counts one, and [`KEPT_BYTES_PER_RUN`] of
-/// the codes, text and font name it carries one more. Pages that share a stream or a form keep text
+/// the codes, text and font name it carries one more. Since decision #213 each image placement,
+/// annotation and form field counts as a run does, each time a page places or names it, and the
+/// text and names an annotation or field carries, and the ids of the runs a placement holds, as a
+/// run's bytes do. Pages that share a stream or a form keep text
 /// a file's size does not bound; of 6,222 real files the most any keeps is 0.99 for each byte.
 ///
 /// **What the pages keep follows the file's size, not a fixed figure**: extraction takes about 1.4
@@ -134,8 +147,9 @@ pub(crate) const KEPT_TEXT_PER_FILE_BYTE: u64 = 4;
 pub(crate) const FREE_KEPT_TEXT: u64 = 1 << 16;
 
 /// How a refusal for the text a document's pages keep begins, which `tag`'s self-check tells from
-/// its other refusals (decision #211).
-pub(crate) const KEPT_TEXT_LIMIT: &str = "text runs the document's pages keep";
+/// its other refusals (decision #211; #213 counts annotations, fields and placements too).
+pub(crate) const KEPT_TEXT_LIMIT: &str =
+    "text runs, image placements, annotations and form fields the document's pages keep";
 
 /// Bytes of a kept run's codes, text and font name that count as one more run.
 pub(crate) const KEPT_BYTES_PER_RUN: usize = 64;
@@ -209,8 +223,9 @@ pub(crate) fn stream_past_ceiling(what: String) -> EngineError {
     }
 }
 
-/// The refusal for a page whose content, its forms' runs and the text it shows included, costs more
-/// than [`MAX_PAGE_OPERATIONS`] ([`content_cost`], [`SHOWN_BYTES_PER_OPERATION`]).
+/// The refusal for a page whose content, its forms' runs, the text it shows and the mode-7 runs it
+/// reads and leaves included, costs more than [`MAX_PAGE_OPERATIONS`] ([`content_cost`],
+/// [`SHOWN_BYTES_PER_OPERATION`], [`CLIP_PASSES_PER_OPERATION`]).
 pub(crate) fn page_operations_past_ceiling(page_number: u32) -> EngineError {
     content_past_ceiling(format!("page {page_number}"))
 }
@@ -220,7 +235,8 @@ pub(crate) fn content_past_ceiling(what: String) -> EngineError {
     EngineError::ResourceLimit {
         limit: format!(
             "content operations on {what}, or operand tokens / {OPERAND_TOKENS_PER_OPERATION}, \
-             or shown text bytes / {SHOWN_BYTES_PER_OPERATION}"
+             or shown text bytes / {SHOWN_BYTES_PER_OPERATION}, \
+             or mode-7 runs read and left / {CLIP_PASSES_PER_OPERATION}"
         ),
         configured: MAX_PAGE_OPERATIONS.to_string(),
     }
@@ -411,9 +427,9 @@ impl ContentBudget {
         if self.kept.load(Ordering::Relaxed) > kept_ceiling {
             return Err(EngineError::ResourceLimit {
                 limit: format!(
-                    "{KEPT_TEXT_LIMIT}, {FREE_KEPT_TEXT} and \
-                     {KEPT_TEXT_PER_FILE_BYTE} for each byte of the file, \
-                     {KEPT_BYTES_PER_RUN} bytes of codes, text and font names counting as a run"
+                    "{KEPT_TEXT_LIMIT}, {FREE_KEPT_TEXT} and {KEPT_TEXT_PER_FILE_BYTE} for \
+                     each byte of the file, {KEPT_BYTES_PER_RUN} bytes of the codes, text, names \
+                     and run ids they carry counting as one more"
                 ),
                 configured: kept_ceiling.to_string(),
             });
@@ -515,7 +531,9 @@ mod tests {
         kept.keep(wide(ceiling)).expect("exactly at the ceiling");
         let (limit, configured) = limit_of(kept.keep(1).expect_err("one past it"));
         assert!(
-            limit.starts_with("text runs the document's pages keep"),
+            limit.starts_with(
+                "text runs, image placements, annotations and form fields the document's pages keep"
+            ),
             "{limit}"
         );
         assert_eq!(configured, ceiling.to_string());

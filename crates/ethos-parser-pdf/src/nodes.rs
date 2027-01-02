@@ -356,6 +356,69 @@ pub(crate) fn runs_inside(runs: &[TextRun], (x0, y0, x1, y1): (i64, i64, i64, i6
         .collect()
 }
 
+/// [`runs_inside`] for each image a page places, as the indices in `runs` of the runs each holds,
+/// ascending (decision #213).
+///
+/// **Read from an index of the runs' origins once the page has compared [`SCANNED_ORIGINS`] of
+/// them one by one**: an image placed 300,000 times away from 60,000 runs compared each run with
+/// each placement, 15 s from 6.6 KB. A page of a few images reads them as it did before.
+pub(crate) struct Origins<'r> {
+    runs: &'r [TextRun],
+    /// How many origins were compared one by one so far.
+    scanned: usize,
+    /// How many may be before the index is built: [`SCANNED_ORIGINS`], and fewer in tests.
+    scan: usize,
+    index: Option<crate::latest::Latest>,
+}
+
+/// How many run origins a page's placements compare one by one before [`Origins`] indexes them.
+const SCANNED_ORIGINS: usize = 1 << 22;
+
+impl<'r> Origins<'r> {
+    pub(crate) fn new(runs: &'r [TextRun]) -> Self {
+        Self {
+            runs,
+            scanned: 0,
+            scan: SCANNED_ORIGINS,
+            index: None,
+        }
+    }
+
+    /// The indices of the runs whose origin the box `(x0, y0, x1, y1)` holds, edges included,
+    /// ascending: as [`runs_inside`] reads them.
+    pub(crate) fn inside(&mut self, (x0, y0, x1, y1): (i64, i64, i64, i64)) -> Vec<usize> {
+        let runs = self.runs;
+        if self.index.is_none() && self.scanned < self.scan {
+            self.scanned = self.scanned.saturating_add(runs.len());
+            return (0..runs.len())
+                .filter(|&i| {
+                    let o = &runs[i].locator;
+                    (x0..=x1).contains(&o.origin_x) && (y0..=y1).contains(&o.origin_y)
+                })
+                .collect();
+        }
+        // A quantized coordinate is within 2^53, so as a float it is exact, and `<=` on floats
+        // reads as on the integers: `[-x, x, -y, y]` at most `[-x0, x1, -y0, y1]` is the box.
+        #[allow(clippy::cast_precision_loss)]
+        let f = |v: i64| v as f64;
+        let index = self.index.get_or_insert_with(|| {
+            let mut index = crate::latest::Latest::default();
+            for r in runs {
+                let (x, y) = (f(r.locator.origin_x), f(r.locator.origin_y));
+                index.push([-x, x, -y, y]);
+            }
+            index
+        });
+        let mut found = Vec::new();
+        index.any_at_most([-f(x0), f(x1), -f(y0), f(y1)], |i| {
+            found.push(i);
+            false
+        });
+        found.sort_unstable();
+        found
+    }
+}
+
 fn is_no_turn(turn: &i64) -> bool {
     *turn == 0
 }
@@ -435,6 +498,50 @@ mod tests {
                 .collect()
         };
         assert_eq!(runs_inside(&runs, (100, 200, 300, 400)), ids("ABCD"));
+    }
+
+    /// **An image's runs read from the index are the ones compared one by one** (decision #213),
+    /// in their order: on a grid of runs, each box's edges included and a point past each excluded,
+    /// an empty box and an inverted one, whether the index is built at the first box, part-way, or
+    /// never. The failure this catches: a bound read with the wrong sign, an edge lost to the float
+    /// comparison, or the runs given out of order.
+    #[test]
+    fn an_images_runs_read_from_the_index_are_the_ones_compared() {
+        // More than the 512 the index reads one by one before it builds its trees.
+        let runs: Vec<TextRun> = (0..2000)
+            .map(|k: i64| {
+                let mut r = run("x", vec![120]);
+                // Scattered over a 50 by 40 grid, a run's place in `runs` unrelated to its place.
+                let cell = (k * 7919) % 2000;
+                r.locator.origin_x = (cell % 50) * 40;
+                r.locator.origin_y = (cell / 50) * 50 - 1000;
+                r
+            })
+            .collect();
+        let boxes = [
+            (320, -700, 880, 200),
+            (321, -699, 879, 199),
+            (0, -1000, 1960, 950),
+            (1960, 950, 1960, 950),
+            (500, 0, 400, 100),
+            (-50, -1500, -1, 2000),
+            (i64::MIN / 2, i64::MIN / 2, 0, -1000),
+        ];
+        for scan in [0, 4000, usize::MAX] {
+            let mut origins = Origins::new(&runs);
+            origins.scan = scan;
+            for &b in &boxes {
+                let by_one: Vec<usize> = (0..runs.len())
+                    .filter(|&i| {
+                        let o = &runs[i].locator;
+                        (b.0..=b.2).contains(&o.origin_x) && (b.1..=b.3).contains(&o.origin_y)
+                    })
+                    .collect();
+                assert_eq!(origins.inside(b), by_one, "{scan} {b:?}");
+            }
+            assert_eq!(origins.index.is_some(), scan < usize::MAX, "{scan}");
+            assert_eq!(origins.inside(boxes[0]).len(), 15 * 19, "{scan}");
+        }
     }
 
     #[test]

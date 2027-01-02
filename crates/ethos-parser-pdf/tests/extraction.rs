@@ -2721,7 +2721,9 @@ fn a_page_past_the_operation_ceiling_is_refused_by_name() {
 /// The page ceiling's refusal on page 1.
 fn page_ceiling() -> (String, String) {
     (
-        "content operations on page 1, or operand tokens / 8, or shown text bytes / 16".to_string(),
+        "content operations on page 1, or operand tokens / 8, or shown text bytes / 16, \
+         or mode-7 runs read and left / 8"
+            .to_string(),
         "1048576".to_string(),
     )
 }

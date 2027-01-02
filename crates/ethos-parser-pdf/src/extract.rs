@@ -2373,7 +2373,8 @@ fn extract_page(
         // in the content stream draws it, and nothing here feeds it back into `runs`.
         let mut objects = Vec::new();
         if profile.capabilities.form_fields || profile.capabilities.annotations {
-            let found = crate::forms::read_page_objects(doc.inner(), page_dict);
+            // Decision #213: charged to what the document's pages keep as each is read.
+            let found = crate::forms::read_page_objects(doc.inner(), page_dict, content)?;
             unresolved_field_parents =
                 unresolved_field_parents.saturating_add(found.unresolved_parents);
             if profile.capabilities.form_fields {
@@ -2452,6 +2453,9 @@ fn extract_page(
             lopdf::ObjectId,
             Option<ethos_parser_core::ImageAttributes>,
         > = std::collections::HashMap::new();
+        // Decision #213: the runs each placement holds, and the bytes of their ids it copies.
+        let mut origins = crate::nodes::Origins::new(&runs);
+        let mut ids_carried = 0usize;
         for placement in &interp.images {
             let Some(attributes) = image_facts
                 .entry(placement.object)
@@ -2519,12 +2523,21 @@ fn extract_page(
                 }
             }
             // Decision #97: the runs drawn over the placement, now that `runs` is in reading order.
-            let runs_inside = match &rect {
+            let inside = match &rect {
                 ethos_parser_core::PaintedRect::Painted(q) => {
-                    crate::nodes::runs_inside(&runs, (q.x0(), q.y0(), q.x1(), q.y1()))
+                    origins.inside((q.x0(), q.y0(), q.x1(), q.y1()))
                 }
                 _ => Vec::new(),
             };
+            // Decision #213: a placement counts toward what the document's pages keep as a run
+            // does, and the ids of the runs it holds as a run's bytes do, before they are copied:
+            // one image placed 10,000 times over 10,000 runs copied a hundred million ids.
+            let per = crate::budget::KEPT_BYTES_PER_RUN;
+            let before = ids_carried / per;
+            let bytes: usize = inside.iter().map(|&i| runs[i].id.as_str().len()).sum();
+            ids_carried = ids_carried.saturating_add(bytes);
+            content.keep(1 + (ids_carried / per - before))?;
+            let runs_inside = inside.into_iter().map(|i| runs[i].id.clone()).collect();
             images.push(crate::nodes::ImageRecord {
                 id: alloc.next(IdKind::Image)?,
                 locator: ethos_parser_core::PdfImageLocator {
@@ -6898,12 +6911,128 @@ mod tests {
             if let Err(e) = outcome {
                 assert!(
                     matches!(&e, EngineError::ResourceLimit { limit, configured }
-                        if limit.starts_with("text runs the document's pages keep")
+                        if limit.starts_with("text runs, image placements, annotations and form fields")
                             && *configured == ceiling.to_string()),
                     "{e}"
                 );
             }
         }
+    }
+
+    /// One page of `runs` one-byte runs in a row, `places` placements of one image over the whole
+    /// page after them, and an `/Annots` naming one text annotation `refs` times, its `/Contents`
+    /// `contents` bytes.
+    fn annotated(runs: usize, places: usize, refs: usize, contents: usize) -> Vec<u8> {
+        use lopdf::{dictionary, Object, Stream};
+        let mut doc = lopdf::Document::with_version("1.7");
+        let pages_id = doc.new_object_id();
+        let font = doc.add_object(dictionary! {
+            "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica"
+        });
+        let image = doc.add_object(Stream::new(
+            dictionary! {
+                "Type" => "XObject", "Subtype" => "Image", "Width" => 1, "Height" => 1,
+                "ColorSpace" => "DeviceGray", "BitsPerComponent" => 8,
+            },
+            vec![0x80],
+        ));
+        let text = format!(
+            "BT /F1 10 Tf 72 720 Td {}ET {}",
+            "(x)Tj ".repeat(runs),
+            "q 612 0 0 792 0 0 cm /Im0 Do Q ".repeat(places)
+        );
+        let content = doc.add_object(Stream::new(dictionary! {}, text.into_bytes()));
+        let note = doc.add_object(dictionary! {
+            "Type" => "Annot", "Subtype" => "Text",
+            "Rect" => vec![10.into(), 10.into(), 20.into(), 20.into()],
+            "Contents" => Object::string_literal("a".repeat(contents)),
+        });
+        let page = doc.add_object(dictionary! {
+            "Type" => "Page",
+            "Parent" => pages_id,
+            "MediaBox" => vec![0.into(), 0.into(), 612.into(), 792.into()],
+            "Resources" => dictionary! {
+                "Font" => dictionary! { "F1" => font },
+                "XObject" => dictionary! { "Im0" => image },
+            },
+            "Contents" => content,
+            "Annots" => vec![Object::Reference(note); refs],
+        });
+        doc.objects.insert(
+            pages_id,
+            Object::Dictionary(dictionary! {
+                "Type" => "Pages", "Kids" => vec![page.into()], "Count" => 1
+            }),
+        );
+        let catalog = doc.add_object(dictionary! { "Type" => "Catalog", "Pages" => pages_id });
+        doc.trailer.set("Root", catalog);
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).expect("saves");
+        bytes
+    }
+
+    /// Whether `e` is the refusal of a document whose pages keep too much (decision #211).
+    fn keeps_too_much(e: &EngineError) -> bool {
+        matches!(e, EngineError::ResourceLimit { limit, .. }
+            if limit.starts_with("text runs, image placements, annotations and form fields"))
+    }
+
+    /// **An annotation is charged to what the pages keep each time a page names it** (decision
+    /// #213), as a run is, each 64 bytes of the text and names it carries one more, counted
+    /// together. Named three times, one whose `/Contents` is 100 bytes and `/Subtype` `Text`
+    /// carries 312 bytes between them: 3 and 4. Named 64 times, one of 64 KB passes the 65,536
+    /// a file of no bytes may keep. The failure this catches: an annotation read again for each
+    /// name and charged nothing, its bytes left out, or each one's rounded down alone.
+    #[test]
+    fn an_annotation_is_charged_each_time_a_page_names_it() {
+        let profile = Profile::default();
+        let doc = Document::open_bytes(&annotated(0, 0, 3, 100), &profile).expect("opens");
+        let budget = crate::budget::ContentBudget::default();
+        let (read, _) = extract_counted(&doc, &profile, &budget, None, None, None).expect("reads");
+        assert_eq!(
+            read.pages[0].objects.len(),
+            3,
+            "one node for each name, as before"
+        );
+        assert_eq!(budget.kept_so_far(), 7);
+
+        let doc = Document::open_bytes(&annotated(0, 0, 64, 65_536), &profile).expect("opens");
+        let budget = crate::budget::ContentBudget::default();
+        let e = extract_counted(&doc, &profile, &budget, None, None, None).expect_err("past");
+        assert!(keeps_too_much(&e), "{e}");
+    }
+
+    /// **An image placement is charged as a run, and the ids of the runs it holds as a run's
+    /// bytes** (decision #213), counted together, before they are copied. 12 runs under an image
+    /// placed three times: each placement holds every id, `s1` to `s12`, 27 bytes, so the three
+    /// keep 3 and 81 / 64 = 1 beside the runs'. The failure this catches: a placement charged
+    /// nothing, the ids it holds left out, or each placement's rounded down alone.
+    #[test]
+    fn an_image_placement_is_charged_with_the_ids_it_holds() {
+        let profile = Profile::default();
+        let kept = |places| {
+            let doc = Document::open_bytes(&annotated(12, places, 0, 0), &profile).expect("opens");
+            let budget = crate::budget::ContentBudget::default();
+            let (read, _) =
+                extract_counted(&doc, &profile, &budget, None, None, None).expect("reads");
+            let held: usize = read.pages[0]
+                .images
+                .iter()
+                .map(|i| {
+                    i.attributes
+                        .runs_inside
+                        .iter()
+                        .map(|id| id.as_str().len())
+                        .sum::<usize>()
+                })
+                .sum();
+            (budget.kept_so_far(), held)
+        };
+        let (runs, none) = kept(0);
+        assert_eq!(none, 0);
+        let (with, held) = kept(3);
+        assert_eq!(held, 3 * 27, "each holds s1 to s12");
+        assert_eq!(with - runs, 3 + 1);
     }
 
     /// **A spent content budget is the document's refusal, ahead of any page's own error**

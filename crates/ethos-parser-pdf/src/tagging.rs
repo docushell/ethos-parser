@@ -4306,7 +4306,8 @@ mod tests {
             EngineError::ResourceLimit { limit, configured } => assert_eq!(
                 (limit.as_str(), configured.as_str()),
                 (
-                    "content operations on one page, or operand tokens / 8, or shown text bytes / 16",
+                    "content operations on one page, or operand tokens / 8, or shown text bytes \
+                     / 16, or mode-7 runs read and left / 8",
                     "1048576"
                 )
             ),
@@ -6421,7 +6422,7 @@ mod tests {
         let e = write_tags(&doc, &profile).expect_err("the output may keep less than the source");
         assert!(
             matches!(&e, EngineError::ResourceLimit { limit, .. }
-                if limit.starts_with("text runs the document's pages keep")),
+                if limit.starts_with("text runs, image placements, annotations and form fields")),
             "{e}"
         );
     }
